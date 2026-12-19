@@ -2,17 +2,72 @@
 
 [![depot ci](https://badgen.net/github/checks/tunnckoCoreHQ/kessl/master?label=depot%20ci&icon=https://depot.dev/favicon-dark/favicon.svg)](https://github.com/tunnckoCoreHQ/kessl/commits/master)
 
-A vault for secrets that you host yourself. A server holds your encrypted entries and answers requests. A bridge shows your computer a security key, so a browser can use the passkeys in the vault.
+A vault for secrets that you host yourself. kessl shows your computer a security key, so a browser can use the passkeys in the vault.
 
 **Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds.**
 
-An entry is a note, an API key, a password, a TOTP or HOTP key, a passkey, or a seed for derived keys. Each entry is one `age` file with post-quantum encryption, in a local folder or in a storage with the S3 API. The server key is sealed by the TPM of the machine, and a recovery key that you keep offline opens every entry without kessl.
+kessl has two parts. A server holds your encrypted entries and answers requests over HTTP. A bridge shows your computer a security key and passes each request of a browser to the server. An entry is a note, an API key, a password, a TOTP or HOTP key, a passkey, or a seed for derived keys.
 
-kessl builds on [soft-fido2](https://github.com/pando85/soft-fido2), [age](https://github.com/str4d/rage), [object_store](https://github.com/apache/arrow-rs-object-store), and [axum](https://github.com/tokio-rs/axum).
+kessl is at version 0.1.0 and has no release yet. The section [Status and limits](#status-and-limits) says what the tests prove and what they do not.
+
+## Highlights
+
+- **A security key with no hardware.** The bridge makes a device with the name `kessl` on `/dev/uhid`, and the computer sees it as a security key. kessl has no browser extension.
+- **Passkeys that stay in the server.** The server signs each login. The bridge holds no key, and the HTTP API returns a passkey entry without its credential.
+- **Post-quantum encryption.** Each entry is one `age` file, sealed to post-quantum recipients.
+- **Post-quantum passkeys.** The security key offers ML-DSA-65, ML-DSA-44, EdDSA, and ES256, in this order. The website picks by its own order.
+- **A recovery key that needs no kessl.** It has a slot in every entry, so it opens each file with `age` alone.
+- **A storage that shows no site name.** The folder of a site has a keyed hash as its name. The storage is a local folder, or a storage with the S3 API.
+- **A server key sealed by the TPM.** The command `systemd-creds --user` seals it, and the server holds it in memory only while it is unlocked.
+- **No PIN and no touch.** An unlocked server answers every request at once and reports the user as present and verified. Unlocking the server is the one act of consent.
+- **A stable PRF output.** A passkey gives a PRF output for an input of a website. The same passkey and the same input give the same value, also after a restart of the server.
+- **Seven kinds of entries, stored the same way.** The server returns a note, an API key, or a password, computes a TOTP or HOTP code, signs with a passkey, and derives a key from a seed. A generator makes new secrets from six recipes.
+
+## How it works
+
+The server holds the vault and the server key. While it is unlocked, it opens entries with the server key and answers each request at once. While it is locked, it refuses every request for an entry.
+
+A client holds no key and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client.
+
+A passkey login goes this way:
+
+1. A website asks the browser for a passkey.
+2. The browser sends a CTAP request to the security key `kessl`.
+3. The bridge reads the request from `/dev/uhid` and sends it to the server as `POST /v1/ctap`, with the client token.
+4. The server loads the passkeys of the site from the vault, signs, and returns the CTAP response.
+5. The bridge writes the response to `/dev/uhid`, and the browser gives the result to the website.
+
+Creating a passkey goes the same way. The server stores the new passkey as an entry before it answers. When the server does not answer in 10 seconds, the bridge gives the browser a CTAP error.
+
+The page [docs/architecture.md](docs/architecture.md) gives the storage layout, the contract of the bridge, and what a browser sees. The folder [docs/adr](docs/adr) holds the decisions.
+
+## Entries
+
+An entry has a site, a name, and a secret. The kind of an entry says what the secret is and what the server does with it. Every kind is stored and encrypted the same way.
+
+| Kind | Secret | What the server does on request |
+| --- | --- | --- |
+| `note` | A text | Returns the text |
+| `api_key` | A key | Returns the key |
+| `password` | A password, with or without a username | Returns them |
+| `totp` | A base32 key, the digits, the period, and the algorithm | Returns the current code |
+| `hotp` | A base32 key, the digits, the counter, and the algorithm | Returns the code of the counter, then stores the counter plus one |
+| `passkey` | A WebAuthn credential | Signs a login and gives a PRF output. It never returns the private key. |
+| `seed` | Random bytes | Returns a derived key for a context |
+
+A code has from 6 to 8 digits, with SHA-1, SHA-256, or SHA-512. A derived key comes from HKDF with SHA-256, with the context as the info, and it has 8160 bytes at most.
+
+The generator makes a new secret from a recipe and stores nothing. The recipes are `characters`, `pronounceable`, `mask`, `phrase`, `bip39`, and `uuid`. The page [docs/api.md](docs/api.md) gives every route, every recipe, and every error code.
 
 ## Run it
 
-kessl runs on a Linux machine with a TPM and `systemd-creds`.
+kessl runs on a Linux machine with a TPM and `systemd-creds`. It has no release yet, so build it from this repo. The file `rust-toolchain.toml` picks the stable toolchain.
+
+```sh
+cargo build --release
+```
+
+The binaries are `target/release/kessl-server` and `target/release/kessl-bridge`. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
 
 ```sh
 kessl-server init
@@ -20,12 +75,99 @@ kessl-server run
 kessl-bridge
 ```
 
-1. `kessl-server init` makes the vault, seals the server key, and writes the client token. It prints the recovery key, a text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline: kessl does not show it again.
-2. `kessl-server run` unlocks the server and listens on `127.0.0.1:7377`.
-3. `kessl-bridge` shows the computer a security key with the name `kessl`. It needs read and write access to `/dev/uhid`.
+1. The command `kessl-server init` makes the vault, seals the server key, and writes the client token. It prints the recovery key, a text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline, because kessl does not show it again.
+2. The command `kessl-server run` unseals the server key, opens the vault, and listens on `127.0.0.1:7377`. It stops on Ctrl-C.
+3. The command `kessl-bridge` makes the security key `kessl`. It opens `/dev/uhid`, so the user that runs it needs read and write access to `/dev/uhid`.
 
-The server keeps its own files in `$XDG_CONFIG_HOME/kessl` and the vault in `$XDG_DATA_HOME/kessl`. The flags `--dir`, `--store`, and `--listen` change them. See [docs/index.md](docs/index.md) for the rest.
+This is what `init` prints. The recovery key goes to the standard output, and the line after it goes to the standard error.
+
+```text
+$ kessl-server init
+AGE-SECRET-KEY-PQ-1...
+This is the recovery key. Keep it offline: kessl does not show it again.
+```
+
+The command `init` stops with an error when the folder already holds `server.key` or `client.token`.
+
+| Flag | Command | What it sets | Default |
+| --- | --- | --- | --- |
+| `--dir` | `kessl-server` | The folder of the server's own files | `$XDG_CONFIG_HOME/kessl` |
+| `--store` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl` |
+| `--listen` | `kessl-server` | The address to listen on | `127.0.0.1:7377` |
+| `--server` | `kessl-bridge` | The address of the server | `http://127.0.0.1:7377` |
+| `--token-file` | `kessl-bridge` | The file that holds the client token | `$XDG_CONFIG_HOME/kessl/client.token` |
+
+An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/kessl` and `$HOME/.local/share/kessl`. The URL of a storage is `file:///folder` for a local folder, or `s3://bucket/folder` for a storage with the S3 API, which takes its settings from the `AWS_*` variables of the environment. The token file of the bridge does not follow a `--dir` of the server.
+
+Every other client asks the server over HTTP. When `XDG_CONFIG_HOME` is not set, these two requests ask for the state of the server and for a new phrase of six words:
+
+```sh
+token=$(cat ~/.config/kessl/client.token)
+curl -H "Authorization: Bearer $token" http://127.0.0.1:7377/v1/status
+curl -H "Authorization: Bearer $token" -d '{"recipe":"phrase","words":6,"separator":"-"}' http://127.0.0.1:7377/v1/generate
+```
+
+## Who can open what
+
+Each entry file has two slots: one for the server key and one for the recovery key. Any one slot opens the entry.
+
+| What | Where it is | What it gives |
+| --- | --- | --- |
+| The server key | Sealed in the file `server.key`, and in the memory of an unlocked server | Every entry |
+| The recovery key | With you, offline | Every entry, with `age` alone |
+| The client token | In the file `client.token`, and in each client | The answers of an unlocked server. It opens no file. |
+| A copy of the storage | Wherever the storage is | No entry |
+
+**The server key.** The command `systemd-creds --user` seals it, which binds the sealed bytes to the TPM, to the installation, and to the user. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` loads it again.
+
+**The recovery key.** The command `init` prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault.
+
+**The client token.** A server has one client token, and every request carries it. Whoever holds the token and reaches the address of the server gets what the HTTP API gives: the secret of every entry but the credential of a passkey, a signed login with each passkey, a change or a delete of each entry, and a lock or an unlock of the server. The server folder has the mode `0700`, and the two files in it have the mode `0600`.
+
+**A copy of the storage.** It shows the file `vault/meta.age`, one folder for each site, and one file for each entry. So it shows how many sites and entries the vault has, the id of each entry, and the size of each file. The id of a passkey is its credential id. It shows no site name, no entry name, no kind, and no secret. The key of the site hash is in `meta.age`, which is encrypted as every other file.
+
+## Status and limits
+
+**What the tests check.** Depot CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`. The tests need no TPM and no `/dev/uhid`.
+
+- The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site.
+- The codes, the derived keys, and every recipe of the generator.
+- The HTTP API. A request without the client token gets `401`. A locked server refuses every request for an entry. Every kind goes through every route for an entry.
+- The passkey logic, with CTAP requests that the tests build as a browser does. An independent verifier accepts the signatures of ML-DSA-65, EdDSA, and ES256 passkeys. A passkey gives the same PRF output after a restart, and it signs nothing for another site.
+- The bridge, on a device in memory and against a fake server. A request of several packets reaches the server as one body. An answer of 92 packets comes back complete and in order. A server that is down or does not answer gives the browser an error.
+
+**Not proven yet.**
+
+- A login in a real browser. No test runs a browser.
+- The bridge on a real `/dev/uhid`. One test covers it, and `cargo test` skips it because it needs the device.
+
+Two more tests need a real machine, and `cargo test` skips them too: the commands `init` and `run` with `systemd-creds` and a TPM, and a storage with the S3 API.
+
+**Limits.**
+
+- kessl runs on Linux only. The bridge needs `/dev/uhid`, and the server binary seals the server key with `systemd-creds`.
+- An unlocked server asks for no PIN and no touch. See [ADR-0003](docs/adr/0003-an-unlocked-server-answers-without-asking.md).
+- The HTTP of the server has no TLS, and a server has one client token. The server listens on `127.0.0.1` by default.
+- The server answers the requests for entries and the CTAP requests one at a time.
+- The bridge is the only client in this repo. Every other use of an entry is an HTTP request.
+- The security key refuses the reset command, credential management, and every PIN request, and the bridge refuses U2F messages. The HTTP API deletes a passkey.
+- The use counter of a passkey is always zero. See [ADR-0004](docs/adr/0004-passkey-use-counters-are-always-zero.md).
+- The ML-DSA passkeys need the feature `experimental-ml-dsa` of soft-fido2.
+- kessl has no command that uses the recovery key. You open the files with `age`.
+
+## What it builds on
+
+kessl wraps existing crates and has no cryptography of its own.
+
+| Crate or tool | What kessl uses it for |
+| --- | --- |
+| [soft-fido2](https://github.com/pando85/soft-fido2) | The passkey logic: CTAP, the signatures, `hmac-secret`, CTAPHID, and the device on `/dev/uhid` |
+| [age](https://github.com/str4d/rage) | The encryption of every file, with post-quantum recipients |
+| [object_store](https://github.com/apache/arrow-rs-object-store) | The storage: a local folder, or the S3 API |
+| [axum](https://github.com/tokio-rs/axum) | The HTTP server |
+| [totp-rs](https://crates.io/crates/totp-rs) and [hkdf](https://crates.io/crates/hkdf) | The codes and the derived keys |
+| `systemd-creds` | The seal of the server key |
 
 ## License
 
-[AGPL 3.0](LICENSE)
+[AGPL 3.0](LICENSE). kessl links soft-fido2, which is under the AGPL 3.0, for all of its passkey logic, so kessl is under the AGPL 3.0 too. See [ADR-0005](docs/adr/0005-the-license-is-agpl.md).
