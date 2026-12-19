@@ -148,9 +148,9 @@ These facts hold for every request, and Chromium needs each one. The function `c
 
 ### The server on a machine
 
-The command `kessl-server init` makes a vault. It makes the server key, the recovery key, and the client token, seals the server key, and then writes `vault/meta.age`. The seal comes first, so a key protection that fails leaves no vault that no server can open. It prints the recovery key on the standard output, once. The recovery key is a text that starts with `AGE-SECRET-KEY-PQ-1`. The command stops with an error when `server.key` or `client.token` is already in the folder.
+The command `kessl-server init` makes a vault. It makes the server key, the recovery key, and the client token, seals the server key, and then writes `vault/meta.age`. It takes the passphrase from the variable `KESSL_PASSPHRASE`, else from a standard input that is no terminal, else from a prompt without echo that asks twice. `KeyPair::to_passphrase_file` in `crates/kessl-vault/src/keys.rs` encrypts the text of the server key with the passphrase recipient of `age`, and the key protection seals that file. With `--no-passphrase`, the key protection seals the text of the server key itself, so the machine alone unlocks. The seal comes first, so a key protection that fails leaves no vault that no server can open. It prints the recovery key on the standard output, once. The recovery key is a text that starts with `AGE-SECRET-KEY-PQ-1`. The command stops with an error when `server.key` or `client.token` is already in the folder.
 
-The command `kessl-server run` unseals the server key, opens the vault, and listens. It stops on Ctrl-C.
+The command `kessl-server run` opens the vault and listens. It stops on Ctrl-C. A vault with no passphrase unlocks at the start. A vault with a passphrase unlocks at the start only when the variable `KESSL_PASSPHRASE` holds the passphrase. Else the server starts locked and waits for `POST /v1/unlock`. The function `server_key_in` in `crates/kessl-server/src/server.rs` tells the two vaults apart by the unsealed bytes: `KeyPair::is_passphrase_file` is true for an `age` file.
 
 | Setting | Flag | Default |
 |---------|------|---------|
@@ -173,7 +173,7 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 
 ### The key protection
 
-- **What**: Two operations, `seal` and `unseal`, on the bytes of the server key.
+- **What**: Two operations, `seal` and `unseal`, on the bytes of the server key: its text, or its text encrypted with the passphrase.
 - **Where**: The trait `KeyProtection` in `crates/kessl-server/src/protection.rs`. The binary gives `SystemdCreds` in `crates/kessl-server/src/main.rs`.
 - **Why it matters**: On a Linux machine the protection is `systemd-creds --user` with the credential name `kessl-server-key`, which binds the sealed bytes to the TPM, to the installation, and to the user. Another host gives another protection, and the router does not change.
 
@@ -222,6 +222,7 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - **An unlocked server answers without asking**. See [ADR-0003](adr/0003-an-unlocked-server-answers-without-asking.md).
 - **Passkey use counters are always zero**. See [ADR-0004](adr/0004-passkey-use-counters-are-always-zero.md).
 - **The license is AGPL**. See [ADR-0005](adr/0005-the-license-is-agpl.md).
+- **The passphrase and the machine open the server key**. See [ADR-0006](adr/0006-the-passphrase-and-the-machine-open-the-server-key.md).
 
 ## Changes Log
 
@@ -229,3 +230,4 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: Matched to the code: the modules of each crate, the locked and unlocked state, the security key, the answers of the bridge, and the default folders. The HTTP API moved to `api.md`.
 - 2026-12-20: Added the vault name: the flag `--vault`, the default folders that it picks, and the name of the device of the bridge.
 - 2026-12-20: Added the file `server.address` that the server writes and that the bridge and the client read, and the client binary.
+- 2026-12-20: Added the passphrase: `init` encrypts the server key with it before the seal, and `run` starts locked for a vault that has one.

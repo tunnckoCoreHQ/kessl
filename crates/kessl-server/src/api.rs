@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::passkey::Passkey;
-use crate::server::{Locked, Server, Unlocked};
+use crate::server::{Error, Locked, Server, Unlocked};
 use crate::session;
 
 /// An error of the API: a status, and the JSON `{"error": "<code>", "message": "<text>"}`.
@@ -83,6 +83,11 @@ struct NewEntry {
 struct Replacement {
     name: String,
     secret: Secret,
+}
+
+#[derive(Deserialize)]
+struct Unlock {
+    passphrase: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -157,14 +162,24 @@ async fn lock(State(server): State<Server>) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-async fn unlock(State(server): State<Server>) -> Result<StatusCode, ApiError> {
-    server.unlock().await.map_err(|error| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "unlock_failed",
-            error.to_string(),
-        )
-    })?;
+async fn unlock(State(server): State<Server>, body: Bytes) -> Result<StatusCode, ApiError> {
+    let passphrase = match body.is_empty() {
+        true => None,
+        false => read_json::<Unlock>(&body)?.passphrase,
+    };
+
+    server
+        .unlock(passphrase.as_deref())
+        .await
+        .map_err(|error| {
+            let (status, code) = match error {
+                Error::PassphraseNeeded => (StatusCode::BAD_REQUEST, "passphrase_needed"),
+                Error::WrongPassphrase => (StatusCode::FORBIDDEN, "wrong_passphrase"),
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, "unlock_failed"),
+            };
+
+            ApiError::new(status, code, error.to_string())
+        })?;
 
     Ok(StatusCode::NO_CONTENT)
 }

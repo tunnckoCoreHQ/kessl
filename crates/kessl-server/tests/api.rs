@@ -34,7 +34,9 @@ struct Machine {
 impl Machine {
     async fn init() -> Self {
         let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
-        let made = kessl_server::init(storage.clone(), &Plain).await.unwrap();
+        let made = kessl_server::init(storage.clone(), &Plain, None)
+            .await
+            .unwrap();
 
         Self {
             storage,
@@ -51,7 +53,7 @@ impl Machine {
             self.sealed_server_key.clone(),
             self.client_token.clone(),
         );
-        server.unlock().await.unwrap();
+        server.unlock(None).await.unwrap();
 
         Client {
             router: server.router(),
@@ -729,4 +731,47 @@ async fn the_generator_makes_a_value_from_every_recipe_and_stores_nothing() {
     assert_eq!(status, StatusCode::OK, "the generator needs no entry");
     client.json(Method::POST, "/v1/unlock", None).await;
     assert_eq!(client.get("/v1/entries").await.1, json!([]));
+}
+
+#[tokio::test]
+async fn a_vault_with_a_passphrase_unlocks_only_with_the_passphrase() {
+    let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+    let made = kessl_server::init(storage.clone(), &Plain, Some("correct horse"))
+        .await
+        .unwrap();
+    assert!(KeyPair::is_passphrase_file(&made.sealed_server_key));
+    let server = Server::new(
+        storage,
+        Arc::new(Plain),
+        made.sealed_server_key,
+        made.client_token.clone(),
+    );
+    let client = Client {
+        router: server.router(),
+        token: Some(made.client_token),
+    };
+
+    let (status, body) = client.json(Method::POST, "/v1/unlock", None).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::BAD_REQUEST, &json!("passphrase_needed"))
+    );
+    let wrong = json!({"passphrase": "wrong"});
+    let (status, body) = client.json(Method::POST, "/v1/unlock", Some(wrong)).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::FORBIDDEN, &json!("wrong_passphrase"))
+    );
+    assert_eq!(
+        client.get("/v1/status").await,
+        (StatusCode::OK, json!({"locked": true}))
+    );
+
+    let right = json!({"passphrase": "correct horse"});
+    let (status, _) = client.json(Method::POST, "/v1/unlock", Some(right)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        client.get("/v1/status").await,
+        (StatusCode::OK, json!({"locked": false}))
+    );
 }

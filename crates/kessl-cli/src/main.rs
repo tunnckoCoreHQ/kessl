@@ -1,13 +1,15 @@
 //! The command-line client of kessl. It asks a running server over the HTTP API with the client
 //! token. It holds no key and opens no entry.
 //!
-//! No command prompts. A secret comes in on the standard input, a value goes out on the standard
-//! output alone, and an error goes to the standard error with its own exit code.
+//! A secret comes in on the standard input, a value goes out on the standard output alone, and an
+//! error goes to the standard error with its own exit code. Only `unlock` may prompt: for the
+//! passphrase, when it has no other source.
 
 mod failure;
 mod server;
 mod settings;
 
+use std::env;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,6 +21,8 @@ use serde_json::{Value, json};
 use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, USAGE};
 use crate::server::{Send, Server, encoded};
 use crate::settings::{Source, VaultChoice};
+
+const PASSPHRASE_VARIABLE: &str = "KESSL_PASSPHRASE";
 
 /// The client of kessl: it asks a running server, and every command works in a pipe
 #[derive(Parser)]
@@ -50,7 +54,8 @@ enum Commands {
     Status,
     /// Lock the server
     Lock,
-    /// Unlock the server
+    /// Unlock the server, with the passphrase from $KESSL_PASSPHRASE, else from a piped standard
+    /// input, else from a prompt without echo
     Unlock,
     /// List the entries, of one site or of every site
     Ls { site: Option<String> },
@@ -228,8 +233,8 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
 
     match cli.command {
         Commands::Status => status(&server),
-        Commands::Lock => set_locked(&server, true),
-        Commands::Unlock => set_locked(&server, false),
+        Commands::Lock => lock(&server),
+        Commands::Unlock => unlock(&server),
         Commands::Ls { site } => list(&server, site),
         Commands::Show { entry } => show(&server, &entry, cli.json),
         Commands::Add { entry, fields } => add(&server, &entry, fields, cli.json),
@@ -273,14 +278,60 @@ fn status(server: &Server) -> Result<Answer, Failure> {
     })
 }
 
-fn set_locked(server: &Server, locked: bool) -> Result<Answer, Failure> {
-    let path = if locked { "/v1/lock" } else { "/v1/unlock" };
-    server.request(Send::Post(None), path)?;
+fn lock(server: &Server) -> Result<Answer, Failure> {
+    server.request(Send::Post(None), "/v1/lock")?;
 
     Ok(Answer {
         text: String::new(),
-        json: json!({"locked": locked}),
+        json: json!({"locked": true}),
     })
+}
+
+/// Unlocks the server. It reads or asks for a passphrase only when the variable holds none and
+/// the server says that the vault needs one.
+fn unlock(server: &Server) -> Result<Answer, Failure> {
+    let from_variable = env::var(PASSPHRASE_VARIABLE)
+        .ok()
+        .filter(|passphrase| !passphrase.is_empty());
+
+    match send_unlock(server, from_variable.as_deref()) {
+        Err(failure) if failure.code == "passphrase_needed" && from_variable.is_none() => {
+            let passphrase = passphrase_from_input()?;
+            send_unlock(server, Some(&passphrase))?;
+        }
+        answer => {
+            answer?;
+        }
+    }
+
+    Ok(Answer {
+        text: String::new(),
+        json: json!({"locked": false}),
+    })
+}
+
+fn send_unlock(server: &Server, passphrase: Option<&str>) -> Result<Value, Failure> {
+    let body = passphrase.map(|passphrase| json!({"passphrase": passphrase}));
+
+    server.request(Send::Post(body.as_ref()), "/v1/unlock")
+}
+
+/// The passphrase from a standard input that is piped, else from a prompt without echo.
+fn passphrase_from_input() -> Result<String, Failure> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return rpassword::prompt_password("Passphrase: ")
+            .map_err(|error| Failure::usage(format!("cannot read the passphrase: {error}")));
+    }
+
+    let input = io::read_to_string(stdin)
+        .map_err(|error| Failure::usage(format!("cannot read the standard input: {error}")))?;
+    let passphrase = input.strip_suffix('\n').unwrap_or(&input);
+    if passphrase.is_empty() {
+        return Err(Failure::usage("the standard input holds no passphrase"));
+    }
+
+    Ok(passphrase.to_owned())
 }
 
 fn list(server: &Server, site: Option<String>) -> Result<Answer, Failure> {
@@ -468,7 +519,7 @@ fn find_entry(server: &Server, text: &str) -> Result<Value, Failure> {
 fn secret_from_input(fields: Fields, as_json: bool) -> Result<Value, Failure> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
-        let reason = "the secret comes on the standard input, and kessl never prompts";
+        let reason = "the secret comes on the standard input, and this command never prompts";
         return Err(Failure::usage(reason));
     }
     let input = io::read_to_string(stdin)

@@ -24,6 +24,12 @@ pub enum Error {
     #[error("the unsealed bytes are no server key")]
     ServerKey,
 
+    #[error("the vault has a passphrase, and the unlock gave none")]
+    PassphraseNeeded,
+
+    #[error("the passphrase is wrong")]
+    WrongPassphrase,
+
     #[error(transparent)]
     Vault(#[from] kessl_vault::Error),
 }
@@ -60,16 +66,26 @@ struct Inner {
 
 /// Makes a vault in the storage: the server key, the recovery key, and the client token.
 ///
+/// With a passphrase, the text of the server key is encrypted with the passphrase first, and the
+/// key protection seals that file. Then an unlock needs the machine and the passphrase. With no
+/// passphrase, the machine alone unlocks.
+///
 /// The server key is sealed before the vault is made, so a protection that fails leaves no vault
 /// that no server can open.
-pub async fn init(storage: Storage, protection: &dyn KeyProtection) -> Result<Init, Error> {
+pub async fn init(
+    storage: Storage,
+    protection: &dyn KeyProtection,
+    passphrase: Option<&str>,
+) -> Result<Init, Error> {
     let server_key = KeyPair::generate();
     let recovery_key = KeyPair::generate();
     let mut client_token = [0u8; 32];
     getrandom::fill(&mut client_token)?;
 
-    let server_key_text = Zeroizing::new(server_key.to_text());
-    let sealed_server_key = protection.seal(server_key_text.as_bytes())?;
+    let sealed_server_key = match passphrase {
+        Some(passphrase) => protection.seal(&server_key.to_passphrase_file(passphrase)?)?,
+        None => protection.seal(Zeroizing::new(server_key.to_text()).as_bytes())?,
+    };
     let _: Vault = Vault::create(storage, &server_key, &recovery_key).await?;
 
     Ok(Init {
@@ -106,7 +122,9 @@ impl Server {
     }
 
     /// Unseals the server key and opens the vault with it. An unlocked server stays as it is.
-    pub async fn unlock(&self) -> Result<(), Error> {
+    ///
+    /// A vault with a passphrase needs it here. A vault with no passphrase takes none.
+    pub async fn unlock(&self, passphrase: Option<&str>) -> Result<(), Error> {
         let mut unlocked = self.inner.unlocked.lock().await;
         if unlocked.is_some() {
             return Ok(());
@@ -117,8 +135,7 @@ impl Server {
                 .protection
                 .unseal(&self.inner.sealed_server_key)?,
         );
-        let text = std::str::from_utf8(&unsealed).map_err(|_| Error::ServerKey)?;
-        let server_key = KeyPair::from_text(text).map_err(|_| Error::ServerKey)?;
+        let server_key = server_key_in(&unsealed, passphrase)?;
         *unlocked = Some(Unlocked {
             vault: Vault::open(self.inner.storage.clone(), &server_key).await?,
             security_key: SecurityKey::new(),
@@ -155,4 +172,20 @@ impl Server {
     pub(crate) async fn unlocked(&self) -> Result<MappedMutexGuard<'_, Unlocked>, Locked> {
         MutexGuard::try_map(self.inner.unlocked.lock().await, Option::as_mut).map_err(|_| Locked)
     }
+}
+
+/// The server key in the unsealed bytes: its text, or its text in a file that the passphrase opens.
+fn server_key_in(unsealed: &[u8], passphrase: Option<&str>) -> Result<KeyPair, Error> {
+    if !KeyPair::is_passphrase_file(unsealed) {
+        let text = std::str::from_utf8(unsealed).map_err(|_| Error::ServerKey)?;
+
+        return KeyPair::from_text(text).map_err(|_| Error::ServerKey);
+    }
+
+    let passphrase = passphrase.ok_or(Error::PassphraseNeeded)?;
+
+    KeyPair::from_passphrase_file(unsealed, passphrase).map_err(|error| match error {
+        kessl_vault::Error::WrongPassphrase => Error::WrongPassphrase,
+        _ => Error::ServerKey,
+    })
 }

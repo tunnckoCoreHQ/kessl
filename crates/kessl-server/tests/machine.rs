@@ -65,7 +65,7 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     let store = format!("file://{}", folder.path().join("data").display());
 
     let init = Command::new(BINARY)
-        .args(["init", "--dir"])
+        .args(["init", "--no-passphrase", "--dir"])
         .arg(&dir)
         .args(["--store", &store])
         .output()
@@ -86,7 +86,7 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     let authorization = format!("Bearer {token}");
 
     let again = Command::new(BINARY)
-        .args(["init", "--dir"])
+        .args(["init", "--no-passphrase", "--dir"])
         .arg(&dir)
         .args(["--store", &store])
         .output()
@@ -179,7 +179,12 @@ impl Home {
     }
 
     fn init(&self, flags: &[&str]) {
-        let init = self.command("init").args(flags).output().unwrap();
+        let init = self
+            .command("init")
+            .arg("--no-passphrase")
+            .args(flags)
+            .output()
+            .unwrap();
 
         assert!(
             init.status.success(),

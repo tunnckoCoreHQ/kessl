@@ -18,7 +18,7 @@ Every request has the header `Authorization: Bearer <client token>`. The middlew
 |---------|---------|--------|
 | `GET /v1/status` | `status` | `200` with `{"locked": false}` |
 | `POST /v1/lock` | `lock` | `204`. The server drops its server key and its security key from memory. |
-| `POST /v1/unlock` | `unlock` | `204`. The server loads its server key again. An unlocked server stays as it is. |
+| `POST /v1/unlock` | `unlock` | Body `{"passphrase": "..."}`, or no body for a vault with no passphrase. `204`. The server loads its server key again. An unlocked server stays as it is. A vault with a passphrase gets `400` with `passphrase_needed` for no passphrase, and `403` with `wrong_passphrase` for a wrong one. A vault with no passphrase ignores the passphrase. |
 | `GET /v1/entries` | `list_entries` | `200` with a list of every entry without its secret. With `?site=<site>`, only the entries of that site. |
 | `POST /v1/entries` | `add_entry` | Body `{"site", "name", "secret"}`. `201` with the new entry without its secret. |
 | `GET /v1/entries/{site}/{id}` | `get_entry` | `200` with the entry with its secret |
@@ -80,7 +80,9 @@ An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiEr
 | `400` | `invalid_secret` | The secret cannot be used, or the credential is no passkey of this site and id |
 | `400` | `invalid_length` | A derived key has more than 8160 bytes |
 | `400` | `invalid_recipe` | The generator cannot make the recipe |
+| `400` | `passphrase_needed` | The vault has a passphrase, and the unlock gave none |
 | `401` | `unauthorized` | The request has no right client token |
+| `403` | `wrong_passphrase` | The passphrase of the unlock is wrong |
 | `404` | `not_found` | The vault holds no such entry, or the API has no such route |
 | `405` | `method_not_allowed` | The route does not take this method |
 | `423` | `locked` | The server is locked |
@@ -90,3 +92,4 @@ An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiEr
 ## Changes Log
 
 - 2026-12-20: First version, from `crates/kessl-server/src/api.rs`. It takes the HTTP API from `architecture.md`.
+- 2026-12-20: `POST /v1/unlock` takes the passphrase, with the codes `passphrase_needed` and `wrong_passphrase`.

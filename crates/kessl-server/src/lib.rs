@@ -7,4 +7,4 @@ mod server;
 mod session;
 
 pub use protection::KeyProtection;
-pub use server::{Init, Server, init};
+pub use server::{Error, Init, Server, init};

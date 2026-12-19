@@ -18,7 +18,7 @@ kessl is at version 0.1.0 and has no release yet. The section [Status and limits
 - **Post-quantum passkeys.** The security key offers ML-DSA-65, ML-DSA-44, EdDSA, and ES256, in this order. The website picks by its own order.
 - **A recovery key that needs no kessl.** It has a slot in every entry, so it opens each file with `age` alone.
 - **A storage that shows no site name.** The folder of a site has a keyed hash as its name. The storage is a local folder, or a storage with the S3 API.
-- **A server key sealed by the TPM.** The command `systemd-creds --user` seals it, and the server holds it in memory only while it is unlocked.
+- **A server key that needs the machine and a passphrase.** A passphrase encrypts it, and the command `systemd-creds --user` seals the result to the TPM. The server holds it in memory only while it is unlocked.
 - **No PIN and no touch.** An unlocked server answers every request at once and reports the user as present and verified. Unlocking the server is the one act of consent.
 - **A stable PRF output.** A passkey gives a PRF output for an input of a website. The same passkey and the same input give the same value, also after a restart of the server.
 - **Seven kinds of entries, stored the same way.** The server returns a note, an API key, or a password, computes a TOTP or HOTP code, signs with a passkey, and derives a key from a seed. A generator makes new secrets from six recipes.
@@ -75,8 +75,8 @@ kessl-server run
 kessl-bridge
 ```
 
-1. The command `kessl-server init` makes the vault, seals the server key, and writes the client token. It prints the recovery key, a text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline, because kessl does not show it again.
-2. The command `kessl-server run` unseals the server key, opens the vault, and listens on `127.0.0.1:7377`. It stops on Ctrl-C.
+1. The command `kessl-server init` asks for a passphrase twice, makes the vault, seals the server key, and writes the client token. It takes the passphrase from the variable `KESSL_PASSPHRASE`, or from the standard input when that is no terminal. It prints the recovery key, a text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline, because kessl does not show it again.
+2. The command `kessl-server run` listens on `127.0.0.1:7377` and stops on Ctrl-C. It starts locked, and `kessl unlock` asks for the passphrase and unlocks it. When the variable `KESSL_PASSPHRASE` holds the passphrase, the server unlocks at its start.
 3. The command `kessl-bridge` makes the security key `kessl`. It opens `/dev/uhid`, so the user that runs it needs read and write access to `/dev/uhid`.
 
 This is what `init` prints. The recovery key goes to the standard output, and the line after it goes to the standard error.
@@ -114,7 +114,7 @@ The command `kessl-server run` writes its address to the file `server.address` i
 
 ### The client
 
-The binary `kessl` is a client like `pass`, made for agents first. No command prompts: a secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Every command takes `--json`.
+The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` may prompt: it takes the passphrase from the variable `KESSL_PASSPHRASE`, else from a piped standard input, else from a prompt without echo. Every command takes `--json`.
 
 ```sh
 kessl status                                    # unlocked
@@ -159,16 +159,23 @@ curl -H "Authorization: Bearer $token" -d '{"recipe":"phrase","words":6,"separat
 
 ## Who can open what
 
-Each entry file has two slots: one for the server key and one for the recovery key. Any one slot opens the entry.
+The vault has three layers of keys.
+
+1. **The entry key.** Each entry file has its own entry key, which `age` makes new for that file. It encrypts that one entry.
+2. **The server key and the recovery key.** Each entry file has two slots: one for the server key and one for the recovery key. A slot is a copy of the entry key that one of the two keys opens. Any one slot opens the entry.
+3. **The passphrase and the machine.** The two together open the server key. Nothing opens the recovery key: you keep it offline.
 
 | What | Where it is | What it gives |
 | --- | --- | --- |
-| The server key | Sealed in the file `server.key`, and in the memory of an unlocked server | Every entry |
+| The server key | In the file `server.key`, encrypted with the passphrase and then sealed to the machine. In the memory of an unlocked server. | Every entry |
+| The passphrase | With you | The server key, on this machine only |
 | The recovery key | With you, offline | Every entry, with `age` alone |
 | The client token | In the file `client.token`, and in each client | The answers of an unlocked server. It opens no file. |
 | A copy of the storage | Wherever the storage is | No entry |
 
-**The server key.** The command `systemd-creds --user` seals it, which binds the sealed bytes to the TPM, to the installation, and to the user. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` loads it again.
+**The server key.** Two things together open it: the passphrase and the machine. The passphrase encrypts the text of the server key with the passphrase recipient of `age`. The command `systemd-creds --user` seals that result, which binds the sealed bytes to the TPM, to the installation, and to the user. So the file `server.key` on another machine opens nothing, and the machine without the passphrase opens nothing. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` with the passphrase loads it again. See [ADR-0006](docs/adr/0006-the-passphrase-and-the-machine-open-the-server-key.md).
+
+The command `kessl-server init --no-passphrase` makes a vault with no passphrase, for a machine that must start with no person there. Then the machine alone opens the server key: whoever starts the machine as that user opens the vault, and the server unlocks at its start.
 
 **The recovery key.** The command `init` prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault.
 

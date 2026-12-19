@@ -29,3 +29,19 @@ fn text_that_is_no_key_pair_is_refused() {
 
     assert!(matches!(result, Err(Error::InvalidKey)));
 }
+
+#[test]
+fn a_passphrase_file_opens_only_with_its_passphrase() {
+    let key_pair = KeyPair::generate();
+
+    let file = key_pair.to_passphrase_file("correct horse").unwrap();
+    let same = KeyPair::from_passphrase_file(&file, "correct horse").unwrap();
+
+    assert!(KeyPair::is_passphrase_file(&file));
+    assert!(!KeyPair::is_passphrase_file(key_pair.to_text().as_bytes()));
+    assert_eq!(same.to_text(), key_pair.to_text());
+    assert!(matches!(
+        KeyPair::from_passphrase_file(&file, "wrong"),
+        Err(Error::WrongPassphrase)
+    ));
+}
