@@ -364,8 +364,12 @@ async fn a_derived_key_has_8160_bytes_at_most() {
 
         let longest = vault.derive_key("example.com", id, "ssh-key", 8160).await;
         let too_long = vault.derive_key("example.com", id, "ssh-key", 8161).await;
+        let huge = vault
+            .derive_key("example.com", id, "ssh-key", usize::MAX)
+            .await;
 
         assert_eq!(longest.unwrap().len(), 8160);
         assert!(matches!(too_long, Err(Error::InvalidLength)));
+        assert!(matches!(huge, Err(Error::InvalidLength)));
     }
 }

@@ -20,7 +20,7 @@ pub fn storage_from_url(
     options: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Storage, Error> {
     let url = Url::parse(url)?;
-    let (store, folder) = object_store::parse_url_opts(&url, options)?;
+    let (root, folder) = object_store::parse_url_opts(&url, options)?;
 
-    Ok(Arc::new(PrefixStore::new(store, folder)))
+    Ok(Arc::new(PrefixStore::new(root, folder)))
 }

@@ -1,4 +1,15 @@
 //! The vault of kessl: entries, kinds, slots, and the storage layout.
+//!
+//! - [`Vault`] keeps each [`Entry`] as one `age` file in a [`Storage`], with
+//!   a slot for the server key and a slot for the recovery key. The page
+//!   `docs/architecture.md` gives the layout and the file formats.
+//! - [`Secret`] has one variant for each kind. [`Vault::code`] and
+//!   [`Vault::derive_key`] are the uses that need no passkey logic.
+//! - [`generate`] makes a new random secret from a [`Recipe`].
+//! - [`KeyPair`] is a server key or a recovery key.
+//!
+//! The crate takes the current time from its caller. It has no HTTP and no
+//! process calls.
 
 mod error;
 mod generator;

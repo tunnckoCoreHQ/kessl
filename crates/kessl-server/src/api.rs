@@ -203,10 +203,16 @@ async fn add_entry(
 async fn get_entry(
     State(server): State<Server>,
     Path((site, id)): Path<(String, String)>,
-) -> Result<Json<Entry>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let vault = server.vault().await?;
 
-    Ok(Json(vault.get(&site, &id).await?))
+    let entry = vault.get(&site, &id).await?;
+    let mut shown = json!(entry);
+    if matches!(entry.secret, Secret::Passkey { .. }) {
+        shown["secret"] = json!({"kind": "passkey"});
+    }
+
+    Ok(Json(shown))
 }
 
 async fn replace_entry(

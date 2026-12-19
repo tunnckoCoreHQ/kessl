@@ -7,7 +7,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use kessl_server::{KeyProtection, Server};
-use kessl_vault::Storage;
+use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -57,6 +57,17 @@ impl Machine {
             router: server.router(),
             token: Some(self.client_token.clone()),
         }
+    }
+
+    /// The secret of an entry as the storage holds it. The API gives no credential of a passkey.
+    async fn stored_secret(&self, site: &str, id: &str) -> Value {
+        let server_key = std::str::from_utf8(&self.sealed_server_key).unwrap();
+        let server_key = KeyPair::from_text(server_key).unwrap();
+        let vault: Vault = Vault::open(self.storage.clone(), &server_key)
+            .await
+            .unwrap();
+
+        json!(vault.get(site, id).await.unwrap().secret)
     }
 }
 
@@ -448,7 +459,10 @@ async fn a_passkey_gives_the_same_prf_output_after_a_restart() {
     let (status, entry) = restarted.get(&path).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(entry["secret"]["kind"], "passkey");
-    assert!(entry["secret"]["credential"].is_string());
+    assert_eq!(entry["secret"], json!({"kind": "passkey"}));
+    let id = entries[0]["id"].as_str().unwrap();
+    let stored_secret = machine.stored_secret(browser::SITE, id).await;
+    assert!(stored_secret["credential"].is_string());
     for use_of_another_kind in ["code", "derive"] {
         let body = json!({"context": "ssh-key", "length": 32});
         let (status, refused) = restarted
@@ -458,7 +472,7 @@ async fn a_passkey_gives_the_same_prf_output_after_a_restart() {
         assert_eq!(refused["error"], "wrong_kind");
     }
 
-    let body = json!({"name": "alice at work", "secret": entry["secret"]});
+    let body = json!({"name": "alice at work", "secret": stored_secret});
     let (status, replaced) = restarted.json(Method::PUT, &path, Some(body)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(replaced["name"], "alice at work");
@@ -471,7 +485,7 @@ async fn a_passkey_gives_the_same_prf_output_after_a_restart() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(restarted.get("/v1/entries").await.1, json!([]));
 
-    let body = json!({"site": browser::SITE, "name": "alice", "secret": entry["secret"]});
+    let body = json!({"site": browser::SITE, "name": "alice", "secret": stored_secret});
     let (status, restored) = restarted.post("/v1/entries", body).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(restored["id"], entries[0]["id"]);

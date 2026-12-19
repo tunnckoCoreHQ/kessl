@@ -5,6 +5,9 @@ use sha2::Sha256;
 
 use crate::{Algorithm, Error, Secret, Vault};
 
+/// HKDF with SHA-256 gives 255 blocks of 32 bytes at most.
+const MAX_DERIVED_KEY_LENGTH: usize = 255 * 32;
+
 impl Vault<Secret> {
     /// The current code of a `totp` entry, or the next code of a `hotp` entry.
     /// A `hotp` entry gets its new counter stored. `now` is the seconds since
@@ -52,6 +55,9 @@ impl Vault<Secret> {
         let Secret::Seed { seed } = entry.secret else {
             return Err(Error::WrongKind);
         };
+        if length > MAX_DERIVED_KEY_LENGTH {
+            return Err(Error::InvalidLength);
+        }
 
         let mut key = vec![0; length];
         Hkdf::<Sha256>::new(None, &seed)
