@@ -22,6 +22,7 @@ This folder holds the documentation of kessl for agents and people. Start with `
 | [structure.md](structure.md) | The directory tree, the key files, and the module boundaries |
 | [architecture.md](architecture.md) | The storage layout, the kinds, the data flow, the bridge contract, what a browser sees, and the server on a machine |
 | [api.md](api.md) | The HTTP API of the server: the routes, the answers, the recipes, and the error codes |
+| [cli.md](cli.md) | The client `kessl`: the commands, the exit codes, and which vault, server, and client token it uses |
 | [development.md](development.md) | The checks, and the tests that need a real machine |
 | [nix.md](nix.md) | The flake with its two packages, and the NixOS module |
 | [adr/](adr/) | The decisions, one file each |
@@ -30,3 +31,4 @@ This folder holds the documentation of kessl for agents and people. Start with `
 ## Changes Log
 
 - 2026-12-20: First version.
+- 2026-12-20: Added `cli.md`.

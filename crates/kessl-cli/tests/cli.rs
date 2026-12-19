@@ -1,0 +1,655 @@
+//! The real binary `kessl` against a real `kessl-server` on a temp folder.
+
+use std::fs::{self, Permissions};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use std::{env, iter};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const KESSL: &str = env!("CARGO_BIN_EXE_kessl");
+
+/// The key of the test values of RFC 4226, in base32.
+const RFC_4226_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+/// The binary `kessl-server` beside `kessl`. `cargo test` of the workspace builds it, and a test
+/// run of this crate alone builds it here.
+static SERVER_BINARY: LazyLock<PathBuf> = LazyLock::new(|| {
+    let binary = Path::new(KESSL).with_file_name("kessl-server");
+    if !binary.is_file() {
+        let built = Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--package",
+                "kessl-server",
+                "--bin",
+                "kessl-server",
+            ])
+            .status()
+            .unwrap();
+        assert!(built.success(), "cargo cannot build kessl-server");
+    }
+    assert!(binary.is_file(), "no {}", binary.display());
+
+    binary
+});
+
+/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM.
+static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-key-protection");
+    fs::create_dir_all(&folder).unwrap();
+
+    let script = folder.join("systemd-creds");
+    fs::write(&script, "#!/bin/sh\nexec cat\n").unwrap();
+    fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
+
+    folder
+});
+
+/// What one run of `kessl` gave.
+#[derive(Debug)]
+struct Ran {
+    exit: i32,
+    out: String,
+    err: String,
+}
+
+impl Ran {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.out).unwrap_or_else(|_| panic!("{self:?}"))
+    }
+
+    fn error(&self) -> Value {
+        serde_json::from_str(&self.err).unwrap_or_else(|_| panic!("{self:?}"))
+    }
+}
+
+/// The XDG folders of one test, and the servers that run on them until the test ends.
+struct Home {
+    folder: TempDir,
+    servers: Vec<Child>,
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        for server in &mut self.servers {
+            let _ = server.kill();
+            let _ = server.wait();
+        }
+    }
+}
+
+impl Home {
+    fn new() -> Self {
+        Self {
+            folder: tempfile::tempdir().unwrap(),
+            servers: Vec::new(),
+        }
+    }
+
+    /// A home with a running server of each of these vaults.
+    fn serving(vaults: &[&str]) -> Self {
+        let mut home = Self::new();
+        for vault in vaults {
+            home.serve(vault);
+        }
+
+        home
+    }
+
+    fn config(&self) -> PathBuf {
+        self.folder.path().join("config")
+    }
+
+    fn vault_file(&self, vault: &str, file: &str) -> PathBuf {
+        self.config().join("kessl").join(vault).join(file)
+    }
+
+    /// The text of a file in the folder of a vault, without the line end.
+    fn read(&self, vault: &str, file: &str) -> String {
+        let text = fs::read_to_string(self.vault_file(vault, file)).unwrap();
+
+        text.trim().to_owned()
+    }
+
+    fn server_command(&self, name: &str, vault: &str) -> Command {
+        let path = env::var_os("PATH").unwrap();
+        let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
+
+        let mut command = Command::new(&*SERVER_BINARY);
+        command
+            .args([name, "--vault", vault])
+            .env("XDG_CONFIG_HOME", self.config())
+            .env("XDG_DATA_HOME", self.folder.path().join("data"))
+            .env("PATH", env::join_paths(folders).unwrap())
+            .stderr(Stdio::null());
+
+        command
+    }
+
+    /// Makes the vault, runs its server on a free port, and waits for its address file.
+    fn serve(&mut self, vault: &str) {
+        let init = self.server_command("init", vault).output().unwrap();
+        assert!(init.status.success(), "init of {vault}");
+
+        let server = self
+            .server_command("run", vault)
+            .args(["--listen", "127.0.0.1:0"])
+            .spawn()
+            .unwrap();
+        self.servers.push(server);
+
+        let address_file = self.vault_file(vault, "server.address");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !fs::read_to_string(&address_file).is_ok_and(|address| address.ends_with('\n')) {
+            assert!(Instant::now() < deadline, "the server writes no address");
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// `kessl` with only the config home of this home: no flag and no variable of kessl.
+    fn kessl(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(KESSL);
+        command
+            .args(arguments)
+            .current_dir(self.folder.path())
+            .env("XDG_CONFIG_HOME", self.config())
+            .env_remove("KESSL_VAULT")
+            .env_remove("KESSL_SERVER")
+            .env_remove("KESSL_TOKEN");
+
+        command
+    }
+
+    fn run(&self, arguments: &[&str]) -> Ran {
+        run(&mut self.kessl(arguments), "")
+    }
+
+    /// Runs `kessl` and gives its standard output, which must be the only output.
+    fn value(&self, arguments: &[&str]) -> String {
+        self.value_with(arguments, "")
+    }
+
+    fn value_with(&self, arguments: &[&str], stdin: &str) -> String {
+        let ran = run(&mut self.kessl(arguments), stdin);
+        assert_eq!(
+            (ran.exit, ran.err.as_str()),
+            (0, ""),
+            "{arguments:?}: {ran:?}"
+        );
+
+        ran.out
+    }
+}
+
+fn run(command: &mut Command, stdin: &str) -> Ran {
+    let mut process = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = process.stdin.take().unwrap();
+    input.write_all(stdin.as_bytes()).unwrap();
+    drop(input);
+    let output = process.wait_with_output().unwrap();
+
+    Ran {
+        exit: output.status.code().unwrap(),
+        out: String::from_utf8(output.stdout).unwrap(),
+        err: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+#[test]
+fn every_kind_goes_through_add_ls_show_set_and_rm() {
+    let home = Home::serving(&["default"]);
+    let zeros = format!("{}=", "A".repeat(43));
+    let ones = format!("{}8=", "/".repeat(42));
+    let cases: [(&str, &[&str], &str, &str); 6] = [
+        ("note", &[], "a note\nof two lines", "another note"),
+        ("api_key", &[], "sk-one", "sk-two"),
+        ("password", &["--username", "alice"], "hunter2", "hunter3"),
+        (
+            "totp",
+            &["--digits", "8", "--period", "60"],
+            RFC_4226_KEY,
+            "JBSWY3DPEHPK3PXP",
+        ),
+        (
+            "hotp",
+            &["--counter", "5", "--algorithm", "sha256"],
+            RFC_4226_KEY,
+            "JBSWY3DPEHPK3PXP",
+        ),
+        ("seed", &[], &zeros, &ones),
+    ];
+
+    for (kind, fields, first, second) in cases {
+        let entry = format!("example.com/the-{kind}");
+        let with_kind = |command: &'static str| {
+            let mut arguments = vec![command, entry.as_str(), "--kind", kind];
+            arguments.extend(fields);
+            arguments
+        };
+
+        let id = home.value_with(&with_kind("add"), first);
+        let id = id.trim_end();
+        assert_eq!(id.len(), 32, "{kind}: {id}");
+        let listed = home.value(&["ls", "example.com"]);
+        assert!(
+            listed.contains(&format!("{entry}\t{kind}\t{id}\n")),
+            "{listed}"
+        );
+        assert_eq!(
+            home.value(&["show", &entry]),
+            format!("{first}\n"),
+            "{kind}"
+        );
+
+        assert_eq!(home.value_with(&with_kind("set"), second), "", "{kind}");
+        assert_eq!(
+            home.value(&["show", &entry]),
+            format!("{second}\n"),
+            "{kind}"
+        );
+        let shown = run(&mut home.kessl(&["show", &entry, "--json"]), "").json();
+        assert_eq!(shown["secret"]["kind"], kind);
+        assert_eq!(shown["id"], id);
+
+        assert_eq!(home.value(&["rm", &entry]), "", "{kind}");
+        assert_eq!(home.run(&["show", &entry]).exit, 3, "{kind}");
+    }
+}
+
+#[test]
+fn the_fields_of_a_kind_and_a_full_secret_as_json_reach_the_vault() {
+    let home = Home::serving(&["default"]);
+
+    home.value_with(
+        &["add", "example.com/alice", "--username", "alice"],
+        "hunter2\n",
+    );
+    let password = run(
+        &mut home.kessl(&["show", "example.com/alice", "--json"]),
+        "",
+    )
+    .json();
+    let expected = json!({"kind": "password", "username": "alice", "password": "hunter2"});
+    assert_eq!(password["secret"], expected);
+
+    let totp = json!({"kind": "totp", "key": RFC_4226_KEY, "digits": 7, "period": 45, "algorithm": "sha512"});
+    let added = home.value_with(&["add", "example.com/otp", "--json"], &totp.to_string());
+    let added: Value = serde_json::from_str(&added).unwrap();
+    assert_eq!(added["kind"], "totp");
+    assert_eq!(added["name"], "otp");
+    let shown = run(&mut home.kessl(&["show", "example.com/otp", "--json"]), "").json();
+    assert_eq!(shown["secret"], totp);
+
+    let note = json!({"kind": "note", "text": "now a note"});
+    let replaced = home.value_with(&["set", "example.com/otp", "--json"], &note.to_string());
+    let replaced: Value = serde_json::from_str(&replaced).unwrap();
+    assert_eq!(replaced["kind"], "note");
+    assert_eq!(home.value(&["show", "example.com/otp"]), "now a note\n");
+
+    let removed = run(&mut home.kessl(&["rm", "example.com/otp", "--json"]), "").json();
+    assert_eq!(removed["id"], added["id"]);
+    let listed = run(&mut home.kessl(&["ls", "--json"]), "").json();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["name"], "alice");
+}
+
+#[test]
+fn a_passkey_that_is_no_credential_is_refused_by_the_server() {
+    let home = Home::serving(&["default"]);
+
+    let by_kind = run(
+        &mut home.kessl(&["add", "example.com/key", "--kind", "passkey"]),
+        "oQEC/w==",
+    );
+    assert_eq!(by_kind.exit, 1, "{by_kind:?}");
+
+    let secret = r#"{"kind": "passkey", "credential": "oQEC/w=="}"#;
+    let as_json = run(
+        &mut home.kessl(&["add", "example.com/key", "--json"]),
+        secret,
+    );
+    assert_eq!(as_json.exit, 1, "{as_json:?}");
+    assert_eq!(as_json.error()["error"], "invalid_secret");
+    assert_eq!(home.value(&["ls"]), "");
+}
+
+#[test]
+fn code_gives_the_next_code_of_a_totp_and_a_hotp_entry() {
+    let home = Home::serving(&["default"]);
+
+    home.value_with(&["add", "example.com/hotp", "--kind", "hotp"], RFC_4226_KEY);
+    assert_eq!(home.value(&["code", "example.com/hotp"]), "755224\n");
+    assert_eq!(home.value(&["code", "example.com/hotp"]), "287082\n");
+    let third = run(&mut home.kessl(&["code", "example.com/hotp", "--json"]), "").json();
+    assert_eq!(third, json!({"code": "359152"}));
+
+    home.value_with(&["add", "example.com/totp", "--kind", "totp"], RFC_4226_KEY);
+    let code = home.value(&["code", "example.com/totp"]);
+    assert_eq!(code.len(), 7, "{code}");
+    assert!(
+        code.trim_end().bytes().all(|byte| byte.is_ascii_digit()),
+        "{code}"
+    );
+
+    home.value_with(&["add", "example.com/note", "--kind", "note"], "a note");
+    let refused = run(&mut home.kessl(&["code", "example.com/note", "--json"]), "");
+    assert_eq!(refused.exit, 1);
+    assert_eq!(refused.error()["error"], "wrong_kind");
+}
+
+#[test]
+fn derive_gives_the_same_key_for_the_same_seed_and_context() {
+    let home = Home::serving(&["default"]);
+    let seed = format!("{}=", "A".repeat(43));
+    home.value_with(&["add", "example.com/seed", "--kind", "seed"], &seed);
+
+    let key = home.value(&["derive", "example.com/seed", "ssh"]);
+    assert_eq!(key.len(), 65, "{key}");
+    assert_eq!(home.value(&["derive", "example.com/seed", "ssh"]), key);
+    assert_ne!(home.value(&["derive", "example.com/seed", "git"]), key);
+
+    let short = home.value(&["derive", "example.com/seed", "ssh", "--length", "16"]);
+    assert_eq!(short.len(), 33, "{short}");
+    let as_json = run(
+        &mut home.kessl(&["derive", "example.com/seed", "ssh", "--json"]),
+        "",
+    );
+    assert_eq!(as_json.json(), json!({"key": key.trim_end()}));
+}
+
+#[test]
+fn gen_has_flags_for_every_recipe() {
+    let home = Home::serving(&["default"]);
+    let made = |arguments: &[&str]| {
+        let mut all = vec!["gen"];
+        all.extend(arguments);
+        home.value(&all).trim_end().to_owned()
+    };
+
+    assert_eq!(made(&[]).len(), 20);
+    let digits = made(&["--length", "40", "--sets", "digits"]);
+    assert_eq!(digits.len(), 40);
+    assert!(digits.bytes().all(|byte| byte.is_ascii_digit()), "{digits}");
+    let letters = made(&["--sets", "lowercase,uppercase"]);
+    assert!(
+        letters.bytes().all(|byte| byte.is_ascii_alphabetic()),
+        "{letters}"
+    );
+
+    let word = made(&["--recipe", "pronounceable"]);
+    assert_eq!(word.len(), 12);
+    assert_eq!(
+        made(&["--recipe", "pronounceable", "--length", "5"]).len(),
+        5
+    );
+
+    let masked = made(&["--recipe", "mask", "--mask", "?d?d-?l"]);
+    assert_eq!(masked.len(), 4);
+    assert_eq!(&masked[2..3], "-");
+
+    assert_eq!(made(&["--recipe", "phrase"]).split('-').count(), 6);
+    let phrase = made(&["--recipe", "phrase", "--words", "4", "--separator", "."]);
+    assert_eq!(phrase.split('.').count(), 4, "{phrase}");
+
+    assert_eq!(made(&["--recipe", "bip39"]).split(' ').count(), 12);
+    assert_eq!(
+        made(&["--recipe", "bip39", "--words", "24"])
+            .split(' ')
+            .count(),
+        24
+    );
+
+    assert_eq!(made(&["--recipe", "uuid"]).len(), 36);
+    let as_json = run(&mut home.kessl(&["gen", "--recipe", "uuid", "--json"]), "").json();
+    assert_eq!(as_json["value"].as_str().unwrap().len(), 36);
+
+    assert_eq!(
+        home.run(&["gen", "--recipe", "uuid", "--length", "3"]).exit,
+        2
+    );
+    assert_eq!(home.run(&["gen", "--recipe", "mask"]).exit, 2);
+    assert_eq!(home.run(&["gen", "--sets", "letters"]).exit, 2);
+    assert_eq!(
+        home.run(&["gen", "--recipe", "bip39", "--words", "13"])
+            .exit,
+        1
+    );
+}
+
+#[test]
+fn gen_piped_into_add_stores_the_value_that_show_prints() {
+    let home = Home::serving(&["default"]);
+    let copy = home.folder.path().join("generated");
+
+    let pipe = r#""$KESSL" gen --length 32 | tee "$COPY" | "$KESSL" add example.com/alice"#;
+    let piped = Command::new("sh")
+        .args(["-c", pipe])
+        .current_dir(home.folder.path())
+        .env("XDG_CONFIG_HOME", home.config())
+        .env("KESSL", KESSL)
+        .env("COPY", &copy)
+        .output()
+        .unwrap();
+    assert!(piped.status.success(), "{piped:?}");
+
+    let generated = fs::read_to_string(&copy).unwrap();
+    assert_eq!(generated.len(), 33, "{generated}");
+    assert_eq!(home.value(&["show", "example.com/alice"]), generated);
+}
+
+#[test]
+fn each_kind_of_failure_has_its_own_exit_code() {
+    let home = Home::serving(&["default"]);
+    let first = home.value_with(&["add", "example.com/alice"], "one");
+    let second = home.value_with(&["add", "example.com/alice"], "two");
+    let ids = [first.trim_end(), second.trim_end()];
+
+    for usage in [
+        &["show", "no-site"][..],
+        &["show", "example.com/"],
+        &["ls", "--no-such-flag"],
+        &["no-such-command"],
+        &["add", "example.com/empty"],
+        &[
+            "add",
+            "example.com/note",
+            "--kind",
+            "note",
+            "--username",
+            "alice",
+        ],
+        &["status", "--vault", "No Vault"],
+    ] {
+        let refused = run(&mut home.kessl(usage), "");
+        assert_eq!(
+            (refused.exit, refused.out.as_str()),
+            (2, ""),
+            "{usage:?}: {refused:?}"
+        );
+    }
+    let usage = run(&mut home.kessl(&["ls", "--no-such-flag", "--json"]), "");
+    assert_eq!((usage.exit, &usage.error()["error"]), (2, &json!("usage")));
+
+    let not_found = home.run(&["show", "example.com/nobody", "--json"]);
+    assert_eq!((not_found.exit, not_found.out.as_str()), (3, ""));
+    assert_eq!(not_found.error()["error"], "not_found");
+    assert_eq!(home.run(&["rm", "other.example/alice"]).exit, 3);
+
+    let more_than_one = home.run(&["show", "example.com/alice"]);
+    assert_eq!((more_than_one.exit, more_than_one.out.as_str()), (4, ""));
+    assert!(
+        ids.iter().all(|id| more_than_one.err.contains(id)),
+        "{more_than_one:?}"
+    );
+    let more_than_one = home.run(&["show", "example.com/alice", "--json"]);
+    assert_eq!(more_than_one.exit, 4);
+    assert_eq!(more_than_one.error()["error"], "more_than_one");
+    let listed = more_than_one.error()["ids"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert!(
+        ids.iter()
+            .all(|id| listed.as_array().unwrap().contains(&json!(id)))
+    );
+    assert_eq!(
+        home.value(&["show", &format!("example.com/{}", ids[0])]),
+        "one\n"
+    );
+    assert_eq!(
+        home.value(&["show", &format!("example.com/{}", ids[1])]),
+        "two\n"
+    );
+
+    assert_eq!(home.value(&["status"]), "unlocked\n");
+    assert_eq!(home.value(&["lock"]), "");
+    assert_eq!(home.value(&["status"]), "locked\n");
+    assert_eq!(
+        home.run(&["status", "--json"]).json(),
+        json!({"locked": true})
+    );
+    let locked = home.run(&["show", &format!("example.com/{}", ids[0]), "--json"]);
+    assert_eq!(
+        (locked.exit, &locked.error()["error"]),
+        (5, &json!("locked"))
+    );
+    assert_eq!(home.run(&["ls"]).exit, 5);
+    assert_eq!(home.value(&["gen", "--recipe", "uuid"]).len(), 37);
+    assert_eq!(
+        home.run(&["unlock", "--json"]).json(),
+        json!({"locked": false})
+    );
+    assert_eq!(home.value(&["status"]), "unlocked\n");
+
+    let wrong_token = run(
+        home.kessl(&["status", "--json"])
+            .env("KESSL_TOKEN", "wrong"),
+        "",
+    );
+    assert_eq!(
+        (wrong_token.exit, &wrong_token.error()["error"]),
+        (6, &json!("unauthorized"))
+    );
+    let no_token = home.run(&["status", "--token-file", "/no-folder/own.token"]);
+    assert_eq!(no_token.exit, 6, "{no_token:?}");
+
+    let not_reachable = home.run(&["status", "--server", "http://127.0.0.1:1", "--json"]);
+    assert_eq!(not_reachable.exit, 7, "{not_reachable:?}");
+    assert_eq!(not_reachable.error()["error"], "not_reachable");
+}
+
+#[test]
+fn the_vault_comes_from_the_flag_then_the_variable_then_the_file_then_the_default() {
+    let home = Home::new();
+    let project = home.folder.path().join("project");
+    let deep = project.join("a/b");
+    fs::create_dir_all(&deep).unwrap();
+    let vault = |arguments: &[&str], variable: Option<&str>| {
+        let mut all = vec!["vault"];
+        all.extend(arguments);
+        let mut command = home.kessl(&all);
+        command.current_dir(&deep);
+        if let Some(name) = variable {
+            command.env("KESSL_VAULT", name);
+        }
+
+        run(&mut command, "")
+    };
+
+    assert_eq!(vault(&[], None).out, "default\tthe default\n");
+    assert_eq!(vault(&["--json"], None).json()["source"], "default");
+
+    let file = project.join(".kessl");
+    fs::write(&file, "work\n").unwrap();
+    let from_file = format!("work\tthe file {}\n", file.display());
+    assert_eq!(vault(&[], None).out, from_file);
+    let expected = json!({"vault": "work", "source": "file", "file": file});
+    assert_eq!(vault(&["--json"], None).json(), expected);
+
+    assert_eq!(
+        vault(&[], Some("play")).out,
+        "play\tthe variable KESSL_VAULT\n"
+    );
+    assert_eq!(vault(&[], Some("")).out, from_file);
+    assert_eq!(
+        vault(&["--vault", "home"], Some("play")).out,
+        "home\tthe flag --vault\n"
+    );
+
+    fs::write(deep.join(".kessl"), "Not A Name\n").unwrap();
+    assert_eq!(vault(&[], None).exit, 2);
+}
+
+#[test]
+fn a_vault_name_alone_finds_the_server_and_the_client_token_of_that_vault() {
+    let home = Home::serving(&["default", "work"]);
+    let work_address = home.read("work", "server.address");
+    assert!(
+        work_address.starts_with("http://127.0.0.1:"),
+        "{work_address}"
+    );
+    assert_ne!(work_address, home.read("default", "server.address"));
+
+    home.value_with(&["add", "example.com/alice", "--vault", "work"], "of work");
+    assert_eq!(home.value(&["ls"]), "");
+    let by_variable = run(
+        home.kessl(&["show", "example.com/alice"])
+            .env("KESSL_VAULT", "work"),
+        "",
+    );
+    assert_eq!(by_variable.out, "of work\n", "{by_variable:?}");
+    fs::write(home.folder.path().join(".kessl"), "work\n").unwrap();
+    assert_eq!(home.value(&["show", "example.com/alice"]), "of work\n");
+    assert_eq!(
+        home.run(&["show", "example.com/alice", "--vault", "default"])
+            .exit,
+        3
+    );
+}
+
+#[test]
+fn the_flags_win_over_the_variables_and_the_variables_over_the_files_of_the_vault() {
+    let home = Home::serving(&["default", "work"]);
+    let address = home.read("default", "server.address");
+    let token = home.read("default", "client.token");
+    let nowhere = "http://127.0.0.1:1";
+
+    let by_variable = run(home.kessl(&["status"]).env("KESSL_SERVER", nowhere), "");
+    assert_eq!(by_variable.exit, 7, "{by_variable:?}");
+    let by_flag = run(
+        home.kessl(&["status", "--server", &address])
+            .env("KESSL_SERVER", nowhere),
+        "",
+    );
+    assert_eq!(by_flag.out, "unlocked\n", "{by_flag:?}");
+
+    let work_token = home.vault_file("work", "client.token");
+    let other_token = home.run(&["status", "--token-file", work_token.to_str().unwrap()]);
+    assert_eq!(other_token.exit, 6, "{other_token:?}");
+    let own_token = home.vault_file("default", "client.token");
+    let by_flag = run(
+        home.kessl(&["status", "--token-file", own_token.to_str().unwrap()])
+            .env("KESSL_TOKEN", "wrong"),
+        "",
+    );
+    assert_eq!(by_flag.out, "unlocked\n", "{by_flag:?}");
+
+    let no_files = run(
+        home.kessl(&["status"])
+            .env("XDG_CONFIG_HOME", "/no-config-home")
+            .env("KESSL_SERVER", &address)
+            .env("KESSL_TOKEN", &token),
+        "",
+    );
+    assert_eq!(no_files.out, "unlocked\n", "{no_files:?}");
+}

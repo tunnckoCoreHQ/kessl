@@ -28,7 +28,8 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
 | Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, and `SystemdCreds` |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
-| Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the client token file, and the device on `/dev/uhid` |
+| Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the address file, the client token file, and the device on `/dev/uhid` |
+| Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
 
 The server library takes its storage and its key protection as values. It starts no process, opens no socket, and reads no file, so the same router can run on another host later with a different startup. The vault crate takes the current time from its caller.
 
@@ -160,13 +161,13 @@ The command `kessl-server run` unseals the server key, opens the vault, and list
 
 An XDG variable that is not set or is empty gives the folder under `$HOME`. Without `HOME` too, the command stops with an error.
 
-Every vault has a vault name. A vault name has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters. The function `vault_name` in `crates/kessl-server/src/main.rs` and in `crates/kessl-bridge/src/main.rs` refuses every other name before the command reads or makes a file. The vault name only picks the defaults of `--dir`, of `--store`, and of the `--token-file` of the bridge. A flag that the user gives wins over the vault name, and no file stores the vault name.
+Every vault has a vault name. A vault name has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters. The function `vault_name` in `crates/kessl-server/src/main.rs` and in `crates/kessl-bridge/src/main.rs` refuses every other name before the command reads or makes a file. The vault name only picks the defaults of `--dir` and of `--store`, and the folder where the bridge and the client look for `server.address` and `client.token`. A flag that the user gives wins over the vault name.
 
-One server process serves one vault. A second vault on the same machine needs its own `--listen`, and its bridge needs that address as `--server`. No command looks for a vault upward from the current folder.
+One server process serves one vault. A second vault on the same machine needs its own `--listen`. When `kessl-server run` listens, it writes its address as one line, such as `http://127.0.0.1:7377`, to the file `server.address` in its own folder. The bridge and the client read that file when they get no `--server`, so a vault name alone is enough for the three of them. The server does not remove the file when it stops. Only the client looks for a vault name upward from the current folder, in a file `.kessl`.
 
-The folder has the mode `0700` and holds two files with the mode `0600`: `server.key`, the sealed server key, and `client.token`. The client token is the lowercase hex of 32 random bytes. The sealed bytes are the text of the server key.
+The folder has the mode `0700` and holds two files with the mode `0600`: `server.key`, the sealed server key, and `client.token`. It also holds `server.address` while a server has run on it. The client token is the lowercase hex of 32 random bytes. The sealed bytes are the text of the server key.
 
-The bridge takes `--vault` (default `default`), `--server` (default `http://127.0.0.1:7377`), and `--token-file`. The default token file is `$XDG_CONFIG_HOME/kessl/<name>/client.token`, or `$HOME/.config/kessl/<name>/client.token`. It does not follow a `--dir` of the server. The function `device_name` in `crates/kessl-bridge/src/lib.rs` gives the name of the device: `kessl` for the vault `default`, and `kessl (<name>)` for every other vault, so a browser can tell two security keys apart. The bridge needs read and write access to `/dev/uhid`.
+The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. Without `--server`, the function `server_address` in `crates/kessl-bridge/src/main.rs` reads `$XDG_CONFIG_HOME/kessl/<name>/server.address`, and it gives `http://127.0.0.1:7377` when the folder holds no such file. The bridge prints the address that it uses on the standard error. The default token file is `$XDG_CONFIG_HOME/kessl/<name>/client.token`, or `$HOME/.config/kessl/<name>/client.token`. The two defaults do not follow a `--dir` of the server. The function `device_name` in `crates/kessl-bridge/src/lib.rs` gives the name of the device: `kessl` for the vault `default`, and `kessl (<name>)` for every other vault, so a browser can tell two security keys apart. The bridge needs read and write access to `/dev/uhid`.
 
 ## Key Abstractions
 
@@ -227,3 +228,4 @@ The bridge takes `--vault` (default `default`), `--server` (default `http://127.
 - 2026-12-20: First version, written before the code as the contract for it.
 - 2026-12-20: Matched to the code: the modules of each crate, the locked and unlocked state, the security key, the answers of the bridge, and the default folders. The HTTP API moved to `api.md`.
 - 2026-12-20: Added the vault name: the flag `--vault`, the default folders that it picks, and the name of the device of the bridge.
+- 2026-12-20: Added the file `server.address` that the server writes and that the bridge and the client read, and the client binary.

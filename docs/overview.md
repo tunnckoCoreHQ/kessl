@@ -22,7 +22,7 @@ kessl is a vault for secrets that people host themselves. A server holds the enc
 
 ## Architecture Style
 
-A cargo workspace of three crates: a library for the vault, a server with a library and a binary, and a bridge with a library and a binary. The server is one process with one HTTP API. Each client is a separate process that holds only the address of the server and the client token. kessl wraps existing crates and has no cryptography of its own.
+A cargo workspace of four crates: a library for the vault, a server with a library and a binary, a bridge with a library and a binary, and a command-line client with a binary. The server is one process with one HTTP API. Each client is a separate process that holds only the address of the server and the client token. kessl wraps existing crates and has no cryptography of its own.
 
 ## Key Concepts
 
@@ -42,6 +42,7 @@ A cargo workspace of three crates: a library for the vault, a server with a libr
 | `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, and prints the recovery key once |
 | `kessl-server run` | `crates/kessl-server/src/main.rs` | Unseals the server key, opens the vault, and listens |
 | `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
+| `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
 | `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `KeyProtection`, and the module `passkey` |
 | `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `Storage`, `Recipe`, and `generate` |
@@ -51,3 +52,4 @@ A cargo workspace of three crates: a library for the vault, a server with a libr
 
 - 2026-12-20: First version.
 - 2026-12-20: Added the vault name and `device_name`.
+- 2026-12-20: Added the client `kessl`.

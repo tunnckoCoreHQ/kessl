@@ -11,6 +11,8 @@ use kessl_bridge::Server;
 /// Chromium drops a security key that is silent for 20 seconds, so the bridge gives up before that.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(10);
 
+const DEFAULT_SERVER: &str = "http://127.0.0.1:7377";
+
 /// The bridge of kessl: a virtual security key that passes each request to a server
 #[derive(Parser)]
 #[command(name = "kessl-bridge", version, about)]
@@ -19,9 +21,9 @@ struct Flags {
     #[arg(long, default_value = "default", value_parser = vault_name)]
     vault: String,
 
-    /// The address of the server
-    #[arg(long, default_value = "http://127.0.0.1:7377")]
-    server: String,
+    /// The address of the server [default: the file server.address of the vault, then http://127.0.0.1:7377]
+    #[arg(long)]
+    server: Option<String>,
 
     /// The file that holds the client token [default: $XDG_CONFIG_HOME/kessl/<VAULT>/client.token]
     #[arg(long)]
@@ -38,6 +40,12 @@ fn main() -> ExitCode {
 }
 
 fn run(flags: Flags) -> Result<Infallible, Box<dyn Error>> {
+    let address = match flags.server {
+        Some(address) => address,
+        None => server_address(&flags.vault)?,
+    };
+    eprintln!("kessl-bridge: the server is {address}");
+
     let token_file = match flags.token_file {
         Some(file) => file,
         None => default_token_file(&flags.vault)?,
@@ -48,7 +56,7 @@ fn run(flags: Flags) -> Result<Infallible, Box<dyn Error>> {
             token_file.display()
         )
     })?;
-    let server = Server::new(&flags.server, client_token.trim(), SERVER_TIMEOUT);
+    let server = Server::new(&address, client_token.trim(), SERVER_TIMEOUT);
 
     let device = kessl_bridge::make_device(&flags.vault)?;
 
@@ -70,10 +78,24 @@ fn vault_name(text: &str) -> Result<String, &'static str> {
 
 /// `client.token` in the default folder of the own files of the server of a vault.
 fn default_token_file(vault: &str) -> Result<PathBuf, Box<dyn Error>> {
+    Ok(vault_folder(vault)?.join("client.token"))
+}
+
+/// The address that the server of a vault wrote to `server.address` when it listened, or the
+/// default address when the folder holds no such file.
+fn server_address(vault: &str) -> Result<String, Box<dyn Error>> {
+    match fs::read_to_string(vault_folder(vault)?.join("server.address")) {
+        Ok(address) => Ok(address.trim().to_owned()),
+        Err(_) => Ok(DEFAULT_SERVER.to_owned()),
+    }
+}
+
+/// The default folder of the own files of the server of a vault.
+fn vault_folder(vault: &str) -> Result<PathBuf, Box<dyn Error>> {
     let config_home = match env::var_os("XDG_CONFIG_HOME").filter(|folder| !folder.is_empty()) {
         Some(folder) => PathBuf::from(folder),
         None => PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?).join(".config"),
     };
 
-    Ok(config_home.join("kessl").join(vault).join("client.token"))
+    Ok(config_home.join("kessl").join(vault))
 }

@@ -6,7 +6,7 @@ updated: 2026-12-20
 
 > Last updated: 2026-12-20
 
-The repo is one cargo workspace with three crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
+The repo is one cargo workspace with four crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
 
 ## Directory Tree
 
@@ -39,12 +39,20 @@ kessl/
 │   │   │   ├── protection.rs   # The trait KeyProtection
 │   │   │   └── main.rs         # The commands init and run, and SystemdCreds
 │   │   └── tests/              # api, passkey, and machine (needs a TPM)
-│   └── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
+│   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
+│   │   ├── src/
+│   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
+│   │   │   └── main.rs         # The flags, the address file, the client token file, the device
+│   │   └── tests/              # bridge
+│   └── kessl-cli/              # The client: the binary kessl
 │       ├── src/
-│       │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
-│       │   └── main.rs         # The flags, the client token file, the device
-│       └── tests/              # bridge
-├── docs/                       # This documentation, and the ADRs in adr/
+│       │   ├── main.rs         # The commands, the name of an entry, the answers
+│       │   ├── settings.rs     # Which vault, which server, which client token
+│       │   ├── server.rs       # The calls to the HTTP API
+│       │   └── failure.rs      # Failure and the exit codes
+│       └── tests/              # cli: the binary kessl against a real kessl-server
+├── docs/                       # This documentation, the ADRs in adr/, and the skill in skills/kessl/
+├── skills -> docs/skills       # The link to the skills for agents
 ├── GLOSSARY.md                 # The terms
 ├── AGENTS.md                   # The rules for agents, and CLAUDE.md beside it
 ├── .depot/                     # Depot CI: workflows/ci.yml and actions/setup/action.yml
@@ -65,6 +73,7 @@ kessl/
 | `crates/kessl-server/src/session.rs` | The link between the passkey logic and the vault |
 | `crates/kessl-server/src/main.rs` | The startup on a Linux machine |
 | `crates/kessl-bridge/src/lib.rs` | The bridge |
+| `crates/kessl-cli/src/main.rs` | The client |
 
 ## Module Boundaries
 
@@ -72,7 +81,9 @@ kessl/
 - `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, and starts no process: the binary in `main.rs` does that.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`. The module `session.rs` joins it to the vault.
 - `kessl-bridge` → no other crate of the workspace. It talks to the server only over `POST /v1/ctap`.
+- `kessl-cli` → no other crate of the workspace. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
 
 ## Changes Log
 
 - 2026-12-20: First version.
+- 2026-12-20: Added the crate `kessl-cli`, the skill, and the link `skills`.
