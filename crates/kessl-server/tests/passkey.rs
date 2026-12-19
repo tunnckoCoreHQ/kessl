@@ -13,12 +13,16 @@ const GET_INFO: u8 = 0x04;
 const CLIENT_PIN: u8 = 0x06;
 const RESET: u8 = 0x07;
 const GET_NEXT_ASSERTION: u8 = 0x08;
+const CREDENTIAL_MANAGEMENT: u8 = 0x0a;
 
+const GET_PIN_RETRIES: i128 = 0x01;
 const GET_KEY_AGREEMENT: i128 = 0x02;
+const SET_PIN: i128 = 0x03;
 
 const CTAP_SUCCESS: u8 = 0x00;
 const CREDENTIAL_EXCLUDED: u8 = 0x19;
 const OPERATION_DENIED: u8 = 0x27;
+const NO_CREDENTIALS: u8 = 0x2e;
 
 const ML_DSA_65: i128 = -49;
 const ML_DSA_44: i128 = -48;
@@ -118,11 +122,12 @@ fn request(command: u8, parameters: Option<Value>) -> Vec<u8> {
     request
 }
 
-/// Adds one parameter to the parameters of a request, in the canonical order of the keys.
+/// Sets one parameter of a request, and keeps the keys in their canonical order.
 fn with(parameters: Value, key: i128, parameter: Value) -> Value {
     let Value::Map(mut parameters) = parameters else {
         panic!("not a map: {parameters:?}");
     };
+    parameters.retain(|(name, _)| name != &int(key));
     parameters.push((int(key), parameter));
     parameters.sort_by_key(|(key, _)| cbor::encode(key).unwrap());
 
@@ -193,7 +198,10 @@ fn touch_request() -> Value {
         0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
         0xb8, 0x55,
     ];
-    let algorithm = map([(text("alg"), int(ES256)), (text("type"), text("public-key"))]);
+    let algorithm = map([
+        (text("alg"), int(ES256)),
+        (text("type"), text("public-key")),
+    ]);
 
     map([
         (int(1), bytes(&hash_of_no_client_data)),
@@ -369,6 +377,7 @@ impl KeyAgreement {
 struct Entry {
     site: String,
     id: Vec<u8>,
+    name: Option<String>,
     credential: Vec<u8>,
 }
 
@@ -411,6 +420,7 @@ impl Server {
             self.vault.push(Entry {
                 site: passkey.site().to_owned(),
                 id: passkey.id().to_vec(),
+                name: passkey.user_name().map(str::to_owned),
                 credential: passkey.as_bytes().to_vec(),
             });
         }
@@ -439,9 +449,7 @@ impl Server {
         let x = bytes_of(field(point, &int(-2)).unwrap());
         let y = bytes_of(field(point, &int(-3)).unwrap());
         let own_key = KeyPair::generate().unwrap();
-        let shared = own_key
-            .shared_secret(&[&[0x04], x, y].concat())
-            .unwrap();
+        let shared = own_key.shared_secret(&[&[0x04], x, y].concat()).unwrap();
 
         KeyAgreement {
             own_key,
@@ -657,4 +665,94 @@ fn the_reset_command_is_refused() {
     let login = server.log_in(agreement.get_assertion(&[0x33; 32]));
     assert_eq!(login.id, passkey.id);
     assert_eq!(agreement.output_of(&login).len(), 32);
+}
+
+#[test]
+fn no_request_takes_a_pin_path() {
+    let mut server = Server::new();
+    let agreement = server.agree_on_keys();
+
+    let mut pin = [0; 64];
+    pin[..4].copy_from_slice(b"1234");
+    let new_pin_enc = v2::encrypt(&agreement.encryption_key, &pin).unwrap();
+    let pin_auth = v2::authenticate(&agreement.hmac_key, &new_pin_enc);
+    let set_pin = map([
+        (int(1), int(2)),
+        (int(2), int(SET_PIN)),
+        (int(3), agreement.own_point()),
+        (int(4), bytes(&pin_auth)),
+        (int(5), bytes(&new_pin_enc)),
+    ]);
+    let get_pin_retries = map([(int(1), int(2)), (int(2), int(GET_PIN_RETRIES))]);
+
+    assert_eq!(server.ctap(CLIENT_PIN, Some(set_pin)), [OPERATION_DENIED]);
+    assert_eq!(
+        server.ctap(CLIENT_PIN, Some(get_pin_retries)),
+        [OPERATION_DENIED]
+    );
+}
+
+#[test]
+fn credential_management_is_not_offered() {
+    let mut server = Server::new();
+    let get_metadata = map([(int(1), int(1))]);
+
+    let response = server.ctap(CREDENTIAL_MANAGEMENT, Some(get_metadata));
+
+    assert_eq!(response, [OPERATION_DENIED]);
+}
+
+#[test]
+fn a_second_passkey_for_the_same_user_replaces_the_first() {
+    let mut server = Server::new();
+    server.create_passkey(b"user-1", &[ML_DSA_65]);
+    let of_another_user = server.create_passkey(b"user-2", &[ML_DSA_65]);
+
+    let second = server.create_passkey(b"user-1", &[ML_DSA_65]);
+
+    let stored: Vec<&[u8]> = server.vault.iter().map(|entry| &entry.id[..]).collect();
+    assert_eq!(stored, [&of_another_user.id[..], &second.id[..]]);
+}
+
+#[test]
+fn a_touch_request_of_chromium_gets_an_answer_and_stores_nothing() {
+    let mut server = Server::new();
+
+    let response = server.ctap(MAKE_CREDENTIAL, Some(touch_request()));
+
+    assert_eq!(response[0], CTAP_SUCCESS);
+    assert!(server.vault.is_empty());
+}
+
+#[test]
+fn every_passkey_is_stored_and_discoverable() {
+    let mut server = Server::new();
+    let not_discoverable = map([(text("uv"), Value::Bool(true))]);
+    let parameters = with(
+        make_credential(b"user-1", &[ML_DSA_65]),
+        7,
+        not_discoverable,
+    );
+
+    let passkey = NewPasskey::read(&server.ctap(MAKE_CREDENTIAL, Some(parameters)));
+
+    assert_eq!(server.vault.len(), 1);
+    assert_eq!(server.vault[0].id, passkey.id);
+    assert_eq!(server.vault[0].site, SITE);
+    assert_eq!(server.vault[0].name.as_deref(), Some("alice"));
+    assert_eq!(server.log_in(get_assertion()).id, passkey.id);
+}
+
+#[test]
+fn a_passkey_signs_nothing_for_another_site() {
+    let mut server = Server::new();
+    server.create_passkey(b"user-1", &[ML_DSA_65]);
+    let session = vec![Passkey::from_bytes(server.vault[0].credential.clone()).unwrap()];
+    let login = with(get_assertion(), 1, text("example.org"));
+
+    let answer = server
+        .key
+        .answer(&request(GET_ASSERTION, Some(login)), session);
+
+    assert_eq!(answer.response, [NO_CREDENTIALS]);
 }

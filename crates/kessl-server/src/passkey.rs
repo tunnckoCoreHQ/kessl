@@ -1,8 +1,9 @@
 //! The passkey logic of the server, on `soft-fido2-ctap`.
 //!
-//! This module has no vault, no HTTP, and no `async`. A caller loads the passkeys of a site from
-//! the vault, gives them to [`SecurityKey::answer`] with the CTAP request, and stores what the
-//! [`Answer`] names before it sends the CTAP response.
+//! This module has no vault, no HTTP, and no `async`. A caller reads the site of a CTAP request
+//! with [`site_of`], loads the passkeys of that site from the vault, and gives them to
+//! [`SecurityKey::answer`] with the request. It stores what the [`Answer`] names before it sends
+//! the CTAP response.
 
 use std::mem;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -20,10 +21,19 @@ use soft_fido2_ctap::{
     UvResult,
 };
 
-/// The key of the relying party in the parameters of `makeCredential`.
+/// The site of the passkey that Chromium makes when it asks a security key for a touch and for
+/// nothing else: `kDummyRpID` in its `device/fido`. No website has this site, and the passkey is
+/// never used, so it is not stored.
+const TOUCH_SITE: &str = ".dummy";
+
+/// The key of `rp`, which holds the site, in the parameters of `makeCredential`.
 const MAKE_CREDENTIAL_RP: i32 = 0x02;
-/// The key of the relying party id in the parameters of `getAssertion`.
+/// The key of `rpId`, which is the site, in the parameters of `getAssertion`.
 const GET_ASSERTION_RP_ID: i32 = 0x01;
+/// The key of the subcommand in the parameters of `clientPIN`.
+const CLIENT_PIN_SUBCOMMAND: i32 = 0x02;
+/// The subcommand of `clientPIN` that gives the key agreement of `hmac-secret`.
+const GET_KEY_AGREEMENT: u8 = 0x02;
 
 /// A passkey in the form that the vault stores: the bytes of the `soft-fido2-ctap` credential.
 #[derive(Clone)]
@@ -121,8 +131,21 @@ impl UserInteractionCallbacks for Callbacks {
 
 impl CredentialStorageCallbacks for Callbacks {
     fn write_credential(&self, credential: &Credential) -> Result<(), StatusCode> {
+        if credential.rp_id == TOUCH_SITE {
+            return Ok(());
+        }
+
         let passkey = Passkey::new(credential)?;
         let mut session = self.session();
+
+        // A second passkey for the same site and the same user id replaces the first.
+        let (replaced, kept): (Vec<_>, Vec<_>) = mem::take(&mut session.passkeys)
+            .into_iter()
+            .partition(|stored| {
+                stored.site() == passkey.site() && stored.credential.user_id == credential.user_id
+            });
+        session.passkeys = kept;
+        session.delete.extend(replaced);
 
         session.passkeys.push(passkey.clone());
         session.store.push(passkey);
@@ -206,6 +229,33 @@ pub fn site_of(request: &[u8]) -> Option<String> {
     }
 }
 
+/// Whether the security key runs a request.
+///
+/// It runs what a browser needs to make and use a passkey. It refuses every other request with
+/// the CTAP status `OPERATION_DENIED`: the reset command, credential management, and every PIN
+/// request.
+fn runs(request: &[u8]) -> bool {
+    let Some((command, parameters)) = request.split_first() else {
+        return false;
+    };
+
+    match CommandCode::from_u8(*command) {
+        Some(
+            CommandCode::GetInfo
+            | CommandCode::MakeCredential
+            | CommandCode::GetAssertion
+            | CommandCode::GetNextAssertion,
+        ) => true,
+        Some(CommandCode::ClientPin) => {
+            let subcommand = MapParser::from_bytes(parameters)
+                .and_then(|parameters| parameters.get::<u8>(CLIENT_PIN_SUBCOMMAND));
+
+            subcommand == Ok(GET_KEY_AGREEMENT)
+        }
+        _ => false,
+    }
+}
+
 /// What a browser sees of the security key. See `docs/architecture.md`.
 fn config() -> AuthenticatorConfig {
     let options = AuthenticatorOptions {
@@ -248,7 +298,18 @@ impl SecurityKey {
     ///
     /// The session is the passkeys of the site of the request, which [`site_of`] reads.
     pub fn answer(&mut self, request: &[u8], session: Vec<Passkey>) -> Answer {
-        self.callbacks().session().passkeys = session;
+        if !runs(request) {
+            return Answer {
+                response: vec![StatusCode::OperationDenied.to_u8()],
+                store: Vec::new(),
+                delete: Vec::new(),
+            };
+        }
+
+        *self.callbacks().session() = Session {
+            passkeys: session,
+            ..Session::default()
+        };
         let result = self.dispatcher.dispatch(request);
         let session = mem::take(&mut *self.callbacks().session());
 
