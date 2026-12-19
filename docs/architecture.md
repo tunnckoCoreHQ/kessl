@@ -136,7 +136,8 @@ These facts hold for every request, and Chromium needs each one. The function `c
 - The security key has no PIN, and it reports built-in user verification that is always on: the options `rk`, `up`, `uv`, and `alwaysUv` are true. While the server is unlocked, user presence and user verification are always given. So a browser shows no PIN dialog, and the PRF output of a passkey never changes.
 - It lists the extensions `credProtect` and `hmac-secret`, and the PIN/UV protocol 2 for the key agreement that `hmac-secret` needs.
 - It lists the algorithms ML-DSA-65, ML-DSA-44, EdDSA, and ES256, in this order. The website picks by its own order.
-- Every passkey is stored in the vault and is discoverable.
+- Every passkey is stored in the vault and is discoverable. One request is the exception: Chromium asks a key for a touch by making an ES256 passkey for the site `.dummy`. The security key answers it with success and stores nothing.
+- For a site with no passkey in the vault, the security key answers `NoCredentials` at once. Chromium reads that answer as a touch and ends the login for every security key of the computer.
 - The use counter of a passkey is always zero. See `docs/adr/0004-passkey-use-counters-are-always-zero.md`.
 - A new passkey is marked as able to be backed up, because a recovery key and later a second server can open it.
 - The security key runs five requests: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`, and the `clientPIN` subcommand that gives the key agreement. The function `runs` refuses every other request with the one status byte `OperationDenied`: the reset command, credential management, and every other PIN request. The HTTP API deletes entries.
