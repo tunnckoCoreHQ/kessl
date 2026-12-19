@@ -1,0 +1,70 @@
+---
+updated: 2026-12-20
+---
+
+# Nix
+
+> Last updated: 2026-12-20
+
+This page says how to build kessl with Nix and how to run it on NixOS.
+
+## The flake
+
+The file `flake.nix` gives two packages for `x86_64-linux` and `aarch64-linux`. Each package holds one binary.
+
+```sh
+nix build .#kessl-server .#kessl-bridge
+nix run .#kessl-server -- --help
+```
+
+- The file `nix/package.nix` builds one crate of the workspace from `Cargo.lock`. It runs no tests, because CI runs them, and it builds the server without the cargo feature `s3`.
+- The input `nixpkgs` is `nixos-unstable`. The workspace needs Rust 1.95 or newer, and `nixos-26.05` has exactly 1.95.0.
+
+## The NixOS module
+
+The output `nixosModules.default` is the file `nix/module.nix`. Add the flake as an input, add the module to the modules of the system, and set two options.
+
+```nix
+{
+  inputs.kessl.url = "github:tunnckoCoreHQ/kessl";
+
+  outputs = { nixpkgs, kessl, ... }: {
+    nixosConfigurations.machine = nixpkgs.lib.nixosSystem {
+      modules = [
+        kessl.nixosModules.default
+        {
+          programs.kessl = {
+            enable = true;
+            users = [ "alice" ];
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+| What the module sets | Why |
+|----------------------|-----|
+| The group `fido`, with every user of `programs.kessl.users` | The group that has access to `/dev/uhid` |
+| The udev rule `KERNEL=="uhid", GROUP="fido", MODE="0660"` | The bridge needs read and write access to `/dev/uhid` |
+| The kernel module `uhid` | It makes `/dev/uhid` |
+| The systemd user service `kessl-server` | It runs `kessl-server run`, with the `systemd-creds` of the system on its path |
+| The systemd user service `kessl-bridge` | It runs `kessl-bridge`, after the server |
+| The two binaries on the path of every user of `programs.kessl.users` | For `kessl-server init` |
+
+The module makes no vault. After the first switch to the new configuration:
+
+1. Log out and log in again, so the user is in the group `fido`.
+2. Run `kessl-server init` and keep the recovery key offline.
+3. Look at the two services with `systemctl --user status kessl-server kessl-bridge`. A service that fails starts again after 5 seconds, so the two services need no start by hand after the `init`.
+
+The two services run with no flags, so they use the vault with the vault name `default`, and the server listens on `127.0.0.1:7377`.
+
+The module takes the two packages from this flake, so it builds them with the `nixpkgs` of this flake and not with the one of the system.
+
+The group and the udev rule are the same as in the module `programs.passless` of nixpkgs, so the two modules work on one machine.
+
+## Changes Log
+
+- 2026-12-20: First version.
