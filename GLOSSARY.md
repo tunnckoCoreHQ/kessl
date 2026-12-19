@@ -1,6 +1,6 @@
 # kessl
 
-kessl is a vault for secrets that people host themselves. This glossary owns the terms of the vault, the server, and the clients.
+kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` and passless, that people host themselves. Each entry is one `age` file in a tree of plain folders and files. This glossary owns the terms of the vault, the server, and the clients.
 
 ## Language
 

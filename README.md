@@ -2,7 +2,7 @@
 
 [![depot ci](https://badgen.net/github/checks/tunnckoCoreHQ/kessl/master?label=depot%20ci&icon=https://depot.dev/favicon-dark/favicon.svg)](https://github.com/tunnckoCoreHQ/kessl/commits/master)
 
-A vault for secrets that you host yourself. kessl shows your computer a security key, so a browser can use the passkeys in the vault.
+A post-quantum vault for passkeys and secrets, in the line of [pass](https://www.passwordstore.org) and [passless](https://github.com/pando85/passless). Each entry is one [age](https://age-encryption.org) file with post-quantum encryption, and the vault is a tree of plain folders and files, on a disk or in a storage with the S3 API. You host it yourself, and kessl shows your computer a security key, so a browser can use the passkeys in the vault.
 
 **Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds.**
 

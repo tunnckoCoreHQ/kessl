@@ -6,7 +6,7 @@ updated: 2026-12-20
 
 > Last updated: 2026-12-20
 
-kessl is a vault for secrets that people host themselves. A server holds the encrypted entries and answers requests over HTTP. A bridge shows the computer a security key, so a browser can use the passkeys in the vault.
+kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` and passless. Each entry is one `age` file with post-quantum encryption, and the vault is a tree of plain folders and files, on a disk or in a storage with the S3 API. People host it themselves: a server holds the encrypted entries and answers requests over HTTP, and a bridge shows the computer a security key, so a browser can use the passkeys in the vault.
 
 ## Tech Stack
 
@@ -53,3 +53,4 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - 2026-12-20: First version.
 - 2026-12-20: Added the vault name and `device_name`.
 - 2026-12-20: Added the client `kessl`.
+- 2026-12-20: The opening says what kessl is: a post-quantum vault in the line of `pass` and passless.

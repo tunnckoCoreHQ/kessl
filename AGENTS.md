@@ -2,7 +2,7 @@
 
 This repo is part of the tunnckoCoreHQ T3 Code project, the `~/github/tunnckoCoreHQ` folder. Agents launch from that folder, which loads the org skills from the `skills` repo and the root `AGENTS.md`. This repo has no skills folder of its own.
 
-kessl is a vault for secrets that people host themselves: a server that holds the encrypted entries and answers requests, and a bridge that shows the computer a security key.
+kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` and passless: each entry is one `age` file with post-quantum encryption, in a tree of plain folders and files. People host it themselves, with a server that holds the vault and answers requests, a bridge that shows the computer a security key, and a client for the shell.
 
 ## Read first
 
