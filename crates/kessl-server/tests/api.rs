@@ -1,0 +1,732 @@
+//! The HTTP API of the server, driven through the router in process.
+
+use std::io;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use kessl_server::{KeyProtection, Server};
+use kessl_vault::{KeyPair, Storage, Vault};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+/// A protection that seals nothing, for a machine with no TPM.
+struct Plain;
+
+impl KeyProtection for Plain {
+    fn seal(&self, server_key: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(server_key.to_vec())
+    }
+
+    fn unseal(&self, sealed: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(sealed.to_vec())
+    }
+}
+
+/// One machine: a storage, and the two files that `init` leaves in the folder of the server.
+struct Machine {
+    storage: Storage,
+    sealed_server_key: Vec<u8>,
+    client_token: String,
+}
+
+impl Machine {
+    async fn init() -> Self {
+        let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+        let made = kessl_server::init(storage.clone(), &Plain).await.unwrap();
+
+        Self {
+            storage,
+            sealed_server_key: made.sealed_server_key,
+            client_token: made.client_token,
+        }
+    }
+
+    /// Builds the whole server state again on the same storage, as `run` does after a restart.
+    async fn run(&self) -> Client {
+        let server = Server::new(
+            self.storage.clone(),
+            Arc::new(Plain),
+            self.sealed_server_key.clone(),
+            self.client_token.clone(),
+        );
+        server.unlock().await.unwrap();
+
+        Client {
+            router: server.router(),
+            token: Some(self.client_token.clone()),
+        }
+    }
+
+    /// The secret of an entry as the storage holds it. The API gives no credential of a passkey.
+    async fn stored_secret(&self, site: &str, id: &str) -> Value {
+        let server_key = std::str::from_utf8(&self.sealed_server_key).unwrap();
+        let server_key = KeyPair::from_text(server_key).unwrap();
+        let vault: Vault = Vault::open(self.storage.clone(), &server_key)
+            .await
+            .unwrap();
+
+        json!(vault.get(site, id).await.unwrap().secret)
+    }
+}
+
+struct Client {
+    router: Router,
+    token: Option<String>,
+}
+
+impl Client {
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        content_type: &str,
+        body: Body,
+    ) -> (StatusCode, Vec<u8>) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, content_type);
+        if let Some(token) = &self.token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+
+        (status, bytes.to_vec())
+    }
+
+    async fn json(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let body = match body {
+            Some(value) => Body::from(value.to_string()),
+            None => Body::empty(),
+        };
+        let (status, bytes) = self.send(method, path, "application/json", body).await;
+        let value = match bytes.is_empty() {
+            true => Value::Null,
+            false => serde_json::from_slice(&bytes).unwrap(),
+        };
+
+        (status, value)
+    }
+
+    async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.json(Method::GET, path, None).await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.json(Method::POST, path, Some(body)).await
+    }
+}
+
+#[tokio::test]
+async fn a_request_without_the_client_token_gets_401() {
+    let machine = Machine::init().await;
+    let mut client = machine.run().await;
+
+    client.token = None;
+    let (status, body) = client.get("/v1/status").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "unauthorized");
+    assert!(body["message"].is_string());
+
+    client.token = Some("not-the-client-token".to_owned());
+    for (method, path) in [
+        (Method::GET, "/v1/status"),
+        (Method::POST, "/v1/lock"),
+        (Method::POST, "/v1/unlock"),
+        (Method::GET, "/v1/entries"),
+        (Method::POST, "/v1/entries"),
+        (Method::GET, "/v1/entries/example.com/00"),
+        (Method::PUT, "/v1/entries/example.com/00"),
+        (Method::DELETE, "/v1/entries/example.com/00"),
+        (Method::POST, "/v1/entries/example.com/00/code"),
+        (Method::POST, "/v1/entries/example.com/00/derive"),
+        (Method::POST, "/v1/generate"),
+        (Method::POST, "/v1/ctap"),
+    ] {
+        let (status, _) = client.json(method.clone(), path, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn a_locked_server_refuses_every_request_for_an_entry_until_it_is_unlocked() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+    assert_eq!(
+        client.get("/v1/status").await,
+        (StatusCode::OK, json!({"locked": false}))
+    );
+
+    let (status, _) = client.json(Method::POST, "/v1/lock", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        client.get("/v1/status").await,
+        (StatusCode::OK, json!({"locked": true}))
+    );
+
+    for (method, path) in [
+        (Method::GET, "/v1/entries"),
+        (Method::POST, "/v1/entries"),
+        (Method::GET, "/v1/entries/example.com/00"),
+        (Method::PUT, "/v1/entries/example.com/00"),
+        (Method::DELETE, "/v1/entries/example.com/00"),
+        (Method::POST, "/v1/entries/example.com/00/code"),
+        (Method::POST, "/v1/entries/example.com/00/derive"),
+        (Method::POST, "/v1/ctap"),
+    ] {
+        let (status, body) = client.json(method.clone(), path, None).await;
+        assert_eq!(status, StatusCode::LOCKED, "{method} {path}");
+        assert_eq!(body["error"], "locked", "{method} {path}");
+    }
+
+    let (status, _) = client.json(Method::POST, "/v1/unlock", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        client.get("/v1/status").await,
+        (StatusCode::OK, json!({"locked": false}))
+    );
+    let (status, entries) = client.get("/v1/entries").await;
+    assert_eq!((status, entries), (StatusCode::OK, json!([])));
+}
+
+/// The CTAP side of a browser: enough to create a passkey and to log in with a PRF input.
+mod browser {
+    use soft_fido2_crypto::ecdh::KeyPair;
+    use soft_fido2_crypto::pin_protocol::{v1, v2};
+    use soft_fido2_ctap::cbor::{self, Value};
+
+    use super::{Body, Client, Method, StatusCode};
+
+    pub const SITE: &str = "example.com";
+    pub const ML_DSA_65: i128 = -49;
+    pub const ML_DSA_65_PUBLIC_KEY_LENGTH: usize = 1952;
+    pub const ML_DSA_65_SIGNATURE_LENGTH: usize = 3309;
+
+    const MAKE_CREDENTIAL: u8 = 0x01;
+    const GET_ASSERTION: u8 = 0x02;
+    const GET_INFO: u8 = 0x04;
+    const CLIENT_PIN: u8 = 0x06;
+    const GET_KEY_AGREEMENT: i128 = 2;
+    const CTAP_SUCCESS: u8 = 0x00;
+
+    pub struct NewPasskey {
+        pub credential_id: Vec<u8>,
+        pub public_key_and_extensions: Vec<u8>,
+    }
+
+    pub struct Login {
+        pub credential_id: Vec<u8>,
+        pub signature: Vec<u8>,
+        pub prf_output: Vec<u8>,
+    }
+
+    fn int(value: i128) -> Value {
+        Value::Integer(value)
+    }
+
+    fn text(value: &str) -> Value {
+        Value::Text(value.to_owned())
+    }
+
+    fn field<'a>(map: &'a Value, key: &Value) -> &'a Value {
+        let Value::Map(fields) = map else {
+            panic!("not a map: {map:?}");
+        };
+
+        fields
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+            .unwrap_or_else(|| panic!("no field {key:?} in {map:?}"))
+    }
+
+    fn bytes(value: &Value) -> &[u8] {
+        let Value::Bytes(bytes) = value else {
+            panic!("not bytes: {value:?}");
+        };
+
+        bytes
+    }
+
+    impl Client {
+        /// Sends one CTAP command as the bridge does, and returns the CBOR data of the answer.
+        async fn ctap(&self, command: u8, parameters: Option<Value>) -> Value {
+            let mut message = vec![command];
+            if let Some(parameters) = parameters {
+                message.extend(cbor::encode(&parameters).unwrap());
+            }
+
+            let (status, answer) = self
+                .send(
+                    Method::POST,
+                    "/v1/ctap",
+                    "application/octet-stream",
+                    Body::from(message),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(answer[0], CTAP_SUCCESS, "the CTAP status of {command:#04x}");
+            if answer.len() == 1 {
+                return Value::Null;
+            }
+
+            cbor::decode(&answer[1..]).unwrap()
+        }
+
+        pub async fn create_passkey(&self, algorithm: i128) -> NewPasskey {
+            let site = Value::Map(vec![
+                (text("id"), text(SITE)),
+                (text("name"), text("Example")),
+            ]);
+            let user = Value::Map(vec![
+                (text("id"), Value::Bytes(b"user-1".to_vec())),
+                (text("name"), text("alice")),
+                (text("displayName"), text("Alice")),
+            ]);
+            let algorithms = Value::Array(vec![Value::Map(vec![
+                (text("alg"), int(algorithm)),
+                (text("type"), text("public-key")),
+            ])]);
+            let parameters = Value::Map(vec![
+                (int(1), Value::Bytes(vec![0x11; 32])),
+                (int(2), site),
+                (int(3), user),
+                (int(4), algorithms),
+                (
+                    int(6),
+                    Value::Map(vec![(text("hmac-secret"), Value::Bool(true))]),
+                ),
+                (
+                    int(7),
+                    Value::Map(vec![
+                        (text("rk"), Value::Bool(true)),
+                        (text("uv"), Value::Bool(true)),
+                    ]),
+                ),
+            ]);
+
+            let answer = self.ctap(MAKE_CREDENTIAL, Some(parameters)).await;
+            let auth_data = bytes(field(&answer, &int(2)));
+            let id_end = 55 + usize::from(u16::from_be_bytes([auth_data[53], auth_data[54]]));
+
+            NewPasskey {
+                credential_id: auth_data[55..id_end].to_vec(),
+                public_key_and_extensions: auth_data[id_end..].to_vec(),
+            }
+        }
+
+        /// Logs in on the site with one PRF input, the way a browser uses `hmac-secret`.
+        pub async fn log_in(&self, prf_input: [u8; 32]) -> Login {
+            let info = self.ctap(GET_INFO, None).await;
+            let Value::Array(protocols) = field(&info, &int(6)) else {
+                panic!("the PIN/UV protocols are no list");
+            };
+            let Value::Integer(protocol) = protocols[0] else {
+                panic!("the PIN/UV protocol is no number");
+            };
+
+            let agreement = self
+                .ctap(
+                    CLIENT_PIN,
+                    Some(Value::Map(vec![
+                        (int(1), int(protocol)),
+                        (int(2), int(GET_KEY_AGREEMENT)),
+                    ])),
+                )
+                .await;
+            let server_point = field(&agreement, &int(1));
+            let mut server_public_key = vec![0x04];
+            server_public_key.extend_from_slice(bytes(field(server_point, &int(-2))));
+            server_public_key.extend_from_slice(bytes(field(server_point, &int(-3))));
+
+            let own_key = KeyPair::generate().unwrap();
+            let shared = own_key.shared_secret(&server_public_key).unwrap();
+            let (encryption_key, hmac_key) = match protocol {
+                1 => v1::derive_keys(&shared),
+                2 => (
+                    v2::derive_encryption_key(&shared),
+                    v2::derive_hmac_key(&shared),
+                ),
+                other => panic!("an unknown PIN/UV protocol: {other}"),
+            };
+            let (salt_enc, salt_auth) = match protocol {
+                1 => {
+                    let salt_enc = v1::encrypt(&encryption_key, &prf_input).unwrap();
+                    let salt_auth = v1::authenticate(&hmac_key, &salt_enc).to_vec();
+                    (salt_enc, salt_auth)
+                }
+                _ => {
+                    let salt_enc = v2::encrypt(&encryption_key, &prf_input).unwrap();
+                    let salt_auth = v2::authenticate(&hmac_key, &salt_enc).to_vec();
+                    (salt_enc, salt_auth)
+                }
+            };
+
+            let (x, y) = own_key.public_key_cose();
+            let own_point = Value::Map(vec![
+                (int(1), int(2)),
+                (int(3), int(-25)),
+                (int(-1), int(1)),
+                (int(-2), Value::Bytes(x.to_vec())),
+                (int(-3), Value::Bytes(y.to_vec())),
+            ]);
+            let hmac_secret = Value::Map(vec![
+                (int(1), own_point),
+                (int(2), Value::Bytes(salt_enc)),
+                (int(3), Value::Bytes(salt_auth)),
+                (int(4), int(protocol)),
+            ]);
+            let parameters = Value::Map(vec![
+                (int(1), text(SITE)),
+                (int(2), Value::Bytes(vec![0x22; 32])),
+                (int(4), Value::Map(vec![(text("hmac-secret"), hmac_secret)])),
+                (
+                    int(5),
+                    Value::Map(vec![
+                        (text("up"), Value::Bool(true)),
+                        (text("uv"), Value::Bool(true)),
+                    ]),
+                ),
+            ]);
+
+            let answer = self.ctap(GET_ASSERTION, Some(parameters)).await;
+            let auth_data = bytes(field(&answer, &int(2)));
+            let extensions: Value = cbor::decode(&auth_data[37..]).unwrap();
+            let sealed_output = bytes(field(&extensions, &text("hmac-secret")));
+            let prf_output = match protocol {
+                1 => v1::decrypt(&encryption_key, sealed_output).unwrap(),
+                _ => v2::decrypt(&encryption_key, sealed_output).unwrap(),
+            };
+
+            Login {
+                credential_id: bytes(field(field(&answer, &int(1)), &text("id"))).to_vec(),
+                signature: bytes(field(&answer, &int(3))).to_vec(),
+                prf_output,
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_passkey_gives_the_same_prf_output_after_a_restart() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+    let prf_input = [0x33; 32];
+
+    let passkey = client.create_passkey(browser::ML_DSA_65).await;
+    assert!(passkey.public_key_and_extensions.len() > browser::ML_DSA_65_PUBLIC_KEY_LENGTH);
+
+    let login = client.log_in(prf_input).await;
+    assert_eq!(login.credential_id, passkey.credential_id);
+    assert_eq!(login.signature.len(), browser::ML_DSA_65_SIGNATURE_LENGTH);
+    assert_eq!(login.prf_output.len(), 32);
+    assert_ne!(client.log_in([0x44; 32]).await.prf_output, login.prf_output);
+
+    let restarted = machine.run().await;
+    let login_after_restart = restarted.log_in(prf_input).await;
+    assert_eq!(login_after_restart.credential_id, passkey.credential_id);
+    assert_eq!(login_after_restart.prf_output, login.prf_output);
+
+    let (status, entries) = restarted.get("/v1/entries").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(entries[0]["id"], hex::encode(&passkey.credential_id));
+    assert_eq!(entries[0]["site"], browser::SITE);
+    assert_eq!(entries[0]["kind"], "passkey");
+    assert!(entries[0].get("secret").is_none());
+    assert_eq!(
+        restarted.get("/v1/entries?site=example.com").await.1,
+        entries
+    );
+    assert_eq!(entries[0]["name"], "alice");
+
+    let path = format!(
+        "/v1/entries/example.com/{}",
+        entries[0]["id"].as_str().unwrap()
+    );
+    let (status, entry) = restarted.get(&path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(entry["secret"]["kind"], "passkey");
+    assert_eq!(entry["secret"], json!({"kind": "passkey"}));
+    let id = entries[0]["id"].as_str().unwrap();
+    let stored_secret = machine.stored_secret(browser::SITE, id).await;
+    assert!(stored_secret["credential"].is_string());
+    for use_of_another_kind in ["code", "derive"] {
+        let body = json!({"context": "ssh-key", "length": 32});
+        let (status, refused) = restarted
+            .post(&format!("{path}/{use_of_another_kind}"), body)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(refused["error"], "wrong_kind");
+    }
+
+    let body = json!({"name": "alice at work", "secret": stored_secret});
+    let (status, replaced) = restarted.json(Method::PUT, &path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replaced["name"], "alice at work");
+    assert_eq!(
+        restarted.log_in(prf_input).await.prf_output,
+        login.prf_output
+    );
+
+    let (status, _) = restarted.json(Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(restarted.get("/v1/entries").await.1, json!([]));
+
+    let body = json!({"site": browser::SITE, "name": "alice", "secret": stored_secret});
+    let (status, restored) = restarted.post("/v1/entries", body).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(restored["id"], entries[0]["id"]);
+    assert_eq!(
+        restarted.log_in(prf_input).await.prf_output,
+        login.prf_output
+    );
+
+    let not_a_credential = json!({"kind": "passkey", "credential": "oQEC/w=="});
+    let body = json!({"site": browser::SITE, "name": "alice", "secret": not_a_credential});
+    let (status, refused) = restarted.post("/v1/entries", body.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "invalid_secret");
+    let (status, refused) = restarted.json(Method::PUT, &path, Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "invalid_secret");
+}
+
+/// The base32 of `12345678901234567890`, the key of the test values of RFC 4226.
+const RFC_4226_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const RFC_4226_CODES: [&str; 3] = ["755224", "287082", "359152"];
+/// The base64 of 32 bytes `07`, and its derived keys from the HKDF of OpenSSL with SHA-256.
+const SEED: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+const SSH_KEY: &str = "1b101b61db8eded2e82b41f1923601b9cc71b92f4e5d1bcb5ae7ea035b099f14";
+const DISK_KEY: &str = "ed8e682fe22944774547a32b4fdfab4f0411c1ded177f858951f9cef7dae443b";
+
+/// One secret of each kind that a client makes over `POST /v1/entries`, with a changed one.
+fn secrets() -> Vec<(Value, Value)> {
+    vec![
+        (
+            json!({"kind": "note", "text": "a note"}),
+            json!({"kind": "note", "text": "another note"}),
+        ),
+        (
+            json!({"kind": "api_key", "key": "sk-1"}),
+            json!({"kind": "api_key", "key": "sk-2"}),
+        ),
+        (
+            json!({"kind": "password", "username": "alice", "password": "one"}),
+            json!({"kind": "password", "password": "two"}),
+        ),
+        (
+            json!({"kind": "totp", "key": RFC_4226_KEY, "digits": 6, "period": 30, "algorithm": "sha1"}),
+            json!({"kind": "totp", "key": RFC_4226_KEY, "digits": 8, "period": 60, "algorithm": "sha256"}),
+        ),
+        (
+            json!({"kind": "hotp", "key": RFC_4226_KEY, "digits": 6, "counter": 7, "algorithm": "sha1"}),
+            json!({"kind": "hotp", "key": RFC_4226_KEY, "digits": 6, "counter": 0, "algorithm": "sha1"}),
+        ),
+        (
+            json!({"kind": "seed", "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}),
+            json!({"kind": "seed", "seed": SEED}),
+        ),
+    ]
+}
+
+fn is_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| b"0123456789abcdef".contains(&byte))
+}
+
+#[tokio::test]
+async fn every_kind_goes_through_every_route_for_an_entry() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+
+    for (secret, changed) in secrets() {
+        let kind = secret["kind"].as_str().unwrap().to_owned();
+
+        let body = json!({"site": "example.com", "name": "alice", "secret": secret});
+        let (status, made) = client.post("/v1/entries", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{kind}: {made}");
+        let id = made["id"].as_str().unwrap().to_owned();
+        assert!(is_hex(&id, 32), "{kind}: {id}");
+        assert_eq!(made["site"], "example.com", "{kind}");
+        assert_eq!(made["name"], "alice", "{kind}");
+        assert_eq!(made["kind"], kind);
+        assert!(made["created"].as_u64().unwrap() > 1_700_000_000, "{kind}");
+        assert_eq!(made["updated"], made["created"], "{kind}");
+        assert!(made.get("secret").is_none(), "{kind}");
+
+        let path = format!("/v1/entries/example.com/{id}");
+        let (status, entry) = client.get(&path).await;
+        assert_eq!(status, StatusCode::OK, "{kind}");
+        assert_eq!(entry["id"], id.as_str(), "{kind}");
+        assert_eq!(entry["site"], "example.com", "{kind}");
+        assert_eq!(entry["name"], "alice", "{kind}");
+        assert_eq!(entry["secret"], secret, "{kind}");
+
+        let (_, all) = client.get("/v1/entries").await;
+        assert!(all.as_array().unwrap().contains(&made), "{kind}");
+        let (_, of_site) = client.get("/v1/entries?site=example.com").await;
+        assert!(of_site.as_array().unwrap().contains(&made), "{kind}");
+        let (status, of_other_site) = client.get("/v1/entries?site=other.example").await;
+        assert_eq!((status, of_other_site), (StatusCode::OK, json!([])));
+
+        let body = json!({"name": "bob", "secret": changed});
+        let (status, replaced) = client.json(Method::PUT, &path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{kind}: {replaced}");
+        assert_eq!(replaced["name"], "bob", "{kind}");
+        assert!(replaced.get("secret").is_none(), "{kind}");
+        let (_, entry) = client.get(&path).await;
+        assert_eq!(entry["name"], "bob", "{kind}");
+        assert_eq!(entry["secret"], changed, "{kind}");
+        assert_eq!(entry["created"], made["created"], "{kind}");
+
+        let (status, code) = client
+            .json(Method::POST, &format!("{path}/code"), None)
+            .await;
+        match kind.as_str() {
+            "totp" => {
+                let code = code["code"].as_str().unwrap();
+                assert_eq!(status, StatusCode::OK);
+                assert!(code.len() == 8 && code.bytes().all(|byte| byte.is_ascii_digit()));
+            }
+            "hotp" => {
+                assert_eq!(
+                    (status, code),
+                    (StatusCode::OK, json!({"code": RFC_4226_CODES[0]}))
+                );
+                let (_, next) = client
+                    .json(Method::POST, &format!("{path}/code"), None)
+                    .await;
+                assert_eq!(next, json!({"code": RFC_4226_CODES[1]}));
+                let (_, entry) = client.get(&path).await;
+                assert_eq!(entry["secret"]["counter"], 2);
+            }
+            _ => {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}");
+                assert_eq!(code["error"], "wrong_kind", "{kind}");
+            }
+        }
+
+        let derive = format!("{path}/derive");
+        let (status, derived) = client
+            .post(&derive, json!({"context": "ssh-key", "length": 32}))
+            .await;
+        match kind.as_str() {
+            "seed" => {
+                assert_eq!(
+                    (status, &derived),
+                    (StatusCode::OK, &json!({"key": SSH_KEY}))
+                );
+                let (_, same) = client
+                    .post(&derive, json!({"context": "ssh-key", "length": 32}))
+                    .await;
+                assert_eq!(same, derived);
+                let (_, other) = client
+                    .post(&derive, json!({"context": "disk", "length": 32}))
+                    .await;
+                assert_eq!(other, json!({"key": DISK_KEY}));
+                let (_, short) = client
+                    .post(&derive, json!({"context": "ssh-key", "length": 16}))
+                    .await;
+                assert_eq!(short, json!({"key": SSH_KEY[..32]}));
+            }
+            _ => {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{kind}");
+                assert_eq!(derived["error"], "wrong_kind", "{kind}");
+            }
+        }
+
+        let (status, _) = client.json(Method::DELETE, &path, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{kind}");
+        for method in [Method::GET, Method::DELETE] {
+            let (status, gone) = client.json(method, &path, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{kind}");
+            assert_eq!(gone["error"], "not_found", "{kind}");
+        }
+    }
+
+    assert_eq!(client.get("/v1/entries").await.1, json!([]));
+}
+
+#[tokio::test]
+async fn a_request_that_the_server_cannot_read_gets_an_error_as_json() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+
+    let (status, body) = client
+        .post("/v1/entries", json!({"site": "example.com"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_request");
+    assert!(body["message"].is_string());
+
+    let (status, body) = client.get("/v1/nothing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "not_found");
+}
+
+#[tokio::test]
+async fn the_generator_makes_a_value_from_every_recipe_and_stores_nothing() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+    let is_made = |value: &Value, check: fn(&str) -> bool| check(value["value"].as_str().unwrap());
+
+    let recipe = json!({"recipe": "characters", "length": 24, "sets": ["lowercase", "digits"]});
+    let (status, characters) = client.post("/v1/generate", recipe.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_made(&characters, |value| value.len() == 24
+        && value.bytes().all(
+            |byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()
+        )));
+    assert_ne!(client.post("/v1/generate", recipe).await.1, characters);
+
+    let recipe = json!({"recipe": "pronounceable", "length": 10});
+    let (status, word) = client.post("/v1/generate", recipe).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_made(&word, |value| value.len() == 10
+        && value.bytes().all(|byte| byte.is_ascii_lowercase())));
+
+    let recipe = json!({"recipe": "mask", "mask": "id-?d?d?d"});
+    let (status, masked) = client.post("/v1/generate", recipe).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_made(&masked, |value| value.len() == 6
+        && value.starts_with("id-")
+        && value[3..].bytes().all(|byte| byte.is_ascii_digit())));
+
+    let recipe = json!({"recipe": "phrase", "words": 4, "separator": " "});
+    let (status, phrase) = client.post("/v1/generate", recipe).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_made(&phrase, |value| value.split(' ').count() == 4));
+
+    let recipe = json!({"recipe": "bip39", "words": 12});
+    let (status, mnemonic) = client.post("/v1/generate", recipe).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_made(&mnemonic, |value| value.split(' ').count() == 12));
+
+    let (status, uuid) = client.post("/v1/generate", json!({"recipe": "uuid"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_made(&uuid, |value| value.len() == 36
+        && value.as_bytes()[14] == b'4'));
+
+    let recipe = json!({"recipe": "bip39", "words": 13});
+    let (status, refused) = client.post("/v1/generate", recipe).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "invalid_recipe");
+
+    client.json(Method::POST, "/v1/lock", None).await;
+    let (status, _) = client.post("/v1/generate", json!({"recipe": "uuid"})).await;
+    assert_eq!(status, StatusCode::OK, "the generator needs no entry");
+    client.json(Method::POST, "/v1/unlock", None).await;
+    assert_eq!(client.get("/v1/entries").await.1, json!([]));
+}

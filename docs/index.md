@@ -1,0 +1,31 @@
+---
+updated: 2026-12-20
+---
+
+# Documentation Index
+
+> Last updated: 2026-12-20
+
+This folder holds the documentation of kessl for agents and people. Start with `overview.md`, then pick the page that fits the task.
+
+## Reading Order for New Agents
+
+1. **[overview.md](overview.md)**: what kessl is, the stack, and the entry points
+2. **[structure.md](structure.md)**: where each thing lives in the repo
+3. **[architecture.md](architecture.md)**: what each crate owns, how a request flows, and the contracts between the crates
+
+## All Documentation
+
+| Document | Description |
+|----------|-------------|
+| [overview.md](overview.md) | The purpose, the stack, the key concepts, and the entry points |
+| [structure.md](structure.md) | The directory tree, the key files, and the module boundaries |
+| [architecture.md](architecture.md) | The storage layout, the kinds, the data flow, the bridge contract, what a browser sees, and the server on a machine |
+| [api.md](api.md) | The HTTP API of the server: the routes, the answers, the recipes, and the error codes |
+| [development.md](development.md) | The checks, and the tests that need a real machine |
+| [adr/](adr/) | The decisions, one file each |
+| [GLOSSARY.md](../GLOSSARY.md) | The terms |
+
+## Changes Log
+
+- 2026-12-20: First version.

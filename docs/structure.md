@@ -1,0 +1,76 @@
+---
+updated: 2026-12-20
+---
+
+# Project Structure
+
+> Last updated: 2026-12-20
+
+The repo is one cargo workspace with three crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
+
+## Directory Tree
+
+```
+kessl/
+├── Cargo.toml                  # The workspace: members, version, edition, license
+├── rust-toolchain.toml         # The stable toolchain with clippy and rustfmt
+├── crates/
+│   ├── kessl-vault/            # The vault: a library with no HTTP and no process calls
+│   │   ├── src/
+│   │   │   ├── lib.rs          # The public names of the crate
+│   │   │   ├── vault.rs        # Entry, Vault: the layout, the file formats, the slots
+│   │   │   ├── secret.rs       # Secret: one variant for each kind
+│   │   │   ├── uses.rs         # The codes and the derived keys
+│   │   │   ├── generator.rs    # Recipe and generate
+│   │   │   ├── keys.rs         # KeyPair: a server key or a recovery key
+│   │   │   ├── storage.rs      # Storage and storage_from_url
+│   │   │   ├── error.rs        # Error
+│   │   │   └── utils.rs        # Bytes as base64 text in JSON
+│   │   └── tests/              # entries, generator, keys, storage, uses, vault, and common/
+│   ├── kessl-server/           # The server: a library and the binary kessl-server
+│   │   ├── src/
+│   │   │   ├── lib.rs          # The public names of the crate
+│   │   │   ├── server.rs       # Server, init, the locked and unlocked state
+│   │   │   ├── api.rs          # The router, the handlers, the error codes
+│   │   │   ├── passkey.rs      # SecurityKey, Passkey: the passkey logic
+│   │   │   ├── session.rs      # One CTAP request against the vault
+│   │   │   ├── protection.rs   # The trait KeyProtection
+│   │   │   └── main.rs         # The commands init and run, and SystemdCreds
+│   │   └── tests/              # api, passkey, and machine (needs a TPM)
+│   └── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
+│       ├── src/
+│       │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
+│       │   └── main.rs         # The flags, the client token file, the device
+│       └── tests/              # bridge
+├── docs/                       # This documentation, and the ADRs in adr/
+├── GLOSSARY.md                 # The terms
+├── AGENTS.md                   # The rules for agents, and CLAUDE.md beside it
+├── .depot/                     # Depot CI: workflows/ci.yml and actions/setup/action.yml
+├── README.md
+└── LICENSE                     # AGPL 3.0
+```
+
+## Key Files
+
+| File | Role |
+|------|------|
+| `crates/kessl-vault/src/vault.rs` | The storage code. It knows no kind. |
+| `crates/kessl-vault/src/secret.rs` | The kinds. A new kind adds a variant here. |
+| `crates/kessl-vault/src/uses.rs` | What the vault does with a secret: `Vault::code` and `Vault::derive_key` |
+| `crates/kessl-server/src/server.rs` | The state of the server and its one mutex |
+| `crates/kessl-server/src/api.rs` | The HTTP API |
+| `crates/kessl-server/src/passkey.rs` | What a browser sees of the security key |
+| `crates/kessl-server/src/session.rs` | The link between the passkey logic and the vault |
+| `crates/kessl-server/src/main.rs` | The startup on a Linux machine |
+| `crates/kessl-bridge/src/lib.rs` | The bridge |
+
+## Module Boundaries
+
+- `kessl-vault` → no other crate of the workspace. It has no HTTP, starts no process, and takes the current time from its caller.
+- `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, and starts no process: the binary in `main.rs` does that.
+- `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`. The module `session.rs` joins it to the vault.
+- `kessl-bridge` → no other crate of the workspace. It talks to the server only over `POST /v1/ctap`.
+
+## Changes Log
+
+- 2026-12-20: First version.

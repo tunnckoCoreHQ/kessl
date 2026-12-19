@@ -1,0 +1,92 @@
+---
+updated: 2026-12-20
+---
+
+# API
+
+> Last updated: 2026-12-20
+
+The server has one HTTP API with JSON bodies, under `/v1`. Every client uses it, and the bridge uses one route of it. The router and every handler are in `crates/kessl-server/src/api.rs`.
+
+## Authentication
+
+Every request has the header `Authorization: Bearer <client token>`. The middleware `require_client_token` runs before every route, and before the answer for an unknown route. A request without the right token gets `401` with the code `unauthorized`. The server compares the token in constant time. A server has one client token: the file `client.token` that `kessl-server init` wrote.
+
+## Routes
+
+| Request | Handler | Answer |
+|---------|---------|--------|
+| `GET /v1/status` | `status` | `200` with `{"locked": false}` |
+| `POST /v1/lock` | `lock` | `204`. The server drops its server key and its security key from memory. |
+| `POST /v1/unlock` | `unlock` | `204`. The server loads its server key again. An unlocked server stays as it is. |
+| `GET /v1/entries` | `list_entries` | `200` with a list of every entry without its secret. With `?site=<site>`, only the entries of that site. |
+| `POST /v1/entries` | `add_entry` | Body `{"site", "name", "secret"}`. `201` with the new entry without its secret. |
+| `GET /v1/entries/{site}/{id}` | `get_entry` | `200` with the entry with its secret |
+| `PUT /v1/entries/{site}/{id}` | `replace_entry` | Body `{"name", "secret"}`. `200` with the entry without its secret. |
+| `DELETE /v1/entries/{site}/{id}` | `delete_entry` | `204` |
+| `POST /v1/entries/{site}/{id}/code` | `next_code` | `200` with `{"code": "123456"}` for a `totp` or `hotp` entry |
+| `POST /v1/entries/{site}/{id}/derive` | `derive_key` | Body `{"context": "<text>", "length": 32}`. `200` with `{"key": "<hex>"}` for a `seed` entry. |
+| `POST /v1/generate` | `generate` | Body: a recipe. `200` with `{"value": "<text>"}` |
+| `POST /v1/ctap` | `ctap` | Body: one CTAP request. `200` with the CTAP response. |
+
+## Route details
+
+### Entries
+
+- An entry without its secret is `{"id", "site", "name", "kind", "created", "updated"}`. An entry with its secret is `{"id", "site", "name", "created", "updated", "secret"}`, and the `secret` has the `kind` and the fields of that kind. The page [architecture.md](architecture.md) lists the kinds. The times are seconds since the Unix epoch.
+- `POST /v1/entries` sets the id and the two times. The id is 32 lowercase hex characters. A passkey gets the lowercase hex of its credential id as its id. The `credential` of a passkey must be a `soft-fido2-ctap` credential of the `site` in the body, or the request gets `400` with `invalid_secret`.
+- `GET /v1/entries/{site}/{id}` gives the secret of every kind but one. For a passkey the secret is `{"kind": "passkey"}`, without the `credential`, because the credential holds the private key.
+- `PUT /v1/entries/{site}/{id}` replaces the name and the secret and sets `updated`. It keeps the id, the site, and `created`. A passkey in the body must be a credential of this site and this id, or the request gets `400` with `invalid_secret`. An entry that the vault does not hold gets `404`.
+- `DELETE` of an entry that the vault does not hold gets `404`.
+- An id that is not lowercase hex gets `400` with `invalid_id`.
+
+### Codes and derived keys
+
+- `POST .../code` on a `hotp` entry gives the code of the stored counter, then stores the counter plus one. On an entry of another kind it gets `400` with `wrong_kind`. A key that is not base32, a code length outside 6 to 8 digits, or a period of zero gets `400` with `invalid_secret`.
+- `POST .../derive` gives `length` bytes as lowercase hex. A length above 8160 gets `400` with `invalid_length`. An entry of another kind gets `400` with `wrong_kind`.
+
+### The generator
+
+`POST /v1/generate` stores nothing, and it answers while the server is locked. The body names the recipe in the field `recipe`. One recipe makes 1024 characters or words at most. A recipe that the generator cannot make gets `400` with `invalid_recipe`.
+
+| Recipe | Body | What it makes |
+|--------|------|---------------|
+| `characters` | `{"recipe": "characters", "length": 20, "sets": ["lowercase", "uppercase", "digits", "symbols"]}` | Random characters from the chosen sets, with one of each set at least. The symbols are `!@#$%^&*`. |
+| `pronounceable` | `{"recipe": "pronounceable", "length": 12}` | A word of lowercase letters: a consonant and a vowel in turn |
+| `mask` | `{"recipe": "mask", "mask": "?u?l?l-?d?d"}` | A pattern. `?l` is a lowercase letter, `?u` an uppercase letter, `?d` a digit, `?s` a symbol, `?a` any of these, and `??` a question mark. Every other character stands for itself. |
+| `phrase` | `{"recipe": "phrase", "words": 6, "separator": "-"}` | Words of the EFF long list |
+| `bip39` | `{"recipe": "bip39", "words": 12}` | A BIP39 mnemonic of 12, 15, 18, 21, or 24 English words |
+| `uuid` | `{"recipe": "uuid"}` | A random UUID of version 4 |
+
+### CTAP
+
+`POST /v1/ctap` takes the CTAP command byte, then the CBOR parameters, and answers with the content type `application/octet-stream`: the status byte, then the CBOR data. A CTAP error is a `200` with a status byte that is not zero. The page [architecture.md](architecture.md) gives the contract of the bridge and what a browser sees.
+
+## Locked server
+
+A request for an entry and a CTAP request get `423` with the code `locked` while the server is locked. The server checks this before it reads the body. The routes `status`, `lock`, `unlock`, and `generate` answer while the server is locked.
+
+Every entry request and every CTAP request holds the one mutex of the unlocked state, so the server answers them one at a time.
+
+## Error Handling
+
+An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiError` makes it. The codes of the vault come from `kessl_vault::Error` in `crates/kessl-vault/src/error.rs`.
+
+| Status | Code | When |
+|--------|------|------|
+| `400` | `bad_request` | The body is not the JSON that the route takes |
+| `400` | `invalid_id` | The id of the entry is not lowercase hex |
+| `400` | `wrong_kind` | The entry has another kind than the route needs |
+| `400` | `invalid_secret` | The secret cannot be used, or the credential is no passkey of this site and id |
+| `400` | `invalid_length` | A derived key has more than 8160 bytes |
+| `400` | `invalid_recipe` | The generator cannot make the recipe |
+| `401` | `unauthorized` | The request has no right client token |
+| `404` | `not_found` | The vault holds no such entry, or the API has no such route |
+| `405` | `method_not_allowed` | The route does not take this method |
+| `423` | `locked` | The server is locked |
+| `500` | `unlock_failed` | The key protection failed, or the vault did not open |
+| `500` | `internal` | Every other error of the vault: the storage, the encryption, or a file that is not valid |
+
+## Changes Log
+
+- 2026-12-20: First version, from `crates/kessl-server/src/api.rs`. It takes the HTTP API from `architecture.md`.

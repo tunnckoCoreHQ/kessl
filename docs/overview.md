@@ -1,0 +1,51 @@
+---
+updated: 2026-12-20
+---
+
+# kessl
+
+> Last updated: 2026-12-20
+
+kessl is a vault for secrets that people host themselves. A server holds the encrypted entries and answers requests over HTTP. A bridge shows the computer a security key, so a browser can use the passkeys in the vault.
+
+## Tech Stack
+
+| Layer | Technology |
+|-------|-----------|
+| Language | Rust, edition 2024, the stable toolchain of `rust-toolchain.toml` |
+| Encryption | `age` 0.13 with post-quantum recipients |
+| Storage | `object_store` 0.14: a local folder, or the S3 API with the cargo feature `s3` |
+| HTTP server | `axum` 0.8 on `tokio` |
+| Passkeys | `soft-fido2-ctap` 0.21 and `soft-fido2-transport` 0.21 |
+| Protection of the server key | `systemd-creds --user`, with the TPM of the machine |
+| CI | Depot CI, `.depot/workflows/ci.yml` |
+
+## Architecture Style
+
+A cargo workspace of three crates: a library for the vault, a server with a library and a binary, and a bridge with a library and a binary. The server is one process with one HTTP API. Each client is a separate process that holds only the address of the server and the client token. kessl wraps existing crates and has no cryptography of its own.
+
+## Key Concepts
+
+- **Vault**: the encrypted entries that a server holds. See [GLOSSARY.md](../GLOSSARY.md).
+- **Entry**: one item of the vault, in one encrypted file. See [GLOSSARY.md](../GLOSSARY.md).
+- **Kind**: what the secret of an entry is, and what the server does with it. See [GLOSSARY.md](../GLOSSARY.md).
+- **Slot**: the copy of the key of an entry for one key holder. See [GLOSSARY.md](../GLOSSARY.md).
+- **Server key** and **recovery key**: the two key pairs with a slot in every entry. See [GLOSSARY.md](../GLOSSARY.md).
+- **Locked** and **unlocked**: the two states of a server. See [GLOSSARY.md](../GLOSSARY.md).
+- **Bridge**: the client that the computer sees as a security key. See [GLOSSARY.md](../GLOSSARY.md).
+
+## Entry Points
+
+| Entry Point | File | Purpose |
+|------------|------|---------|
+| `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, and prints the recovery key once |
+| `kessl-server run` | `crates/kessl-server/src/main.rs` | Unseals the server key, opens the vault, and listens |
+| `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
+| HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
+| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `KeyProtection`, and the module `passkey` |
+| `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `Storage`, `Recipe`, and `generate` |
+| `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `make_device`, and `run` |
+
+## Changes Log
+
+- 2026-12-20: First version.

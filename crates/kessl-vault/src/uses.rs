@@ -1,0 +1,110 @@
+//! What the vault does with the secret of an entry: the codes and the derived keys.
+
+use hkdf::Hkdf;
+use sha2::Sha256;
+
+use crate::{Algorithm, Error, Secret, Vault};
+
+/// HKDF with SHA-256 gives 255 blocks of 32 bytes at most.
+const MAX_DERIVED_KEY_LENGTH: usize = 255 * 32;
+
+impl Vault<Secret> {
+    /// The current code of a `totp` entry, or the next code of a `hotp` entry.
+    /// A `hotp` entry gets its new counter stored. `now` is the seconds since
+    /// the Unix epoch.
+    pub async fn code(&self, site: &str, id: &str, now: u64) -> Result<String, Error> {
+        let mut entry = self.get(site, id).await?;
+
+        match &mut entry.secret {
+            Secret::Totp {
+                key,
+                digits,
+                period,
+                algorithm,
+            } => code_at(key, *digits, *algorithm, *period, now),
+            Secret::Hotp {
+                key,
+                digits,
+                counter,
+                algorithm,
+            } => {
+                // A TOTP code is the HOTP code of its time step. With a period
+                // of one second, the time step is the counter.
+                let code = code_at(key, *digits, *algorithm, 1, *counter)?;
+
+                *counter = counter.wrapping_add(1);
+                entry.updated = now;
+                self.put(&entry).await?;
+
+                Ok(code)
+            }
+            _ => Err(Error::WrongKind),
+        }
+    }
+
+    /// The derived key of a `seed` entry for a context: HKDF with SHA-256
+    /// over the seed, with no salt, and with the context as the info.
+    pub async fn derive_key(
+        &self,
+        site: &str,
+        id: &str,
+        context: &str,
+        length: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let entry = self.get(site, id).await?;
+        let Secret::Seed { seed } = entry.secret else {
+            return Err(Error::WrongKind);
+        };
+        if length > MAX_DERIVED_KEY_LENGTH {
+            return Err(Error::InvalidLength);
+        }
+
+        let mut key = vec![0; length];
+        Hkdf::<Sha256>::new(None, &seed)
+            .expand(context.as_bytes(), &mut key)
+            .map_err(|_| Error::InvalidLength)?;
+
+        Ok(key)
+    }
+}
+
+fn code_at(
+    key: &str,
+    digits: u8,
+    algorithm: Algorithm,
+    period: u64,
+    time: u64,
+) -> Result<String, Error> {
+    if !(6..=8).contains(&digits) {
+        return Err(Error::InvalidSecret("a code has from 6 to 8 digits"));
+    }
+    if period == 0 {
+        return Err(Error::InvalidSecret("the period is zero"));
+    }
+
+    // Websites show a key in lowercase, in groups, or with padding.
+    let key: String = key
+        .chars()
+        .filter(|character| !matches!(character, ' ' | '='))
+        .collect();
+    let key = totp_rs::Secret::try_from_base32(key.to_ascii_uppercase())
+        .map_err(|_| Error::InvalidSecret("the key is not base32"))?;
+    if key.as_bytes().is_empty() {
+        return Err(Error::InvalidSecret("the key is empty"));
+    }
+
+    let algorithm = match algorithm {
+        Algorithm::Sha1 => totp_rs::Algorithm::SHA1,
+        Algorithm::Sha256 => totp_rs::Algorithm::SHA256,
+        Algorithm::Sha512 => totp_rs::Algorithm::SHA512,
+    };
+    // `build` refuses a key under 128 bits, and many websites give 80 bits.
+    let totp = totp_rs::Builder::new()
+        .with_algorithm(algorithm)
+        .with_digits(digits)
+        .with_secret(key)
+        .with_step_duration(period)
+        .build_noncompliant();
+
+    Ok(totp.generate(time).to_string())
+}

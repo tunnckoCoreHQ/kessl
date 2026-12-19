@@ -1,0 +1,47 @@
+---
+updated: 2026-12-20
+---
+
+# Development
+
+> Last updated: 2026-12-20
+
+This page gives the checks of the repo and says which tests need a real machine. `AGENTS.md` owns the rules of the repo.
+
+## Prerequisites
+
+- Rustup. The file `rust-toolchain.toml` picks the stable toolchain with `clippy` and `rustfmt`.
+- To run the server: `systemd-creds` for the user, with a TPM.
+- To run the bridge: read and write access to `/dev/uhid`.
+
+## Checks
+
+Run all of these before you report a change as done. CI runs the same commands from `.depot/workflows/ci.yml`.
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Testing
+
+The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Every test is in the `tests/` folder of its crate and uses the public names of the crate.
+
+| Tests | What they use in place of the machine |
+|-------|---------------------------------------|
+| `crates/kessl-vault/tests/` | The storage `memory:///` and local temp folders |
+| `crates/kessl-server/tests/api.rs`, `passkey.rs` | A key protection of the test, and CTAP requests that the test builds as a browser does |
+| `crates/kessl-bridge/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http` |
+
+Three tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test -- --ignored <name>`.
+
+| Test | What it needs |
+|------|---------------|
+| `the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets` in `crates/kessl-bridge/tests/bridge.rs` | `/dev/uhid`, and read and write access to the hidraw device of the security key |
+| `init_then_run_serve_a_vault_in_a_temp_folder` in `crates/kessl-server/tests/machine.rs` | `systemd-creds` for the user, with a TPM |
+| The S3 test in `crates/kessl-vault/tests/storage.rs` | A storage with the S3 API: `KESSL_TEST_S3_URL` is its URL, and the `AWS_*` variables are its settings |
+
+## Changes Log
+
+- 2026-12-20: First version.

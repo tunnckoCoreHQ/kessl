@@ -7,7 +7,7 @@ kessl is a vault for secrets that people host themselves: a server that holds th
 ## Read first
 
 - The glossary `GLOSSARY.md` owns the terms. Use them as written.
-- The page `docs/architecture.md` says what each crate owns and gives the contracts between the crates. Read it before you change a crate.
+- The page `docs/index.md` lists the pages of the docs. Read `docs/overview.md`, then the page that covers your change. `docs/architecture.md` gives the contracts between the crates, and `docs/api.md` gives the HTTP API.
 - The folder `docs/adr/` holds the decisions. Read the ADR before you change what it decided.
 
 ## Checks

@@ -47,6 +47,10 @@ _Avoid_: Backup key, master key
 The secret that a client sends with each request, so the server knows the client.
 _Avoid_: API key, password
 
+**Key protection**:
+What seals the server key for a locked server and unseals it for an unlock. Each host gives its own.
+_Avoid_: Keystore, wrapper
+
 ### The parts
 
 **Server**:
@@ -58,6 +62,10 @@ A part that asks a server. A client holds no slot and opens no entry.
 **Bridge**:
 The client that the computer sees as a security key. It passes each request of a browser to a server and returns the answer.
 _Avoid_: Authenticator, virtual key, proxy
+
+**Security key**:
+The device that a browser asks for a passkey. The bridge shows it to the computer, and the server answers as it.
+_Avoid_: Authenticator, token
 
 **Locked**:
 The state in which a server holds no server key in memory and refuses every request for an entry.
