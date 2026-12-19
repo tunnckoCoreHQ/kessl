@@ -10,6 +10,22 @@ An entry is a note, an API key, a password, a TOTP or HOTP key, a passkey, or a 
 
 kessl builds on [soft-fido2](https://github.com/pando85/soft-fido2), [age](https://github.com/str4d/rage), [object_store](https://github.com/apache/arrow-rs-object-store), and [axum](https://github.com/tokio-rs/axum).
 
+## Run it
+
+kessl runs on a Linux machine with a TPM and `systemd-creds`.
+
+```sh
+kessl-server init
+kessl-server run
+kessl-bridge
+```
+
+1. `kessl-server init` makes the vault, seals the server key, and writes the client token. It prints the recovery key, a text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline: kessl does not show it again.
+2. `kessl-server run` unlocks the server and listens on `127.0.0.1:7377`.
+3. `kessl-bridge` shows the computer a security key with the name `kessl`. It needs read and write access to `/dev/uhid`.
+
+The server keeps its own files in `$XDG_CONFIG_HOME/kessl` and the vault in `$XDG_DATA_HOME/kessl`. The flags `--dir`, `--store`, and `--listen` change them. See [docs/index.md](docs/index.md) for the rest.
+
 ## License
 
 [AGPL 3.0](LICENSE)
