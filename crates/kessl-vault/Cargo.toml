@@ -7,8 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# The storage with the S3 API.
-s3 = ["object_store/aws"]
+# The storage with the S3 API. The entry of `object_store` for the targets
+# that are not `wasm32` adds the rest of its feature `aws`.
+s3 = ["dep:object_store", "object_store/aws-base", "object_store/reqwest"]
 
 [dependencies]
 age = { version = "0.13", default-features = false }
@@ -32,3 +33,13 @@ uuid = "1"
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt"] }
+
+# `getrandom` has no source of random bytes on `wasm32-unknown-unknown` by
+# default. The feature `wasm_js` takes them from the Web Crypto API.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+# The feature `aws` of `object_store` brings `aws-lc-rs`, which does not build
+# for `wasm32`. This entry is on only with the feature `s3`.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+object_store = { version = "0.14", default-features = false, features = ["aws"], optional = true }

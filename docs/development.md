@@ -24,6 +24,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+CI also runs the job `wasm`, which checks that `kessl-vault` compiles for WebAssembly. It needs `rustup target add wasm32-unknown-unknown`. The page [webassembly.md](webassembly.md) says what compiles for that target.
+
+```sh
+cargo check -p kessl-vault --target wasm32-unknown-unknown
+cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
+```
+
 ## Testing
 
 The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Every test is in the `tests/` folder of its crate and uses the public names of the crate.
@@ -51,3 +58,4 @@ Three tests have `#[ignore]`, and each one says what it needs. Run one with `car
 - 2026-12-20: Added the tests of the vault name, which run the two binaries.
 - 2026-12-20: Added the tests of the client, which run `kessl` and `kessl-server`.
 - 2026-12-20: Added the test of the whole chain: the binary of the server and the loop of the bridge together.
+- 2026-12-20: Added the check of `kessl-vault` for WebAssembly.
