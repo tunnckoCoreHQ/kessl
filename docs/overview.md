@@ -27,6 +27,7 @@ A cargo workspace of three crates: a library for the vault, a server with a libr
 ## Key Concepts
 
 - **Vault**: the encrypted entries that a server holds. See [GLOSSARY.md](../GLOSSARY.md).
+- **Vault name**: the name that tells one vault from the other vaults of the same machine, and that picks the default folders. See [GLOSSARY.md](../GLOSSARY.md).
 - **Entry**: one item of the vault, in one encrypted file. See [GLOSSARY.md](../GLOSSARY.md).
 - **Kind**: what the secret of an entry is, and what the server does with it. See [GLOSSARY.md](../GLOSSARY.md).
 - **Slot**: the copy of the key of an entry for one key holder. See [GLOSSARY.md](../GLOSSARY.md).
@@ -44,8 +45,9 @@ A cargo workspace of three crates: a library for the vault, a server with a libr
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
 | `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `KeyProtection`, and the module `passkey` |
 | `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `Storage`, `Recipe`, and `generate` |
-| `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `make_device`, and `run` |
+| `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 
 ## Changes Log
 
 - 2026-12-20: First version.
+- 2026-12-20: Added the vault name and `device_name`.

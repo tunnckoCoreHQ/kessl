@@ -15,11 +15,15 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Parser)]
 #[command(name = "kessl-bridge", version, about)]
 struct Flags {
+    /// The name of the vault, which picks the default token file and the name of the device
+    #[arg(long, default_value = "default", value_parser = vault_name)]
+    vault: String,
+
     /// The address of the server
     #[arg(long, default_value = "http://127.0.0.1:7377")]
     server: String,
 
-    /// The file that holds the client token [default: $XDG_CONFIG_HOME/kessl/client.token]
+    /// The file that holds the client token [default: $XDG_CONFIG_HOME/kessl/<VAULT>/client.token]
     #[arg(long)]
     token_file: Option<PathBuf>,
 }
@@ -36,7 +40,7 @@ fn main() -> ExitCode {
 fn run(flags: Flags) -> Result<Infallible, Box<dyn Error>> {
     let token_file = match flags.token_file {
         Some(file) => file,
-        None => default_token_file()?,
+        None => default_token_file(&flags.vault)?,
     };
     let client_token = fs::read_to_string(&token_file).map_err(|error| {
         format!(
@@ -46,17 +50,30 @@ fn run(flags: Flags) -> Result<Infallible, Box<dyn Error>> {
     })?;
     let server = Server::new(&flags.server, client_token.trim(), SERVER_TIMEOUT);
 
-    let device = kessl_bridge::make_device()?;
+    let device = kessl_bridge::make_device(&flags.vault)?;
 
     kessl_bridge::run(device, server).map_err(Into::into)
 }
 
-/// `client.token` in the default folder of the server's own files.
-fn default_token_file() -> Result<PathBuf, Box<dyn Error>> {
+/// The name of a vault has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters.
+fn vault_name(text: &str) -> Result<String, &'static str> {
+    let allowed =
+        |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte);
+    if !(1..=64).contains(&text.len()) || !text.bytes().all(allowed) {
+        return Err(
+            "a vault name has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters",
+        );
+    }
+
+    Ok(text.to_owned())
+}
+
+/// `client.token` in the default folder of the own files of the server of a vault.
+fn default_token_file(vault: &str) -> Result<PathBuf, Box<dyn Error>> {
     let config_home = match env::var_os("XDG_CONFIG_HOME").filter(|folder| !folder.is_empty()) {
         Some(folder) => PathBuf::from(folder),
         None => PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?).join(".config"),
     };
 
-    Ok(config_home.join("kessl").join("client.token"))
+    Ok(config_home.join("kessl").join(vault).join("client.token"))
 }

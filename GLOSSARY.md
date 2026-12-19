@@ -10,6 +10,10 @@ kessl is a vault for secrets that people host themselves. This glossary owns the
 The set of encrypted entries that a server holds.
 _Avoid_: Store, database, keychain
 
+**Vault name**:
+The name that tells one vault from the other vaults of the same machine. It picks where the files of the vault are when the owner gives no other place. A vault that gets no name has the name `default`.
+_Avoid_: Profile, namespace, vault id
+
 **Entry**:
 One item of the vault. It has a site, a name, and a secret.
 _Avoid_: Item, record, credential, row

@@ -1,9 +1,10 @@
-//! The bridge, driven through a fake device and a local fake server.
+//! The bridge, driven through a fake device and a local fake server, and the flags of the binary.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -366,7 +367,7 @@ fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
     let answer = answer_of_92_packets();
     let (address, _requests) = fake_server(200, answer.clone());
     let server = Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT);
-    let device = kessl_bridge::make_device().unwrap();
+    let device = kessl_bridge::make_device("default").unwrap();
     thread::spawn(move || kessl_bridge::run(device, server));
     let browser = browser_on_hidraw(open_hidraw("kessl"));
 
@@ -375,4 +376,57 @@ fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
 
     assert_eq!(message.cmd, Cmd::Cbor);
     assert_eq!(message.data, answer);
+}
+
+/// Runs the binary with a config home that holds no client token, and returns why it stops.
+fn why_the_binary_stops(flags: &[&str]) -> String {
+    let stopped = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"))
+        .args(flags)
+        .env("XDG_CONFIG_HOME", "/no-config-home")
+        .output()
+        .unwrap();
+
+    assert!(!stopped.status.success());
+    String::from_utf8(stopped.stderr).unwrap()
+}
+
+#[test]
+fn a_vault_name_picks_the_default_token_file() {
+    let default = why_the_binary_stops(&[]);
+    assert!(
+        default.contains("/no-config-home/kessl/default/client.token"),
+        "{default}"
+    );
+
+    let work = why_the_binary_stops(&["--vault", "work"]);
+    assert!(
+        work.contains("/no-config-home/kessl/work/client.token"),
+        "{work}"
+    );
+}
+
+#[test]
+fn the_token_file_flag_wins_over_the_vault_name() {
+    let reason = why_the_binary_stops(&["--vault", "work", "--token-file", "/no-folder/own.token"]);
+
+    assert!(reason.contains("/no-folder/own.token"), "{reason}");
+    assert!(!reason.contains("/no-config-home"), "{reason}");
+}
+
+#[test]
+fn a_bad_vault_name_is_refused() {
+    let too_long = "a".repeat(65);
+
+    for name in ["", "Work", "a b", "a/b", "..", "ä", &too_long] {
+        let reason = why_the_binary_stops(&[&format!("--vault={name}")]);
+
+        assert!(reason.contains("--vault"), "{name:?}: {reason}");
+        assert!(!reason.contains("client token"), "{name:?}: {reason}");
+    }
+}
+
+#[test]
+fn the_device_is_named_kessl_for_the_default_vault_and_names_every_other_vault() {
+    assert_eq!(kessl_bridge::device_name("default"), "kessl");
+    assert_eq!(kessl_bridge::device_name("work"), "kessl (work)");
 }
