@@ -1,0 +1,11 @@
+[package]
+name = "kessl-bridge"
+description = "The bridge of kessl: a virtual security key that passes each request to a server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+soft-fido2-transport = "0.21"
+ureq = "3"

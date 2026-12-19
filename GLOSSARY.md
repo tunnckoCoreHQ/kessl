@@ -1,0 +1,87 @@
+# kessl
+
+kessl is a vault for secrets that people host themselves. This glossary owns the terms of the vault, the server, and the clients.
+
+## Language
+
+### The vault
+
+**Vault**:
+The set of encrypted entries that a server holds.
+_Avoid_: Store, database, keychain
+
+**Entry**:
+One item of the vault. It has a site, a name, and a secret.
+_Avoid_: Item, record, credential, row
+
+**Secret**:
+The part of an entry that its kind defines, such as a password, a TOTP key, or a passkey.
+_Avoid_: Payload, value, data
+
+**Kind**:
+What the secret of an entry is, and so what a server can do with it. All kinds are stored and encrypted the same way.
+_Avoid_: Type, category
+
+**Site**:
+The name that groups entries. For a passkey it is the relying party id that the website gives.
+_Avoid_: Domain, service, relying party, folder
+
+**Site hash**:
+The keyed hash of a site that names the folder of its entries, so the storage shows no site name.
+
+**Slot**:
+A copy of the key of one entry, sealed to one key holder. Any one slot opens the entry.
+_Avoid_: Recipient stanza, share
+
+### Keys
+
+**Server key**:
+The key pair that gives a server its slot in every entry.
+_Avoid_: Master key, vault key
+
+**Recovery key**:
+A key pair that the owner keeps offline. It has a slot in every entry, so it opens the vault when no server can.
+_Avoid_: Backup key, master key
+
+**Client token**:
+The secret that a client sends with each request, so the server knows the client.
+_Avoid_: API key, password
+
+### The parts
+
+**Server**:
+The part that holds the vault, opens entries with its server key, and answers requests.
+
+**Client**:
+A part that asks a server. A client holds no slot and opens no entry.
+
+**Bridge**:
+The client that the computer sees as a security key. It passes each request of a browser to a server and returns the answer.
+_Avoid_: Authenticator, virtual key, proxy
+
+**Locked**:
+The state in which a server holds no server key in memory and refuses every request for an entry.
+
+**Unlocked**:
+The state in which a server holds its server key in memory and answers without asking the owner.
+
+### Using entries
+
+**Passkey**:
+The kind whose secret is a WebAuthn credential. The server signs with it and never gives the private key to a client.
+
+**PRF output**:
+A value that a passkey gives for an input of a website. The same passkey and the same input always give the same value.
+
+**Seed**:
+The kind whose secret is random bytes that derived keys come from.
+
+**Derived key**:
+A value that the server computes from a seed and a context. The same seed and the same context always give the same value.
+
+**Generator**:
+The function of the server that makes a new random secret from a recipe.
+
+**Recipe**:
+The description of what a generator makes, such as a length and a set of characters.
+_Avoid_: Profile, preset, template

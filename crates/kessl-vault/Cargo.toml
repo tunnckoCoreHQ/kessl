@@ -1,0 +1,15 @@
+[package]
+name = "kessl-vault"
+description = "The vault of kessl: entries, kinds, slots, and the storage layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# The storage with the S3 API.
+s3 = ["object_store/aws"]
+
+[dependencies]
+age = { version = "0.13", default-features = false }
+object_store = { version = "0.14", default-features = false, features = ["fs"] }

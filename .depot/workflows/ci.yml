@@ -1,0 +1,46 @@
+name: CI
+
+# CI of the kessl workspace, on Depot CI.
+#
+#   check    fmt and clippy on the workspace.
+#   test     every test. No test needs /dev/uhid or a TPM.
+#
+# Two caches keep the jobs fast. sccache keeps every compiled crate in
+# Depot Cache, shared by all jobs and branches. rust-cache keeps the registry
+# and the dependencies in `target`, saved by runs outside pull requests.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: depot-ubuntu-24.04-4
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.depot/actions/setup
+        with:
+          cache: check
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+
+  test:
+    runs-on: depot-ubuntu-24.04-8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.depot/actions/setup
+        with:
+          cache: test
+      - run: cargo test
