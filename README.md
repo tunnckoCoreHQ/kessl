@@ -67,7 +67,7 @@ kessl runs on a Linux machine with a TPM and `systemd-creds`. It has no release 
 cargo build --release
 ```
 
-The binaries are `target/release/kessl-server` and `target/release/kessl-bridge`. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
+The binaries are `target/release/kessl-server`, `target/release/kessl-bridge`, and the client `target/release/kessl`. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
 
 ```sh
 kessl-server init
@@ -95,7 +95,7 @@ The command `init` stops with an error when the folder already holds `server.key
 | `--dir` | `kessl-server` | The folder of the server's own files | `$XDG_CONFIG_HOME/kessl/<name>` |
 | `--store` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
 | `--listen` | `kessl-server` | The address to listen on | `127.0.0.1:7377` |
-| `--server` | `kessl-bridge` | The address of the server | `http://127.0.0.1:7377` |
+| `--server` | `kessl-bridge` | The address of the server | The address in the file `server.address` that the server of the vault wrote, then `http://127.0.0.1:7377` |
 | `--token-file` | `kessl-bridge` | The file that holds the client token | `$XDG_CONFIG_HOME/kessl/<name>/client.token` |
 
 An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/kessl/<name>` and `$HOME/.local/share/kessl/<name>`. The URL of a storage is `file:///folder` for a local folder, or `s3://bucket/folder` for a storage with the S3 API, which takes its settings from the `AWS_*` variables of the environment. The token file of the bridge does not follow a `--dir` of the server.
@@ -107,10 +107,45 @@ Every vault has a name, and one server serves one vault. A second vault needs it
 ```sh
 kessl-server init --vault work
 kessl-server run --vault work --listen 127.0.0.1:7378
-kessl-bridge --vault work --server http://127.0.0.1:7378
+kessl-bridge --vault work
 ```
 
-Each vault has its own folders, server key, recovery key, and client token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
+The command `kessl-server run` writes its address to the file `server.address` in its own folder, so the bridge and the client need only the name of the vault. Each vault has its own folders, server key, recovery key, and client token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
+
+### The client
+
+The binary `kessl` is a client like `pass`, made for agents first. No command prompts: a secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Every command takes `--json`.
+
+```sh
+kessl status                                    # unlocked
+kessl gen --length 32 | kessl add example.com/alice --username alice
+kessl show example.com/alice                    # the password
+kessl ls example.com                            # example.com/alice  password  <id>
+echo "a note" | kessl add example.com/todo --kind note
+echo "JBSWY3DPEHPK3PXP" | kessl add example.com/otp --kind totp
+kessl code example.com/otp                      # 123456
+kessl derive example.com/seed ssh --length 32   # a derived key of a seed, as hex
+kessl gen --recipe phrase --words 6
+kessl set example.com/alice < new-password.txt
+kessl rm example.com/todo
+kessl lock && kessl unlock
+kessl vault                                     # default  the default
+```
+
+An entry is named `<site>/<name>`. When a site has several entries with that name, the command fails and lists their ids, and `<site>/<id>` picks one.
+
+| Exit code | When |
+| --- | --- |
+| `0` | The command did its work |
+| `1` | Every other failure |
+| `2` | The arguments or the standard input are not what the command takes |
+| `3` | The vault holds no such entry |
+| `4` | More than one entry of the site has the name |
+| `5` | The server is locked |
+| `6` | The server refuses the client token, or the client finds none |
+| `7` | No server answers at the address |
+
+The client picks its vault from `--vault`, then the variable `KESSL_VAULT`, then a file `.kessl` from the current folder upward that holds the name on one line, then `default`. It picks the server from `--server`, then `KESSL_SERVER`, then the file `server.address` of the vault, and the client token from `--token-file`, then `KESSL_TOKEN`, then the file `client.token` of the vault. The page [docs/cli.md](docs/cli.md) gives every command, every flag, and the JSON of each answer. The file [docs/skills/kessl/SKILL.md](docs/skills/kessl/SKILL.md) is a skill for an agent that uses the client.
 
 ### Other clients
 

@@ -15,6 +15,7 @@ use kessl_vault::Storage;
 
 const SERVER_KEY_FILE: &str = "server.key";
 const CLIENT_TOKEN_FILE: &str = "client.token";
+const SERVER_ADDRESS_FILE: &str = "server.address";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
 
 #[derive(Parser)]
@@ -115,7 +116,9 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
     server.unlock().await?;
 
     let listener = tokio::net::TcpListener::bind(settings.listen).await?;
-    eprintln!("kessl-server: listening on {}", listener.local_addr()?);
+    let address = listener.local_addr()?;
+    fs::write(dir.join(SERVER_ADDRESS_FILE), format!("http://{address}\n"))?;
+    eprintln!("kessl-server: listening on {address}");
     axum::serve(listener, server.router())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

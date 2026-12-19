@@ -1,0 +1,20 @@
+[package]
+name = "kessl-cli"
+description = "The command-line client of kessl: it asks a running server and works in a pipe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "kessl"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+percent-encoding = "2"
+serde_json = "1"
+ureq = "3"
+
+[dev-dependencies]
+tempfile = "3"

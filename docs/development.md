@@ -34,6 +34,7 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 | `crates/kessl-server/tests/api.rs`, `passkey.rs` | A key protection of the test, and CTAP requests that the test builds as a browser does |
 | `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing |
 | `crates/kessl-bridge/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http`. The tests of the flags run the binary `kessl-bridge` with no client token file, so it stops before it makes a device. |
+| `crates/kessl-cli/tests/cli.rs` | The binary `kessl` against the binary `kessl-server` on a temp folder, with a `systemd-creds` of the test that seals nothing. The server binary is the one beside `kessl` in the target folder: `cargo test` of the workspace builds it, and a test run of this crate alone builds it with `cargo build`. |
 
 Three tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test -- --ignored <name>`.
 
@@ -47,3 +48,4 @@ Three tests have `#[ignore]`, and each one says what it needs. Run one with `car
 
 - 2026-12-20: First version.
 - 2026-12-20: Added the tests of the vault name, which run the two binaries.
+- 2026-12-20: Added the tests of the client, which run `kessl` and `kessl-server`.

@@ -430,3 +430,39 @@ fn the_device_is_named_kessl_for_the_default_vault_and_names_every_other_vault()
     assert_eq!(kessl_bridge::device_name("default"), "kessl");
     assert_eq!(kessl_bridge::device_name("work"), "kessl (work)");
 }
+
+#[test]
+fn the_server_comes_from_the_flag_then_the_address_file_of_the_vault_then_the_default() {
+    let config_home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("address-file");
+    let folder = config_home.join("kessl/work");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("server.address"), "http://127.0.0.1:7400\n").unwrap();
+    let server_of = |flags: &[&str]| {
+        let stopped = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"))
+            .args(flags)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .output()
+            .unwrap();
+
+        assert!(!stopped.status.success());
+        String::from_utf8(stopped.stderr).unwrap()
+    };
+
+    let written = server_of(&["--vault", "work"]);
+    assert!(
+        written.contains("the server is http://127.0.0.1:7400\n"),
+        "{written}"
+    );
+
+    let flag = server_of(&["--vault", "work", "--server", "http://127.0.0.1:9"]);
+    assert!(
+        flag.contains("the server is http://127.0.0.1:9\n"),
+        "{flag}"
+    );
+
+    let default = server_of(&[]);
+    assert!(
+        default.contains("the server is http://127.0.0.1:7377\n"),
+        "{default}"
+    );
+}

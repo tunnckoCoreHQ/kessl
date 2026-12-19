@@ -290,3 +290,41 @@ fn the_dir_and_store_flags_win_over_the_vault_name() {
     assert!(home.config().join("kessl/play/server.key").is_file());
     assert!(!home.data().join("kessl/play").exists());
 }
+
+/// The address that a running server wrote to a file, read when the write is complete.
+fn written_address(file: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match fs::read_to_string(file) {
+            Ok(address) if address.ends_with('\n') => return address,
+            _ => assert!(
+                Instant::now() < deadline,
+                "no address in {}",
+                file.display()
+            ),
+        }
+        sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn run_writes_its_address_to_the_file_server_address_in_its_own_folder() {
+    let home = Home::new();
+    let dir = home.folder.path().join("own");
+    home.init(&[]);
+    home.init(&["--vault", "work", "--dir", dir.to_str().unwrap()]);
+
+    let default = home.run(&[]);
+    let address_file = home.config().join("kessl/default/server.address");
+    assert_eq!(
+        written_address(&address_file),
+        format!("http://{}\n", default.address)
+    );
+
+    let work = home.run(&["--vault", "work", "--dir", dir.to_str().unwrap()]);
+    assert_eq!(
+        written_address(&dir.join("server.address")),
+        format!("http://{}\n", work.address)
+    );
+    assert!(!home.config().join("kessl/work").exists());
+}

@@ -1,0 +1,594 @@
+//! The command-line client of kessl. It asks a running server over the HTTP API with the client
+//! token. It holds no key and opens no entry.
+//!
+//! No command prompts. A secret comes in on the standard input, a value goes out on the standard
+//! output alone, and an error goes to the standard error with its own exit code.
+
+mod failure;
+mod server;
+mod settings;
+
+use std::io::{self, IsTerminal};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::error::ErrorKind;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde_json::{Value, json};
+
+use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, USAGE};
+use crate::server::{Send, Server, encoded};
+use crate::settings::{Source, VaultChoice};
+
+/// The client of kessl: it asks a running server, and every command works in a pipe
+#[derive(Parser)]
+#[command(name = "kessl", version, about)]
+struct Cli {
+    /// Answer with JSON, and report an error as JSON
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// The name of the vault [default: $KESSL_VAULT, then a file .kessl from here upward, then default]
+    #[arg(long, global = true)]
+    vault: Option<String>,
+
+    /// The address of the server [default: $KESSL_SERVER, then the file server.address of the vault, then http://127.0.0.1:7377]
+    #[arg(long, global = true)]
+    server: Option<String>,
+
+    /// The file that holds the client token [default: $KESSL_TOKEN holds the token, then $XDG_CONFIG_HOME/kessl/<VAULT>/client.token]
+    #[arg(long, global = true)]
+    token_file: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Print `locked` or `unlocked`
+    Status,
+    /// Lock the server
+    Lock,
+    /// Unlock the server
+    Unlock,
+    /// List the entries, of one site or of every site
+    Ls { site: Option<String> },
+    /// Print the secret value of an entry
+    Show { entry: String },
+    /// Add an entry with the secret from the standard input, and print its id
+    Add {
+        entry: String,
+        #[command(flatten)]
+        fields: Fields,
+    },
+    /// Replace the secret of an entry with the secret from the standard input
+    Set {
+        entry: String,
+        #[command(flatten)]
+        fields: Fields,
+    },
+    /// Remove an entry
+    Rm { entry: String },
+    /// Print the next code of a `totp` or `hotp` entry
+    Code { entry: String },
+    /// Print a derived key of a `seed` entry as hex
+    Derive {
+        entry: String,
+        context: String,
+        /// The bytes of the derived key
+        #[arg(long, default_value_t = 32)]
+        length: usize,
+    },
+    /// Print a new random secret from a recipe
+    Gen(RecipeFlags),
+    /// Print which vault the client uses and why
+    Vault,
+}
+
+/// The kind of the secret on the standard input, and the fields that the kind needs.
+#[derive(Args)]
+struct Fields {
+    /// The kind of the secret [default: password]
+    #[arg(long, value_enum)]
+    kind: Option<Kind>,
+
+    /// The username of a `password`
+    #[arg(long)]
+    username: Option<String>,
+
+    /// The digits of a `totp` or `hotp` code [default: 6]
+    #[arg(long)]
+    digits: Option<u8>,
+
+    /// The seconds that one `totp` code lasts [default: 30]
+    #[arg(long)]
+    period: Option<u64>,
+
+    /// The counter of the next `hotp` code [default: 0]
+    #[arg(long)]
+    counter: Option<u64>,
+
+    /// The hash of a `totp` or `hotp` code [default: sha1]
+    #[arg(long, value_parser = ["sha1", "sha256", "sha512"])]
+    algorithm: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum Kind {
+    Note,
+    ApiKey,
+    Password,
+    Totp,
+    Hotp,
+    Passkey,
+    Seed,
+}
+
+#[derive(Args)]
+struct RecipeFlags {
+    /// What the generator makes
+    #[arg(long, value_enum, default_value = "characters")]
+    recipe: RecipeName,
+
+    /// The characters of `characters` [default: 20] or of `pronounceable` [default: 12]
+    #[arg(long)]
+    length: Option<usize>,
+
+    /// The sets of `characters`, with commas between [default: every set]
+    #[arg(long, value_delimiter = ',', value_parser = ["lowercase", "uppercase", "digits", "symbols"])]
+    sets: Vec<String>,
+
+    /// The pattern of `mask`, such as `?u?l?l-?d?d`
+    #[arg(long)]
+    mask: Option<String>,
+
+    /// The words of `phrase` [default: 6] or of `bip39` [default: 12]
+    #[arg(long)]
+    words: Option<usize>,
+
+    /// The text between the words of `phrase` [default: -]
+    #[arg(long)]
+    separator: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum RecipeName {
+    Characters,
+    Pronounceable,
+    Mask,
+    Phrase,
+    Bip39,
+    Uuid,
+}
+
+/// The answer of a command: the text for the standard output, and the same as JSON.
+struct Answer {
+    text: String,
+    json: Value,
+}
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => return refuse_arguments(error),
+    };
+    let as_json = cli.json;
+
+    match run(cli) {
+        Ok(answer) if as_json => println!("{}", answer.json),
+        Ok(answer) if answer.text.is_empty() => {}
+        Ok(answer) => println!("{}", answer.text),
+        Err(failure) => {
+            report(&failure, as_json);
+            return ExitCode::from(failure.exit);
+        }
+    }
+
+    ExitCode::SUCCESS
+}
+
+/// Prints the help or the version, or reports arguments that clap refuses as a usage failure.
+fn refuse_arguments(error: clap::Error) -> ExitCode {
+    if matches!(
+        error.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    ) {
+        error.exit();
+    }
+
+    let as_json = std::env::args().any(|argument| argument == "--json");
+    if !as_json {
+        error.exit();
+    }
+    report(&Failure::usage(error.to_string()), as_json);
+
+    ExitCode::from(USAGE)
+}
+
+fn report(failure: &Failure, as_json: bool) {
+    if as_json {
+        eprintln!("{}", failure.to_json());
+    } else {
+        eprintln!("kessl: {}", failure.message);
+    }
+}
+
+fn run(cli: Cli) -> Result<Answer, Failure> {
+    let vault = settings::choose_vault(cli.vault)?;
+    if let Commands::Vault = cli.command {
+        return Ok(which_vault(vault));
+    }
+
+    let address = settings::server_address(cli.server, &vault.name);
+    let client_token = settings::client_token(cli.token_file, &vault.name)?;
+    let server = Server::new(address, &client_token);
+
+    match cli.command {
+        Commands::Status => status(&server),
+        Commands::Lock => set_locked(&server, true),
+        Commands::Unlock => set_locked(&server, false),
+        Commands::Ls { site } => list(&server, site),
+        Commands::Show { entry } => show(&server, &entry, cli.json),
+        Commands::Add { entry, fields } => add(&server, &entry, fields, cli.json),
+        Commands::Set { entry, fields } => set(&server, &entry, fields, cli.json),
+        Commands::Rm { entry } => remove(&server, &entry),
+        Commands::Code { entry } => code(&server, &entry),
+        Commands::Derive {
+            entry,
+            context,
+            length,
+        } => derive(&server, &entry, &context, length),
+        Commands::Gen(flags) => generate(&server, flags),
+        Commands::Vault => unreachable!("the command `vault` asks no server"),
+    }
+}
+
+fn which_vault(vault: VaultChoice) -> Answer {
+    let (source, why, file) = match vault.source {
+        Source::Flag => ("flag", "the flag --vault".to_owned(), None),
+        Source::Variable => ("variable", "the variable KESSL_VAULT".to_owned(), None),
+        Source::File(file) => ("file", format!("the file {}", file.display()), Some(file)),
+        Source::Default => ("default", "the default".to_owned(), None),
+    };
+
+    Answer {
+        text: format!("{}\t{why}", vault.name),
+        json: json!({"vault": vault.name, "source": source, "file": file}),
+    }
+}
+
+fn status(server: &Server) -> Result<Answer, Failure> {
+    let status = server.request(Send::Get, "/v1/status")?;
+    let text = match status["locked"].as_bool() {
+        Some(true) => "locked",
+        _ => "unlocked",
+    };
+
+    Ok(Answer {
+        text: text.to_owned(),
+        json: status,
+    })
+}
+
+fn set_locked(server: &Server, locked: bool) -> Result<Answer, Failure> {
+    let path = if locked { "/v1/lock" } else { "/v1/unlock" };
+    server.request(Send::Post(None), path)?;
+
+    Ok(Answer {
+        text: String::new(),
+        json: json!({"locked": locked}),
+    })
+}
+
+fn list(server: &Server, site: Option<String>) -> Result<Answer, Failure> {
+    let path = match site {
+        Some(site) => format!("/v1/entries?site={}", encoded(&site)),
+        None => "/v1/entries".to_owned(),
+    };
+    let entries = server.request(Send::Get, &path)?;
+
+    let lines: Vec<String> = entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let field = |name: &str| entry[name].as_str().unwrap_or_default();
+
+            format!(
+                "{}/{}\t{}\t{}",
+                field("site"),
+                field("name"),
+                field("kind"),
+                field("id")
+            )
+        })
+        .collect();
+
+    Ok(Answer {
+        text: lines.join("\n"),
+        json: entries,
+    })
+}
+
+fn show(server: &Server, name: &str, as_json: bool) -> Result<Answer, Failure> {
+    let found = find_entry(server, name)?;
+    let entry = server.request(Send::Get, &entry_path(&found))?;
+
+    let secret = &entry["secret"];
+    let field = match secret["kind"].as_str() {
+        Some("note") => "text",
+        Some("api_key" | "totp" | "hotp") => "key",
+        Some("password") => "password",
+        Some("seed") => "seed",
+        _ => "",
+    };
+    // Without `--json`, a kind with no value that a client can read is a failure: a passkey.
+    let text = match secret[field].as_str() {
+        Some(value) => value.to_owned(),
+        None if as_json => String::new(),
+        None => {
+            let reason = "the server gives no secret value of this kind: `--json` shows the entry";
+            return Err(Failure::new(FAILED, "no_value", reason));
+        }
+    };
+
+    Ok(Answer { text, json: entry })
+}
+
+fn add(server: &Server, name: &str, fields: Fields, as_json: bool) -> Result<Answer, Failure> {
+    let (site, name) = site_and_name(name)?;
+    let secret = secret_from_input(fields, as_json)?;
+
+    let body = json!({"site": site, "name": name, "secret": secret});
+    let entry = server.request(Send::Post(Some(&body)), "/v1/entries")?;
+
+    Ok(Answer {
+        text: entry["id"].as_str().unwrap_or_default().to_owned(),
+        json: entry,
+    })
+}
+
+fn set(server: &Server, name: &str, fields: Fields, as_json: bool) -> Result<Answer, Failure> {
+    let found = find_entry(server, name)?;
+    let secret = secret_from_input(fields, as_json)?;
+
+    let body = json!({"name": found["name"], "secret": secret});
+    let entry = server.request(Send::Put(&body), &entry_path(&found))?;
+
+    Ok(Answer {
+        text: String::new(),
+        json: entry,
+    })
+}
+
+fn remove(server: &Server, name: &str) -> Result<Answer, Failure> {
+    let found = find_entry(server, name)?;
+    server.request(Send::Delete, &entry_path(&found))?;
+
+    Ok(Answer {
+        text: String::new(),
+        json: found,
+    })
+}
+
+fn code(server: &Server, name: &str) -> Result<Answer, Failure> {
+    let found = find_entry(server, name)?;
+    let path = format!("{}/code", entry_path(&found));
+    let answer = server.request(Send::Post(None), &path)?;
+
+    Ok(Answer {
+        text: answer["code"].as_str().unwrap_or_default().to_owned(),
+        json: answer,
+    })
+}
+
+fn derive(server: &Server, name: &str, context: &str, length: usize) -> Result<Answer, Failure> {
+    let found = find_entry(server, name)?;
+    let path = format!("{}/derive", entry_path(&found));
+    let body = json!({"context": context, "length": length});
+    let answer = server.request(Send::Post(Some(&body)), &path)?;
+
+    Ok(Answer {
+        text: answer["key"].as_str().unwrap_or_default().to_owned(),
+        json: answer,
+    })
+}
+
+fn generate(server: &Server, flags: RecipeFlags) -> Result<Answer, Failure> {
+    let recipe = recipe_from_flags(flags)?;
+    let answer = server.request(Send::Post(Some(&recipe)), "/v1/generate")?;
+
+    Ok(Answer {
+        text: answer["value"].as_str().unwrap_or_default().to_owned(),
+        json: answer,
+    })
+}
+
+/// The site and the name of `<site>/<name>`, split at the first `/`.
+fn site_and_name(text: &str) -> Result<(&str, &str), Failure> {
+    match text.split_once('/') {
+        Some((site, name)) if !site.is_empty() && !name.is_empty() => Ok((site, name)),
+        _ => Err(Failure::usage(format!(
+            "{text:?} names no entry: an entry is named <site>/<name>"
+        ))),
+    }
+}
+
+fn entry_path(entry: &Value) -> String {
+    let field = |name: &str| encoded(entry[name].as_str().unwrap_or_default());
+
+    format!("/v1/entries/{}/{}", field("site"), field("id"))
+}
+
+/// The entry of `<site>/<name>` or of `<site>/<id>`, without its secret.
+fn find_entry(server: &Server, text: &str) -> Result<Value, Failure> {
+    let (site, name) = site_and_name(text)?;
+    let path = format!("/v1/entries?site={}", encoded(site));
+    let of_site = server.request(Send::Get, &path)?;
+    let entries = of_site.as_array().map(Vec::as_slice).unwrap_or_default();
+
+    if let Some(entry) = entries.iter().find(|entry| entry["id"] == name) {
+        return Ok(entry.clone());
+    }
+
+    let named: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry["name"] == name)
+        .collect();
+    match named.as_slice() {
+        [] => {
+            let reason = format!("the vault holds no entry {text}");
+            Err(Failure::new(NOT_FOUND, "not_found", reason))
+        }
+        [entry] => Ok((*entry).clone()),
+        several => {
+            let ids: Vec<String> = several
+                .iter()
+                .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
+                .collect();
+            let reason = format!(
+                "{} entries of {site} have the name {name}. Pick one with {site}/<id>: {}",
+                ids.len(),
+                ids.join(", ")
+            );
+
+            Err(Failure {
+                ids,
+                ..Failure::new(MORE_THAN_ONE, "more_than_one", reason)
+            })
+        }
+    }
+}
+
+/// The secret from the standard input: a full secret as JSON with `--json`, or the value of the
+/// kind of `--kind` with its fields.
+fn secret_from_input(fields: Fields, as_json: bool) -> Result<Value, Failure> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        let reason = "the secret comes on the standard input, and kessl never prompts";
+        return Err(Failure::usage(reason));
+    }
+    let input = io::read_to_string(stdin)
+        .map_err(|error| Failure::usage(format!("cannot read the standard input: {error}")))?;
+    let value = input.strip_suffix('\n').unwrap_or(&input);
+    if value.is_empty() {
+        return Err(Failure::usage("the standard input holds no secret"));
+    }
+
+    let given = [
+        ("--kind", fields.kind.is_some()),
+        ("--username", fields.username.is_some()),
+        ("--digits", fields.digits.is_some()),
+        ("--period", fields.period.is_some()),
+        ("--counter", fields.counter.is_some()),
+        ("--algorithm", fields.algorithm.is_some()),
+    ];
+    if as_json {
+        refuse_other_flags("a secret as JSON", &given, &[])?;
+
+        return serde_json::from_str(value)
+            .map_err(|error| Failure::usage(format!("the standard input is no JSON: {error}")));
+    }
+
+    let kind = fields.kind.unwrap_or(Kind::Password);
+    let taken: &[&str] = match kind {
+        Kind::Password => &["--kind", "--username"],
+        Kind::Totp => &["--kind", "--digits", "--period", "--algorithm"],
+        Kind::Hotp => &["--kind", "--digits", "--counter", "--algorithm"],
+        _ => &["--kind"],
+    };
+    refuse_other_flags("this kind", &given, taken)?;
+
+    let digits = fields.digits.unwrap_or(6);
+    let algorithm = fields.algorithm.unwrap_or_else(|| "sha1".to_owned());
+    let secret = match kind {
+        Kind::Note => json!({"kind": "note", "text": value}),
+        Kind::ApiKey => json!({"kind": "api_key", "key": value}),
+        Kind::Password => {
+            json!({"kind": "password", "username": fields.username, "password": value})
+        }
+        Kind::Totp => json!({
+            "kind": "totp",
+            "key": value,
+            "digits": digits,
+            "period": fields.period.unwrap_or(30),
+            "algorithm": algorithm,
+        }),
+        Kind::Hotp => json!({
+            "kind": "hotp",
+            "key": value,
+            "digits": digits,
+            "counter": fields.counter.unwrap_or(0),
+            "algorithm": algorithm,
+        }),
+        Kind::Passkey => json!({"kind": "passkey", "credential": value}),
+        Kind::Seed => json!({"kind": "seed", "seed": value}),
+    };
+
+    Ok(secret)
+}
+
+/// The body of `POST /v1/generate` for the flags of `gen`.
+fn recipe_from_flags(flags: RecipeFlags) -> Result<Value, Failure> {
+    let given = [
+        ("--length", flags.length.is_some()),
+        ("--sets", !flags.sets.is_empty()),
+        ("--mask", flags.mask.is_some()),
+        ("--words", flags.words.is_some()),
+        ("--separator", flags.separator.is_some()),
+    ];
+    let taken: &[&str] = match flags.recipe {
+        RecipeName::Characters => &["--length", "--sets"],
+        RecipeName::Pronounceable => &["--length"],
+        RecipeName::Mask => &["--mask"],
+        RecipeName::Phrase => &["--words", "--separator"],
+        RecipeName::Bip39 => &["--words"],
+        RecipeName::Uuid => &[],
+    };
+    refuse_other_flags("this recipe", &given, taken)?;
+
+    let recipe = match flags.recipe {
+        RecipeName::Characters => {
+            let every_set = ["lowercase", "uppercase", "digits", "symbols"].map(str::to_owned);
+            let sets = match flags.sets.is_empty() {
+                true => every_set.to_vec(),
+                false => flags.sets,
+            };
+
+            json!({"recipe": "characters", "length": flags.length.unwrap_or(20), "sets": sets})
+        }
+        RecipeName::Pronounceable => {
+            json!({"recipe": "pronounceable", "length": flags.length.unwrap_or(12)})
+        }
+        RecipeName::Mask => {
+            let mask = flags
+                .mask
+                .ok_or_else(|| Failure::usage("the recipe mask needs --mask"))?;
+
+            json!({"recipe": "mask", "mask": mask})
+        }
+        RecipeName::Phrase => json!({
+            "recipe": "phrase",
+            "words": flags.words.unwrap_or(6),
+            "separator": flags.separator.unwrap_or_else(|| "-".to_owned()),
+        }),
+        RecipeName::Bip39 => json!({"recipe": "bip39", "words": flags.words.unwrap_or(12)}),
+        RecipeName::Uuid => json!({"recipe": "uuid"}),
+    };
+
+    Ok(recipe)
+}
+
+/// Refuses each flag that is given and that `what` does not take.
+fn refuse_other_flags(what: &str, given: &[(&str, bool)], taken: &[&str]) -> Result<(), Failure> {
+    for (flag, is_given) in given {
+        if *is_given && !taken.contains(flag) {
+            return Err(Failure::usage(format!("{what} takes no {flag}")));
+        }
+    }
+
+    Ok(())
+}

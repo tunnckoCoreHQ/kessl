@@ -1,0 +1,105 @@
+---
+updated: 2026-12-20
+---
+
+# Client
+
+> Last updated: 2026-12-20
+
+The binary `kessl` is the command-line client, in `crates/kessl-cli`. It asks a running server over the [HTTP API](api.md) with the client token. It holds no key and opens no entry. It is made for agents first: every command works in a pipe.
+
+## Rules of every command
+
+- No command prompts. A command that needs a secret reads it from the standard input, and it fails when the standard input is a terminal or is empty.
+- A value goes out on the standard output alone, with one line end after it. An error goes to the standard error, and the standard output stays empty.
+- `--json` gives the answer as JSON on the standard output, and an error as the JSON `{"error", "message"}` on the standard error.
+- Each kind of failure has its own exit code.
+
+## Exit codes
+
+The constants are in `crates/kessl-cli/src/failure.rs`.
+
+| Exit code | Code in `--json` | When |
+|-----------|------------------|------|
+| `0` | | The command did its work |
+| `1` | The code of the server, such as `wrong_kind` or `invalid_secret` | Every other failure |
+| `2` | `usage` | The arguments or the standard input are not what the command takes |
+| `3` | `not_found` | The vault holds no such entry |
+| `4` | `more_than_one` | More than one entry of the site has the name. The error lists their ids, and `--json` has them in `ids`. |
+| `5` | `locked` | The server is locked |
+| `6` | `unauthorized`, or `no_token` | The server refuses the client token, or the client finds no client token |
+| `7` | `not_reachable` | No server answers at the address |
+
+## The name of an entry
+
+An entry is named `<site>/<name>`, split at the first `/`. The function `find_entry` in `crates/kessl-cli/src/main.rs` lists the entries of the site and takes the one whose id is `<name>`, and then the one whose name is `<name>`. When several entries of the site have the name, the command fails with the exit code `4` and lists their ids. Then `<site>/<id>` picks one.
+
+## Commands
+
+| Command | Standard input | Standard output | With `--json` |
+|---------|----------------|-----------------|---------------|
+| `kessl status` | | `locked` or `unlocked` | `{"locked": false}` |
+| `kessl lock` | | | `{"locked": true}` |
+| `kessl unlock` | | | `{"locked": false}` |
+| `kessl ls [site]` | | One line for each entry: `<site>/<name>`, the kind, and the id, with a tab between | The list of the entries without their secrets |
+| `kessl show <entry>` | | The secret value | The entry with its secret |
+| `kessl add <entry>` | The secret | The id of the new entry | The new entry without its secret |
+| `kessl set <entry>` | The secret | | The entry without its secret |
+| `kessl rm <entry>` | | | The removed entry without its secret |
+| `kessl code <entry>` | | The next code of a `totp` or `hotp` entry | `{"code": "123456"}` |
+| `kessl derive <entry> <context> [--length 32]` | | The derived key of a `seed` entry, as hex | `{"key": "<hex>"}` |
+| `kessl gen` | | A new random secret | `{"value": "<text>"}` |
+| `kessl vault` | | The vault name and where it comes from, with a tab between | `{"vault", "source", "file"}` |
+
+### The secret value of each kind
+
+`show` prints one field of the secret, and `add` and `set` read the same field from the standard input, so `kessl show a/b | kessl add c/d --kind <kind>` copies a secret. `add` and `set` drop one line end from the end of the standard input.
+
+| Kind | The value | Flags of `add` and `set` |
+|------|-----------|--------------------------|
+| `password`, the default of `--kind` | The password | `--username` |
+| `note` | The text | |
+| `api_key` | The key | |
+| `totp` | The key in base32 | `--digits` (6), `--period` (30), `--algorithm` (`sha1`) |
+| `hotp` | The key in base32 | `--digits` (6), `--counter` (0), `--algorithm` (`sha1`) |
+| `seed` | The 32 bytes in base64 | |
+| `passkey` | `add` and `set` take the credential in base64. `show` fails with the exit code `1`, because the server gives no credential, and `show --json` gives the entry. | |
+
+A flag that the kind does not take is a usage failure. With `--json`, `add` and `set` read a full secret as JSON, such as `{"kind": "password", "username": "alice", "password": "…"}`, and take no `--kind` and no flag of a kind. `set` keeps the name of the entry.
+
+### The flags of `gen`
+
+`--recipe` names the recipe, and `characters` is the default. The server makes the value, so the page [api.md](api.md) owns what each recipe makes. A flag that the recipe does not take is a usage failure.
+
+| Recipe | Flags |
+|--------|-------|
+| `characters` | `--length` (20), `--sets` (every set): `lowercase`, `uppercase`, `digits`, `symbols`, with commas between |
+| `pronounceable` | `--length` (12) |
+| `mask` | `--mask`, which the recipe needs |
+| `phrase` | `--words` (6), `--separator` (`-`) |
+| `bip39` | `--words` (12) |
+| `uuid` | |
+
+`kessl gen | kessl add <entry>` stores a new password, and `add` prints the id. An empty standard input is a usage failure, so a `gen` that fails stores no entry.
+
+## Which vault, server, and client token
+
+The functions are in `crates/kessl-cli/src/settings.rs`. Every command takes the flags `--vault`, `--server`, `--token-file`, and `--json`, before or after its name. A variable that is empty counts as not set.
+
+| What | Order | Function |
+|------|-------|----------|
+| The vault name | `--vault`, then the variable `KESSL_VAULT`, then the nearest file `.kessl` from the current folder upward, then `default` | `choose_vault` |
+| The address of the server | `--server`, then `KESSL_SERVER`, then the file `server.address` in the folder of the vault, then `http://127.0.0.1:7377` | `server_address` |
+| The client token | The file of `--token-file`, then `KESSL_TOKEN`, which holds the token itself, then the file `client.token` in the folder of the vault | `client_token` |
+
+The file `.kessl` holds the vault name on its first line. The folder of the vault is `$XDG_CONFIG_HOME/kessl/<name>`, or `$HOME/.config/kessl/<name>`: the default folder of the own files of the server. The command `kessl-server run` writes its address to `server.address` there, so a vault name alone finds the server and the client token. A server with its own `--dir` needs `--server` and `--token-file`, or the two variables.
+
+`kessl vault` prints the vault name and its source: `the flag --vault`, `the variable KESSL_VAULT`, `the file <path>`, or `the default`. It asks no server.
+
+## Skill for agents
+
+The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the client. The link `skills` at the root of the repo points to `docs/skills`.
+
+## Changes Log
+
+- 2026-12-20: First version.
