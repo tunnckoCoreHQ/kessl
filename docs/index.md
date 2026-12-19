@@ -25,6 +25,7 @@ This folder holds the documentation of kessl for agents and people. Start with `
 | [cli.md](cli.md) | The client `kessl`: the commands, the exit codes, and which vault, server, and client token it uses |
 | [development.md](development.md) | The checks, and the tests that need a real machine |
 | [nix.md](nix.md) | The flake with its two packages, and the NixOS module |
+| [webassembly.md](webassembly.md) | What compiles for WebAssembly today, and what does not yet |
 | [adr/](adr/) | The decisions, one file each |
 | [GLOSSARY.md](../GLOSSARY.md) | The terms |
 
@@ -32,3 +33,4 @@ This folder holds the documentation of kessl for agents and people. Start with `
 
 - 2026-12-20: First version.
 - 2026-12-20: Added `cli.md`.
+- 2026-12-20: Added `webassembly.md`.
