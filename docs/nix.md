@@ -56,8 +56,9 @@ The output `nixosModules.default` is the file `nix/module.nix`. Add the flake as
 The module makes no vault. After the first switch to the new configuration:
 
 1. Log out and log in again, so the user is in the group `fido`.
-2. Run `kessl-server init` and keep the recovery key offline.
-3. Look at the two services with `systemctl --user status kessl-server kessl-bridge`. A service that fails starts again after 5 seconds, so the two services need no start by hand after the `init`.
+2. Run `kessl-server init`, give a passphrase, and keep the recovery key offline. With `--no-passphrase`, the service unlocks at each start with no person there.
+3. Run `kessl unlock` and give the passphrase after each start of the service, because a vault with a passphrase starts locked.
+4. Look at the two services with `systemctl --user status kessl-server kessl-bridge`. A service that fails starts again after 5 seconds, so the two services need no start by hand after the `init`.
 
 The two services run with no flags, so they use the vault with the vault name `default`, and the server listens on `127.0.0.1:7377`.
 
@@ -68,3 +69,4 @@ The group and the udev rule are the same as in the module `programs.passless` of
 ## Changes Log
 
 - 2026-12-20: First version.
+- 2026-12-20: Added the passphrase to the steps after the first switch.

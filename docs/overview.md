@@ -40,7 +40,7 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 | Entry Point | File | Purpose |
 |------------|------|---------|
 | `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, and prints the recovery key once |
-| `kessl-server run` | `crates/kessl-server/src/main.rs` | Unseals the server key, opens the vault, and listens |
+| `kessl-server run` | `crates/kessl-server/src/main.rs` | Opens the vault and listens. A vault with a passphrase starts locked. |
 | `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
@@ -54,3 +54,4 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - 2026-12-20: Added the vault name and `device_name`.
 - 2026-12-20: Added the client `kessl`.
 - 2026-12-20: The opening says what kessl is: a post-quantum vault in the line of `pass` and passless.
+- 2026-12-20: `kessl-server run` starts locked for a vault with a passphrase.

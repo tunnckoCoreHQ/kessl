@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -12,11 +12,13 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand};
 use kessl_server::{KeyProtection, Server};
 use kessl_vault::Storage;
+use zeroize::Zeroizing;
 
 const SERVER_KEY_FILE: &str = "server.key";
 const CLIENT_TOKEN_FILE: &str = "client.token";
 const SERVER_ADDRESS_FILE: &str = "server.address";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
+const PASSPHRASE_VARIABLE: &str = "KESSL_PASSPHRASE";
 
 #[derive(Parser)]
 #[command(name = "kessl-server", version, about)]
@@ -28,8 +30,19 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Make a vault, seal the server key, and print the recovery key once
-    Init(Settings),
-    /// Unseal the server key, open the vault, and listen
+    ///
+    /// The passphrase comes from $KESSL_PASSPHRASE, else from a standard input that is no
+    /// terminal, else from a prompt without echo.
+    Init {
+        #[command(flatten)]
+        settings: Settings,
+
+        /// Make a vault that the machine alone unlocks, with no passphrase
+        #[arg(long)]
+        no_passphrase: bool,
+    },
+    /// Open the vault and listen. A vault with a passphrase starts locked unless
+    /// $KESSL_PASSPHRASE holds it
     Run(Settings),
 }
 
@@ -68,7 +81,10 @@ impl KeyProtection for SystemdCreds {
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Commands::Init(settings) => init(settings).await,
+        Commands::Init {
+            settings,
+            no_passphrase,
+        } => init(settings, no_passphrase).await,
         Commands::Run(settings) => run(settings).await,
     };
 
@@ -80,7 +96,7 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
+async fn init(settings: Settings, no_passphrase: bool) -> Result<(), Box<dyn Error>> {
     let dir = server_dir(settings.dir, &settings.vault)?;
     let storage = open_storage(settings.store, &settings.vault)?;
 
@@ -91,7 +107,17 @@ async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let made = kessl_server::init(storage, &SystemdCreds).await?;
+    let passphrase = match no_passphrase {
+        true => None,
+        false => Some(new_passphrase()?),
+    };
+
+    let made = kessl_server::init(
+        storage,
+        &SystemdCreds,
+        passphrase.as_ref().map(|p| p.as_str()),
+    )
+    .await?;
     write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
     write_private(&dir.join(CLIENT_TOKEN_FILE), made.client_token.as_bytes())?;
 
@@ -113,7 +139,15 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
         sealed_server_key,
         client_token.trim().to_owned(),
     );
-    server.unlock().await?;
+    match passphrase_variable() {
+        Some(passphrase) => server.unlock(Some(&passphrase)).await?,
+        None => match server.unlock(None).await {
+            Err(kessl_server::Error::PassphraseNeeded) => {
+                eprintln!("kessl-server: the vault has a passphrase, so the server starts locked");
+            }
+            unlocked => unlocked?,
+        },
+    }
 
     let listener = tokio::net::TcpListener::bind(settings.listen).await?;
     let address = listener.local_addr()?;
@@ -126,6 +160,46 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
         .await?;
 
     Ok(())
+}
+
+/// The passphrase in the variable `KESSL_PASSPHRASE`. An empty variable counts as not set.
+fn passphrase_variable() -> Option<Zeroizing<String>> {
+    std::env::var(PASSPHRASE_VARIABLE)
+        .ok()
+        .filter(|passphrase| !passphrase.is_empty())
+        .map(Zeroizing::new)
+}
+
+/// The passphrase of a new vault: from the variable, else from a standard input that is no
+/// terminal, else from a prompt without echo that asks twice.
+fn new_passphrase() -> Result<Zeroizing<String>, Box<dyn Error>> {
+    if let Some(passphrase) = passphrase_variable() {
+        return Ok(passphrase);
+    }
+
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        let input = Zeroizing::new(io::read_to_string(stdin)?);
+        let passphrase = input.strip_suffix('\n').unwrap_or(&input);
+        if passphrase.is_empty() {
+            return Err(
+                "the standard input holds no passphrase: give one, or use --no-passphrase".into(),
+            );
+        }
+
+        return Ok(Zeroizing::new(passphrase.to_owned()));
+    }
+
+    let passphrase = Zeroizing::new(rpassword::prompt_password("Passphrase: ")?);
+    let again = Zeroizing::new(rpassword::prompt_password("Passphrase again: ")?);
+    if passphrase.is_empty() {
+        return Err("the passphrase is empty: give one, or use --no-passphrase".into());
+    }
+    if *passphrase != *again {
+        return Err("the two passphrases are not the same".into());
+    }
+
+    Ok(passphrase)
 }
 
 /// The name of a vault has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters.

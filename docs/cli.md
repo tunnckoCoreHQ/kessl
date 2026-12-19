@@ -10,7 +10,8 @@ The binary `kessl` is the command-line client, in `crates/kessl-cli`. It asks a 
 
 ## Rules of every command
 
-- No command prompts. A command that needs a secret reads it from the standard input, and it fails when the standard input is a terminal or is empty.
+- A command that needs a secret reads it from the standard input, and it fails when the standard input is a terminal or is empty.
+- Only `kessl unlock` may prompt. It asks the server first, and it needs a passphrase only when the vault has one. It takes the passphrase from the variable `KESSL_PASSPHRASE`, else from a piped standard input, else from a prompt without echo.
 - A value goes out on the standard output alone, with one line end after it. An error goes to the standard error, and the standard output stays empty.
 - `--json` gives the answer as JSON on the standard output, and an error as the JSON `{"error", "message"}` on the standard error.
 - Each kind of failure has its own exit code.
@@ -22,7 +23,7 @@ The constants are in `crates/kessl-cli/src/failure.rs`.
 | Exit code | Code in `--json` | When |
 |-----------|------------------|------|
 | `0` | | The command did its work |
-| `1` | The code of the server, such as `wrong_kind` or `invalid_secret` | Every other failure |
+| `1` | The code of the server, such as `wrong_kind`, `invalid_secret`, or `wrong_passphrase` | Every other failure |
 | `2` | `usage` | The arguments or the standard input are not what the command takes |
 | `3` | `not_found` | The vault holds no such entry |
 | `4` | `more_than_one` | More than one entry of the site has the name. The error lists their ids, and `--json` has them in `ids`. |
@@ -40,7 +41,7 @@ An entry is named `<site>/<name>`, split at the first `/`. The function `find_en
 |---------|----------------|-----------------|---------------|
 | `kessl status` | | `locked` or `unlocked` | `{"locked": false}` |
 | `kessl lock` | | | `{"locked": true}` |
-| `kessl unlock` | | | `{"locked": false}` |
+| `kessl unlock` | The passphrase, when the vault has one and `KESSL_PASSPHRASE` is not set | | `{"locked": false}` |
 | `kessl ls [site]` | | One line for each entry: `<site>/<name>`, the kind, and the id, with a tab between | The list of the entries without their secrets |
 | `kessl show <entry>` | | The secret value | The entry with its secret |
 | `kessl add <entry>` | The secret | The id of the new entry | The new entry without its secret |
@@ -103,3 +104,4 @@ The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the clie
 ## Changes Log
 
 - 2026-12-20: First version.
+- 2026-12-20: `kessl unlock` takes the passphrase, and it is the only command that may prompt.

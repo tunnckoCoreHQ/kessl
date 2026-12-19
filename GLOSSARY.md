@@ -34,10 +34,14 @@ _Avoid_: Domain, service, relying party, folder
 The keyed hash of a site that names the folder of its entries, so the storage shows no site name.
 
 **Slot**:
-A copy of the key of one entry, sealed to one key holder. Any one slot opens the entry.
+A copy of the entry key of one entry, sealed to one key holder. Any one slot opens the entry.
 _Avoid_: Recipient stanza, share
 
 ### Keys
+
+**Entry key**:
+The key that encrypts one entry. Each entry has its own, and each slot holds a copy of it.
+_Avoid_: File key, data key
 
 **Server key**:
 The key pair that gives a server its slot in every entry.
@@ -52,8 +56,12 @@ The secret that a client sends with each request, so the server knows the client
 _Avoid_: API key, password
 
 **Key protection**:
-What seals the server key for a locked server and unseals it for an unlock. Each host gives its own.
+What seals the server key to the machine for a locked server and unseals it for an unlock. Each host gives its own.
 _Avoid_: Keystore, wrapper
+
+**Passphrase**:
+The secret that the owner gives to unlock a server. The passphrase and the machine together open the server key. A vault with no passphrase has a server key that the machine alone opens.
+_Avoid_: Password, master password, PIN
 
 ### The parts
 

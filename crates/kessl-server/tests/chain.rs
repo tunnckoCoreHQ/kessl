@@ -127,7 +127,10 @@ fn command(name: &str, folder: &Path) -> Command {
 
 /// Makes the vault in this folder, and returns its client token.
 fn init(folder: &Path) -> String {
-    let init = command("init", folder).output().unwrap();
+    let init = command("init", folder)
+        .arg("--no-passphrase")
+        .output()
+        .unwrap();
     assert!(
         init.status.success(),
         "{}",

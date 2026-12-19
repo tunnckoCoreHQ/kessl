@@ -19,6 +19,8 @@ pub enum Error {
     InvalidRecipe(&'static str),
     #[error("the text is not a key pair")]
     InvalidKey,
+    #[error("the passphrase is wrong")]
+    WrongPassphrase,
     #[error("a file of the vault is not valid: {0}")]
     InvalidFile(String),
     #[error("the URL of the storage is not valid: {0}")]
