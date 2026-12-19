@@ -1,0 +1,338 @@
+//! The HTTP API of the server.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::body::Bytes;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use kessl_vault::{Entry, Recipe, Secret};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::passkey::Passkey;
+use crate::server::{Locked, Server, Unlocked};
+use crate::session;
+
+/// An error of the API: a status, and the JSON `{"error": "<code>", "message": "<text>"}`.
+pub(crate) struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = json!({"error": self.code, "message": self.message});
+
+        (self.status, Json(body)).into_response()
+    }
+}
+
+impl From<Locked> for ApiError {
+    fn from(_: Locked) -> Self {
+        Self::new(StatusCode::LOCKED, "locked", "the server is locked")
+    }
+}
+
+impl From<kessl_vault::Error> for ApiError {
+    fn from(error: kessl_vault::Error) -> Self {
+        use kessl_vault::Error;
+
+        let (status, code) = match error {
+            Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            Error::InvalidId => (StatusCode::BAD_REQUEST, "invalid_id"),
+            Error::WrongKind => (StatusCode::BAD_REQUEST, "wrong_kind"),
+            Error::InvalidSecret(_) => (StatusCode::BAD_REQUEST, "invalid_secret"),
+            Error::InvalidLength => (StatusCode::BAD_REQUEST, "invalid_length"),
+            Error::InvalidRecipe(_) => (StatusCode::BAD_REQUEST, "invalid_recipe"),
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        };
+
+        Self::new(status, code, error.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+struct Filter {
+    site: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NewEntry {
+    site: String,
+    name: String,
+    secret: Secret,
+}
+
+#[derive(Deserialize)]
+struct Replacement {
+    name: String,
+    secret: Secret,
+}
+
+#[derive(Deserialize)]
+struct Derivation {
+    context: String,
+    length: usize,
+}
+
+pub(crate) fn router(server: Server) -> Router {
+    let client_token = middleware::from_fn_with_state(server.clone(), require_client_token);
+
+    Router::new()
+        .route("/v1/status", get(status))
+        .route("/v1/lock", post(lock))
+        .route("/v1/unlock", post(unlock))
+        .route("/v1/entries", get(list_entries).post(add_entry))
+        .route(
+            "/v1/entries/{site}/{id}",
+            get(get_entry).put(replace_entry).delete(delete_entry),
+        )
+        .route("/v1/entries/{site}/{id}/code", post(next_code))
+        .route("/v1/entries/{site}/{id}/derive", post(derive_key))
+        .route("/v1/generate", post(generate))
+        .route("/v1/ctap", post(ctap))
+        .fallback(no_such_route)
+        .method_not_allowed_fallback(no_such_method)
+        .layer(client_token)
+        .with_state(server)
+}
+
+async fn require_client_token(
+    State(server): State<Server>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let token = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+
+    match token {
+        Some(token) if server.knows_client(token) => next.run(request).await,
+        _ => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "the request has no right client token",
+        )
+        .into_response(),
+    }
+}
+
+async fn no_such_route() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such route")
+}
+
+async fn no_such_method() -> ApiError {
+    ApiError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        "the route does not take this method",
+    )
+}
+
+async fn status(State(server): State<Server>) -> Json<Value> {
+    Json(json!({"locked": server.is_locked().await}))
+}
+
+async fn lock(State(server): State<Server>) -> StatusCode {
+    server.lock().await;
+
+    StatusCode::NO_CONTENT
+}
+
+async fn unlock(State(server): State<Server>) -> Result<StatusCode, ApiError> {
+    server.unlock().await.map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "unlock_failed",
+            error.to_string(),
+        )
+    })?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_entries(
+    State(server): State<Server>,
+    Query(filter): Query<Filter>,
+) -> Result<Json<Value>, ApiError> {
+    let vault = server.vault().await?;
+
+    let entries = match filter.site {
+        Some(site) => vault.list(&site).await?,
+        None => vault.list_all().await?,
+    };
+    let listed = entries.iter().map(without_secret).collect();
+
+    Ok(Json(Value::Array(listed)))
+}
+
+async fn add_entry(
+    State(server): State<Server>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let vault = server.vault().await?;
+    let new: NewEntry = read_json(&body)?;
+
+    let mut entry = Entry::new(&new.site, &new.name, new.secret, now());
+    if let Some(passkey) = passkey_in(&entry.site, &entry.secret)? {
+        entry.id = hex::encode(passkey.id());
+    }
+    vault.put(&entry).await?;
+
+    Ok((StatusCode::CREATED, Json(without_secret(&entry))))
+}
+
+async fn get_entry(
+    State(server): State<Server>,
+    Path((site, id)): Path<(String, String)>,
+) -> Result<Json<Entry>, ApiError> {
+    let vault = server.vault().await?;
+
+    Ok(Json(vault.get(&site, &id).await?))
+}
+
+async fn replace_entry(
+    State(server): State<Server>,
+    Path((site, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let vault = server.vault().await?;
+    let replacement: Replacement = read_json(&body)?;
+    let passkey = passkey_in(&site, &replacement.secret)?;
+    if passkey.is_some_and(|passkey| hex::encode(passkey.id()) != id) {
+        return Err(invalid_passkey());
+    }
+
+    let mut entry = vault.get(&site, &id).await?;
+    entry.name = replacement.name;
+    entry.secret = replacement.secret;
+    entry.updated = now();
+    vault.put(&entry).await?;
+
+    Ok(Json(without_secret(&entry)))
+}
+
+async fn delete_entry(
+    State(server): State<Server>,
+    Path((site, id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let vault = server.vault().await?;
+
+    vault.delete(&site, &id).await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn next_code(
+    State(server): State<Server>,
+    Path((site, id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let vault = server.vault().await?;
+
+    let code = vault.code(&site, &id, now()).await?;
+
+    Ok(Json(json!({"code": code})))
+}
+
+async fn derive_key(
+    State(server): State<Server>,
+    Path((site, id)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let vault = server.vault().await?;
+    let derivation: Derivation = read_json(&body)?;
+
+    let key = vault
+        .derive_key(&site, &id, &derivation.context, derivation.length)
+        .await?;
+
+    Ok(Json(json!({"key": hex::encode(key)})))
+}
+
+async fn generate(body: Bytes) -> Result<Json<Value>, ApiError> {
+    let recipe: Recipe = read_json(&body)?;
+
+    let value = kessl_vault::generate(&recipe)?;
+
+    Ok(Json(json!({"value": value})))
+}
+
+/// Answers one CTAP request of the bridge: the status byte, then the CBOR data.
+async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, ApiError> {
+    let mut unlocked = server.unlocked().await?;
+    let Unlocked {
+        vault,
+        security_key,
+    } = &mut *unlocked;
+
+    let answer = session::answer(vault, security_key, &body, now()).await?;
+
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], answer).into_response())
+}
+
+fn read_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(body)
+        .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, "bad_request", error.to_string()))
+}
+
+/// The passkey in a secret that a client sent, when the secret has that kind.
+///
+/// The id of a passkey entry is the hex of its credential id, and its site is the site of the
+/// credential. A passkey that breaks this is one that no login finds.
+fn passkey_in(site: &str, secret: &Secret) -> Result<Option<Passkey>, ApiError> {
+    let Secret::Passkey { credential } = secret else {
+        return Ok(None);
+    };
+
+    match Passkey::from_bytes(credential.clone()) {
+        Some(passkey) if passkey.site() == site => Ok(Some(passkey)),
+        _ => Err(invalid_passkey()),
+    }
+}
+
+fn invalid_passkey() -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_secret",
+        "the credential is no passkey of this site and id",
+    )
+}
+
+/// The seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// An entry as a list shows it: `id`, `site`, `name`, `kind`, `created`, and `updated`.
+fn without_secret(entry: &Entry) -> Value {
+    let entry = json!(entry);
+
+    json!({
+        "id": entry["id"],
+        "site": entry["site"],
+        "name": entry["name"],
+        "kind": entry["secret"]["kind"],
+        "created": entry["created"],
+        "updated": entry["updated"],
+    })
+}

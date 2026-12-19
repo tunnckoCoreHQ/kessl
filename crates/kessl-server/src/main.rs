@@ -11,9 +11,7 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use kessl_server::{KeyProtection, Server};
-use object_store::ObjectStore;
-use object_store::prefix::PrefixStore;
-use url::Url;
+use kessl_vault::Storage;
 
 const SERVER_KEY_FILE: &str = "server.key";
 const CLIENT_TOKEN_FILE: &str = "client.token";
@@ -79,7 +77,7 @@ async fn main() -> ExitCode {
 
 async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
     let dir = server_dir(settings.dir)?;
-    let store = open_store(settings.store)?;
+    let storage = open_storage(settings.store)?;
 
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     for file in [SERVER_KEY_FILE, CLIENT_TOKEN_FILE] {
@@ -88,7 +86,7 @@ async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let made = kessl_server::init(store, &SystemdCreds).await?;
+    let made = kessl_server::init(storage, &SystemdCreds).await?;
     write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
     write_private(&dir.join(CLIENT_TOKEN_FILE), made.client_token.as_bytes())?;
 
@@ -100,12 +98,12 @@ async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
 
 async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
     let dir = server_dir(settings.dir)?;
-    let store = open_store(settings.store)?;
+    let storage = open_storage(settings.store)?;
     let sealed_server_key = fs::read(dir.join(SERVER_KEY_FILE))?;
     let client_token = fs::read_to_string(dir.join(CLIENT_TOKEN_FILE))?;
 
     let server = Server::new(
-        store,
+        storage,
         Arc::new(SystemdCreds),
         sealed_server_key,
         client_token.trim().to_owned(),
@@ -130,18 +128,16 @@ fn server_dir(flag: Option<PathBuf>) -> Result<PathBuf, Box<dyn Error>> {
     }
 }
 
-fn open_store(flag: Option<String>) -> Result<Arc<dyn ObjectStore>, Box<dyn Error>> {
+fn open_storage(flag: Option<String>) -> Result<Storage, Box<dyn Error>> {
     let url = match flag {
-        Some(url) => Url::parse(&url)?,
+        Some(url) => url,
         None => {
             let folder = xdg_home("XDG_DATA_HOME", ".local/share")?.join("kessl");
-            Url::from_file_path(&folder)
-                .map_err(|()| format!("{} is not an absolute path", folder.display()))?
+            format!("file://{}", folder.display())
         }
     };
-    let (store, prefix) = object_store::parse_url(&url)?;
 
-    Ok(Arc::new(PrefixStore::new(store, prefix)))
+    Ok(kessl_vault::storage_from_url(&url, std::env::vars())?)
 }
 
 fn xdg_home(variable: &str, fallback: &str) -> Result<PathBuf, Box<dyn Error>> {

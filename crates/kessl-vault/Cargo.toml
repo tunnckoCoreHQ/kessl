@@ -12,4 +12,23 @@ s3 = ["object_store/aws"]
 
 [dependencies]
 age = { version = "0.13", default-features = false }
+base64 = "0.23"
+bip39 = "3"
+diceware_wordlists = "1"
+futures-util = "0.3"
+hex = "0.4"
+hkdf = "0.13"
+hmac = "0.13"
 object_store = { version = "0.14", default-features = false, features = ["fs"] }
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+totp-rs = { version = "6", default-features = false, features = ["alloc"] }
+url = "2"
+uuid = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }

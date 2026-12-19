@@ -1,0 +1,276 @@
+//! The passkey logic of the server, on `soft-fido2-ctap`.
+//!
+//! This module has no vault, no HTTP, and no `async`. A caller loads the passkeys of a site from
+//! the vault, gives them to [`SecurityKey::answer`] with the CTAP request, and stores what the
+//! [`Answer`] names before it sends the CTAP response.
+
+use std::mem;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use soft_fido2_ctap::algorithms::{EDDSA, ES256, ML_DSA_44, ML_DSA_65};
+use soft_fido2_ctap::authenticator::AuthenticatorOptions;
+use soft_fido2_ctap::callbacks::PlatformCallbacks;
+use soft_fido2_ctap::cbor::{self, MapParser};
+use soft_fido2_ctap::commands::CommandCode;
+use soft_fido2_ctap::extensions::ext_ids::{CRED_PROTECT, HMAC_SECRET};
+use soft_fido2_ctap::{
+    Authenticator, AuthenticatorConfig, CommandDispatcher, Credential, CredentialBackupState,
+    CredentialStorageCallbacks, RelyingParty, StatusCode, UpResult, UserInteractionCallbacks,
+    UvResult,
+};
+
+/// The key of the relying party in the parameters of `makeCredential`.
+const MAKE_CREDENTIAL_RP: i32 = 0x02;
+/// The key of the relying party id in the parameters of `getAssertion`.
+const GET_ASSERTION_RP_ID: i32 = 0x01;
+
+/// A passkey in the form that the vault stores: the bytes of the `soft-fido2-ctap` credential.
+#[derive(Clone)]
+pub struct Passkey {
+    bytes: Vec<u8>,
+    credential: Credential,
+}
+
+impl Passkey {
+    /// Reads a stored passkey. It gives `None` when the bytes are no credential.
+    pub fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
+        let credential = cbor::decode(&bytes).ok()?;
+
+        Some(Self { bytes, credential })
+    }
+
+    fn new(credential: &Credential) -> Result<Self, StatusCode> {
+        let mut bytes = Vec::new();
+        cbor::into_writer(credential, &mut bytes)?;
+
+        Ok(Self {
+            bytes,
+            credential: credential.clone(),
+        })
+    }
+
+    /// The bytes that the vault stores as the secret of the entry.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The credential id. The id of the entry is its lowercase hex.
+    pub fn id(&self) -> &[u8] {
+        &self.credential.id
+    }
+
+    /// The site of the entry.
+    pub fn site(&self) -> &str {
+        &self.credential.rp_id
+    }
+
+    /// The name of the user that the website gave, for the name of the entry.
+    pub fn user_name(&self) -> Option<&str> {
+        self.credential.user_name.as_deref()
+    }
+}
+
+/// What the security key answers to one CTAP request, and what the request changed.
+pub struct Answer {
+    /// The CTAP response: the status byte, then the CBOR data.
+    pub response: Vec<u8>,
+    /// The passkeys to store before the response goes out.
+    pub store: Vec<Passkey>,
+    /// The passkeys to delete.
+    pub delete: Vec<Passkey>,
+}
+
+/// The session of a CTAP request: the passkeys of one site, and what the request changed.
+#[derive(Default)]
+struct Session {
+    passkeys: Vec<Passkey>,
+    store: Vec<Passkey>,
+    delete: Vec<Passkey>,
+}
+
+/// What `soft-fido2-ctap` asks while it runs a request: the consent of the owner, and the storage.
+#[derive(Default)]
+struct Callbacks {
+    session: Mutex<Session>,
+}
+
+impl Callbacks {
+    fn session(&self) -> MutexGuard<'_, Session> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+// An unlocked server answers without asking, so user presence and user verification are always
+// given. See `docs/adr/0003-an-unlocked-server-answers-without-asking.md`.
+impl UserInteractionCallbacks for Callbacks {
+    fn request_up(&self, _: &str, _: Option<&str>, _: &str) -> Result<UpResult, StatusCode> {
+        Ok(UpResult::Accepted)
+    }
+
+    fn request_uv(&self, _: &str, _: Option<&str>, _: &str) -> Result<UvResult, StatusCode> {
+        Ok(UvResult::Accepted)
+    }
+
+    // The browser reads the other passkeys of the site with `getNextAssertion`, and shows its own
+    // list of them.
+    fn select_credential(&self, _: &str, _: &[String]) -> Result<usize, StatusCode> {
+        Ok(0)
+    }
+}
+
+impl CredentialStorageCallbacks for Callbacks {
+    fn write_credential(&self, credential: &Credential) -> Result<(), StatusCode> {
+        let passkey = Passkey::new(credential)?;
+        let mut session = self.session();
+
+        session.passkeys.push(passkey.clone());
+        session.store.push(passkey);
+
+        Ok(())
+    }
+
+    fn read_credentials(
+        &self,
+        rp_id: &str,
+        user_id: Option<&[u8]>,
+    ) -> Result<Vec<Credential>, StatusCode> {
+        let credentials = self
+            .session()
+            .passkeys
+            .iter()
+            .map(|passkey| &passkey.credential)
+            .filter(|credential| credential.rp_id == rp_id)
+            .filter(|credential| user_id.is_none_or(|user_id| credential.user_id == user_id))
+            .cloned()
+            .collect();
+
+        Ok(credentials)
+    }
+
+    fn get_credential(&self, credential_id: &[u8]) -> Result<Credential, StatusCode> {
+        self.session()
+            .passkeys
+            .iter()
+            .find(|passkey| passkey.id() == credential_id)
+            .map(|passkey| passkey.credential.clone())
+            .ok_or(StatusCode::NoCredentials)
+    }
+
+    fn credential_exists(&self, credential_id: &[u8]) -> Result<bool, StatusCode> {
+        Ok(self.get_credential(credential_id).is_ok())
+    }
+
+    fn credential_count(&self) -> Result<usize, StatusCode> {
+        Ok(self.session().passkeys.len())
+    }
+
+    // The security key offers no credential management and no reset, and a use counter never
+    // changes. So no request that it runs reaches the three functions below.
+    fn delete_credential(&self, _: &[u8]) -> Result<(), StatusCode> {
+        Err(StatusCode::OperationDenied)
+    }
+
+    fn update_credential(&self, _: &Credential) -> Result<(), StatusCode> {
+        Err(StatusCode::OperationDenied)
+    }
+
+    fn enumerate_rps(&self) -> Result<Vec<(String, Option<String>, usize)>, StatusCode> {
+        Err(StatusCode::OperationDenied)
+    }
+}
+
+impl PlatformCallbacks for Callbacks {
+    fn get_timestamp_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64)
+    }
+}
+
+/// Reads the site from a CTAP request without running it, so the caller can load the session.
+///
+/// It gives `None` for a request that names no site, such as `getInfo`.
+pub fn site_of(request: &[u8]) -> Option<String> {
+    let (command, parameters) = request.split_first()?;
+    let parameters = MapParser::from_bytes(parameters).ok()?;
+
+    match CommandCode::from_u8(*command)? {
+        CommandCode::MakeCredential => {
+            let site: RelyingParty = parameters.get(MAKE_CREDENTIAL_RP).ok()?;
+
+            Some(site.id)
+        }
+        CommandCode::GetAssertion => parameters.get(GET_ASSERTION_RP_ID).ok(),
+        _ => None,
+    }
+}
+
+/// What a browser sees of the security key. See `docs/architecture.md`.
+fn config() -> AuthenticatorConfig {
+    let options = AuthenticatorOptions {
+        rk: true,
+        up: true,
+        uv: Some(true),
+        always_uv: true,
+        ..AuthenticatorOptions::default()
+    };
+    let mut config = AuthenticatorConfig::new()
+        .with_options(options)
+        .with_extensions(vec![CRED_PROTECT.to_owned(), HMAC_SECRET.to_owned()])
+        .with_algorithms(vec![ML_DSA_65, ML_DSA_44, EDDSA, ES256])
+        .with_force_resident_keys(true)
+        .with_constant_sign_count(true)
+        .with_default_credential_backup_state(CredentialBackupState::Eligible);
+    config.pin_uv_auth_protocols = vec![2];
+
+    config
+}
+
+/// The security key that a browser sees, between two requests.
+///
+/// It holds what must outlive one request: the key agreement of `hmac-secret`, and the passkeys
+/// that a `getNextAssertion` still has to answer with. Drop it when the server locks.
+pub struct SecurityKey {
+    dispatcher: CommandDispatcher<Callbacks>,
+}
+
+impl SecurityKey {
+    pub fn new() -> Self {
+        let authenticator = Authenticator::new(config(), Callbacks::default());
+
+        Self {
+            dispatcher: CommandDispatcher::new(authenticator),
+        }
+    }
+
+    /// Runs one CTAP request: the command byte, then the CBOR parameters.
+    ///
+    /// The session is the passkeys of the site of the request, which [`site_of`] reads.
+    pub fn answer(&mut self, request: &[u8], session: Vec<Passkey>) -> Answer {
+        self.callbacks().session().passkeys = session;
+        let result = self.dispatcher.dispatch(request);
+        let session = mem::take(&mut *self.callbacks().session());
+
+        let response = match result {
+            Ok(data) => [&[StatusCode::Success.to_u8()], data.as_slice()].concat(),
+            Err(status) => vec![status.to_u8()],
+        };
+
+        Answer {
+            response,
+            store: session.store,
+            delete: session.delete,
+        }
+    }
+
+    fn callbacks(&self) -> &Callbacks {
+        self.dispatcher.authenticator().callbacks()
+    }
+}
+
+impl Default for SecurityKey {
+    fn default() -> Self {
+        Self::new()
+    }
+}

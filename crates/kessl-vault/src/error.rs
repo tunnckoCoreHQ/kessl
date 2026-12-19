@@ -1,0 +1,38 @@
+/// What can go wrong in the vault.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("the storage holds no vault")]
+    NoVault,
+    #[error("the storage already holds a vault")]
+    VaultExists,
+    #[error("the vault holds no such entry")]
+    NotFound,
+    #[error("the id of an entry is lowercase hex")]
+    InvalidId,
+    #[error("the entry has another kind")]
+    WrongKind,
+    #[error("the secret cannot be used: {0}")]
+    InvalidSecret(&'static str),
+    #[error("a derived key has 8160 bytes at most")]
+    InvalidLength,
+    #[error("the recipe cannot be made: {0}")]
+    InvalidRecipe(&'static str),
+    #[error("the text is not a key pair")]
+    InvalidKey,
+    #[error("a file of the vault is not valid: {0}")]
+    InvalidFile(String),
+    #[error("the URL of the storage is not valid: {0}")]
+    InvalidUrl(#[from] url::ParseError),
+    #[error(transparent)]
+    Storage(#[from] object_store::Error),
+    #[error(transparent)]
+    Encrypt(#[from] age::EncryptError),
+    #[error(transparent)]
+    Decrypt(#[from] age::DecryptError),
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(error: serde_json::Error) -> Self {
+        Self::InvalidFile(error.to_string())
+    }
+}
