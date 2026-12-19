@@ -3,11 +3,12 @@
   rustPlatform,
   pkg-config,
   aws-lc,
+  program,
   crate,
 }:
 
 rustPlatform.buildRustPackage {
-  pname = crate;
+  pname = program;
   version = (lib.importTOML ../Cargo.toml).workspace.package.version;
 
   src = lib.fileset.toSource {
@@ -32,7 +33,7 @@ rustPlatform.buildRustPackage {
   meta = {
     homepage = "https://github.com/tunnckoCoreHQ/kessl";
     license = lib.licenses.agpl3Only;
-    mainProgram = crate;
+    mainProgram = program;
     platforms = lib.platforms.linux;
   };
 }

@@ -10,10 +10,10 @@ This page says how to build kessl with Nix and how to run it on NixOS.
 
 ## The flake
 
-The file `flake.nix` gives two packages for `x86_64-linux` and `aarch64-linux`. Each package holds one binary.
+The file `flake.nix` gives three packages for `x86_64-linux` and `aarch64-linux`: `kessl`, `kessl-server`, and `kessl-bridge`. Each package holds one binary.
 
 ```sh
-nix build .#kessl-server .#kessl-bridge
+nix build .#kessl .#kessl-server .#kessl-bridge
 nix run .#kessl-server -- --help
 ```
 
@@ -51,7 +51,7 @@ The output `nixosModules.default` is the file `nix/module.nix`. Add the flake as
 | The kernel module `uhid` | It makes `/dev/uhid` |
 | The systemd user service `kessl-server` | It runs `kessl-server run`, with the `systemd-creds` of the system on its path |
 | The systemd user service `kessl-bridge` | It runs `kessl-bridge`, after the server |
-| The two binaries on the path of every user of `programs.kessl.users` | For `kessl-server init` |
+| The three binaries on the path of every user of `programs.kessl.users` | For `kessl-server init`, and for the client `kessl` |
 
 The module makes no vault. After the first switch to the new configuration:
 

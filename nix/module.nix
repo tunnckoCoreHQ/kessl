@@ -56,9 +56,10 @@ in
       };
     };
 
-    # For `kessl-server init`, which the user runs by hand.
+    # For `kessl-server init`, which the user runs by hand, and for the client `kessl`.
     users.users = lib.genAttrs cfg.users (_: {
       packages = [
+        packages.kessl
         packages.kessl-server
         packages.kessl-bridge
       ];

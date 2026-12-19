@@ -12,13 +12,20 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
+      # Each program, and the crate that builds it.
+      programs = {
+        kessl = "kessl-cli";
+        kessl-server = "kessl-server";
+        kessl-bridge = "kessl-bridge";
+      };
     in
     {
       packages = forEachSystem (
         system:
-        lib.genAttrs [ "kessl-server" "kessl-bridge" ] (
-          crate: nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix { inherit crate; }
-        )
+        lib.mapAttrs (
+          program: crate:
+          nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix { inherit program crate; }
+        ) programs
       );
 
       nixosModules.default = import ./nix/module.nix self;
