@@ -38,7 +38,7 @@ kessl/
 │   │   │   ├── session.rs      # One CTAP request against the vault
 │   │   │   ├── protection.rs   # The trait KeyProtection
 │   │   │   └── main.rs         # The commands init and run, and SystemdCreds
-│   │   └── tests/              # api, passkey, and machine (needs a TPM)
+│   │   └── tests/              # api, passkey, chain, and machine (needs a TPM)
 │   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
 │   │   ├── src/
 │   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
@@ -79,6 +79,7 @@ kessl/
 
 - `kessl-vault` → no other crate of the workspace. It has no HTTP, starts no process, and takes the current time from its caller.
 - `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, and starts no process: the binary in `main.rs` does that.
+- The tests of `kessl-server` → `kessl-bridge`, for the test of the whole chain in `tests/chain.rs`. No code in `src/` uses the bridge.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`. The module `session.rs` joins it to the vault.
 - `kessl-bridge` → no other crate of the workspace. It talks to the server only over `POST /v1/ctap`.
 - `kessl-cli` → no other crate of the workspace. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
@@ -87,3 +88,4 @@ kessl/
 
 - 2026-12-20: First version.
 - 2026-12-20: Added the crate `kessl-cli`, the skill, and the link `skills`.
+- 2026-12-20: Added the test of the whole chain, `chain`, and the test dependency of `kessl-server` on `kessl-bridge`.
