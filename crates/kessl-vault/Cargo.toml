@@ -1,6 +1,6 @@
 [package]
 name = "kessl-vault"
-description = "The vault of kessl: entries, kinds, slots, and the storage layout"
+description = "The vault of kessl: one age file with post-quantum encryption for each entry, in a tree of folders and files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

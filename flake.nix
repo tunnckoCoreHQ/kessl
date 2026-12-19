@@ -1,5 +1,5 @@
 {
-  description = "kessl: a vault for secrets that people host themselves";
+  description = "kessl: a post-quantum vault for passkeys and secrets, in the line of pass and passless";
 
   # nixos-26.05 has Rust 1.95.0, the oldest that builds the workspace. nixos-unstable is ahead of it.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
