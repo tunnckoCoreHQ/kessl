@@ -27,7 +27,9 @@ zeroize = "1"
 
 [dev-dependencies]
 aws-lc-rs = "1.20"
+kessl-bridge = { path = "../kessl-bridge" }
 soft-fido2-crypto = "0.21"
+soft-fido2-transport = "0.21"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 ureq = "3"
