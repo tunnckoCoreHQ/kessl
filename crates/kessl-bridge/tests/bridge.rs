@@ -1,0 +1,378 @@
+//! The bridge, driven through a fake device and a local fake server.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kessl_bridge::{Device, Server};
+use soft_fido2_transport::ctaphid::BROADCAST_CID;
+use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
+
+const CLIENT_TOKEN: &str = "the-client-token";
+const CHANNEL: u32 = 0x0102_0304;
+const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(5);
+
+/// The device as the bridge holds it. The other side is a [`Browser`].
+struct FakeDevice {
+    from_browser: Receiver<[u8; 64]>,
+    to_browser: Sender<(Instant, [u8; 64])>,
+}
+
+impl Device for FakeDevice {
+    fn read(&mut self) -> Result<Option<[u8; 64]>> {
+        match self.from_browser.try_recv() {
+            Ok(packet) => Ok(Some(packet)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(Error::Other("the test is over".to_string())),
+        }
+    }
+
+    fn write(&mut self, packet: &[u8; 64]) -> Result<()> {
+        self.to_browser
+            .send((Instant::now(), *packet))
+            .map_err(|_| Error::Other("the test is over".to_string()))
+    }
+}
+
+/// The browser side of a device: it sends requests as packets, and it gets each packet of the
+/// bridge with the time of its write.
+struct Browser {
+    to_bridge: Sender<[u8; 64]>,
+    from_bridge: Receiver<(Instant, [u8; 64])>,
+}
+
+impl Browser {
+    /// Sends one message, and returns the number of its packets.
+    fn send(&self, channel: u32, cmd: Cmd, data: &[u8]) -> usize {
+        let packets = Message::new(channel, cmd, data.to_vec(), None)
+            .to_packets()
+            .unwrap();
+        for packet in &packets {
+            self.to_bridge.send(*packet.as_bytes()).unwrap();
+        }
+
+        packets.len()
+    }
+
+    /// Receives every packet of one answer.
+    fn receive_packets(&self) -> Vec<(Instant, Packet)> {
+        let mut packets = vec![self.receive_packet()];
+        let length = usize::from(packets[0].1.payload_len().unwrap());
+
+        let mut received = packets[0].1.payload().len();
+        while received < length {
+            let next = self.receive_packet();
+            received += next.1.payload().len();
+            packets.push(next);
+        }
+
+        packets
+    }
+
+    fn receive_packet(&self) -> (Instant, Packet) {
+        let (written, bytes) = self
+            .from_bridge
+            .recv_timeout(WAIT)
+            .expect("the bridge wrote no packet");
+
+        (written, Packet::from_bytes(bytes))
+    }
+
+    /// Receives one answer as a message.
+    fn receive(&self) -> Message {
+        let packets: Vec<Packet> = self
+            .receive_packets()
+            .into_iter()
+            .map(|(_, packet)| packet)
+            .collect();
+
+        Message::from_packets(&packets, None).unwrap()
+    }
+}
+
+/// Starts the bridge on a fake device, and returns the browser side of the device.
+fn start_bridge(server: Server) -> Browser {
+    let (to_bridge, from_browser) = mpsc::channel();
+    let (to_browser, from_bridge) = mpsc::channel();
+    let device = FakeDevice {
+        from_browser,
+        to_browser,
+    };
+    thread::spawn(move || kessl_bridge::run(device, server));
+
+    Browser {
+        to_bridge,
+        from_bridge,
+    }
+}
+
+/// Opens the hidraw device with this name, the way a browser does. The kernel makes it a moment
+/// after the device.
+fn open_hidraw(name: &str) -> File {
+    let wanted = format!("HID_NAME={name}");
+    let deadline = Instant::now() + WAIT;
+
+    loop {
+        let hidraw = fs::read_dir("/sys/class/hidraw")
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| {
+                fs::read_to_string(entry.path().join("device/uevent"))
+                    .is_ok_and(|uevent| uevent.lines().any(|line| line == wanted))
+            })
+            .and_then(|entry| {
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(Path::new("/dev").join(entry.file_name()))
+                    .ok()
+            });
+        if let Some(hidraw) = hidraw {
+            return hidraw;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "no hidraw device with the name {name} opens"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The browser side of a real device: the packets go through its hidraw device.
+fn browser_on_hidraw(hidraw: File) -> Browser {
+    let (to_bridge, packets) = mpsc::channel::<[u8; 64]>();
+    let (got, from_bridge) = mpsc::channel();
+
+    let mut writer = hidraw.try_clone().unwrap();
+    thread::spawn(move || {
+        for packet in packets {
+            // A write to hidraw starts with the report number, and the security key has none.
+            let mut report = vec![0x00];
+            report.extend_from_slice(&packet);
+            writer.write_all(&report).unwrap();
+        }
+    });
+
+    let mut reader = hidraw;
+    thread::spawn(move || {
+        loop {
+            let mut packet = [0u8; 64];
+            reader.read_exact(&mut packet).unwrap();
+            if got.send((Instant::now(), packet)).is_err() {
+                return;
+            }
+        }
+    });
+
+    Browser {
+        to_bridge,
+        from_bridge,
+    }
+}
+
+/// What a fake server got in one request.
+struct Request {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    content_type: Option<String>,
+    body: Vec<u8>,
+}
+
+/// Starts a fake server that gives the same answer to every request. Returns its address and the
+/// requests that it got.
+fn fake_server(status: u16, answer: Vec<u8>) -> (String, Receiver<Request>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.server_addr());
+    let (got, requests) = mpsc::channel();
+
+    thread::spawn(move || {
+        for mut request in server.incoming_requests() {
+            let mut body = Vec::new();
+            request.as_reader().read_to_end(&mut body).unwrap();
+            let header = |name: &'static str| {
+                request
+                    .headers()
+                    .iter()
+                    .find(|header| header.field.equiv(name))
+                    .map(|header| header.value.to_string())
+            };
+            let _ = got.send(Request {
+                method: request.method().to_string(),
+                path: request.url().to_string(),
+                authorization: header("Authorization"),
+                content_type: header("Content-Type"),
+                body,
+            });
+
+            let response = tiny_http::Response::from_data(answer.clone()).with_status_code(status);
+            request.respond(response).unwrap();
+        }
+    });
+
+    (address, requests)
+}
+
+/// The longest CTAP response of 92 packets: the first packet holds 57 bytes of it, and each of
+/// the 91 others holds 59.
+fn answer_of_92_packets() -> Vec<u8> {
+    (0..57 + 91 * 59).map(|index| (index % 251) as u8).collect()
+}
+
+#[test]
+fn a_request_of_several_packets_reaches_the_server_as_one_body_with_the_client_token() {
+    let (address, requests) = fake_server(200, vec![0x00]);
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let request: Vec<u8> = (1..=150).collect();
+
+    let packets = browser.send(CHANNEL, Cmd::Cbor, &request);
+    browser.receive();
+
+    assert_eq!(packets, 3);
+    let got: Vec<Request> = requests.try_iter().collect();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].method, "POST");
+    assert_eq!(got[0].path, "/v1/ctap");
+    assert_eq!(
+        got[0].authorization.as_deref(),
+        Some("Bearer the-client-token")
+    );
+    assert_eq!(
+        got[0].content_type.as_deref(),
+        Some("application/octet-stream")
+    );
+    assert_eq!(got[0].body, request);
+}
+
+#[test]
+fn an_answer_of_92_packets_comes_back_complete_in_order_and_with_the_pause() {
+    let answer = answer_of_92_packets();
+    let (address, _requests) = fake_server(200, answer.clone());
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x01]);
+    let written = browser.receive_packets();
+
+    assert_eq!(written.len(), 92);
+    let packets: Vec<Packet> = written.iter().map(|(_, packet)| packet.clone()).collect();
+    let message = Message::from_packets(&packets, None).unwrap();
+    assert_eq!(message.cid, CHANNEL);
+    assert_eq!(message.cmd, Cmd::Cbor);
+    assert_eq!(message.data, answer);
+    for pair in written.windows(2) {
+        let pause = pair[1].0.duration_since(pair[0].0);
+        assert!(pause >= Duration::from_millis(1), "the pause was {pause:?}");
+    }
+}
+
+#[test]
+fn any_answer_of_the_server_but_200_gives_the_one_byte_0x7f() {
+    for status in [204, 401, 423, 500] {
+        let (address, _requests) = fake_server(status, b"not a CTAP response".to_vec());
+        let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+
+        browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
+        let answer = browser.receive();
+
+        assert_eq!(answer.cmd, Cmd::Cbor, "the answer for the status {status}");
+        assert_eq!(answer.data, [0x7F], "the answer for the status {status}");
+    }
+}
+
+#[test]
+fn a_server_that_is_down_gives_the_one_byte_0x7f() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
+    let answer = browser.receive();
+
+    assert_eq!(answer.cmd, Cmd::Cbor);
+    assert_eq!(answer.data, [0x7F]);
+}
+
+#[test]
+fn a_server_that_does_not_answer_gives_the_one_byte_0x7f() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let timeout = Duration::from_millis(100);
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, timeout));
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
+    let answer = browser.receive();
+
+    assert_eq!(answer.cmd, Cmd::Cbor);
+    assert_eq!(answer.data, [0x7F]);
+}
+
+#[test]
+fn an_answer_too_long_for_ctaphid_gives_a_ctaphid_error() {
+    let (address, _requests) = fake_server(200, vec![0x00; 8000]);
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
+    let answer = browser.receive();
+
+    assert_eq!(answer.cid, CHANNEL);
+    assert_eq!(answer.cmd, Cmd::Error);
+    assert_eq!(answer.data, [0x7F]);
+}
+
+#[test]
+fn init_and_ping_are_answered_without_the_server() {
+    let (address, requests) = fake_server(200, vec![0x00]);
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
+
+    browser.send(BROADCAST_CID, Cmd::Init, &nonce);
+    let init = browser.receive();
+    browser.send(CHANNEL, Cmd::Ping, b"kessl");
+    let ping = browser.receive();
+
+    assert_eq!(init.cid, BROADCAST_CID);
+    assert_eq!(init.cmd, Cmd::Init);
+    assert_eq!(init.data.len(), 17);
+    assert_eq!(init.data[..8], nonce);
+    assert_eq!(ping.cid, CHANNEL);
+    assert_eq!(ping.cmd, Cmd::Ping);
+    assert_eq!(ping.data, b"kessl");
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn a_u2f_message_is_refused_without_the_server() {
+    let (address, requests) = fake_server(200, vec![0x00]);
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let u2f_version = [0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    browser.send(CHANNEL, Cmd::Msg, &u2f_version);
+    let answer = browser.receive();
+
+    assert_eq!(answer.cmd, Cmd::Error);
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+#[ignore = "needs /dev/uhid, and read and write access to the hidraw device of the security key"]
+fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
+    let answer = answer_of_92_packets();
+    let (address, _requests) = fake_server(200, answer.clone());
+    let server = Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT);
+    let device = kessl_bridge::make_device().unwrap();
+    thread::spawn(move || kessl_bridge::run(device, server));
+    let browser = browser_on_hidraw(open_hidraw("kessl"));
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x01]);
+    let message = browser.receive();
+
+    assert_eq!(message.cmd, Cmd::Cbor);
+    assert_eq!(message.data, answer);
+}
