@@ -61,7 +61,7 @@ The generator makes a new secret from a recipe and stores nothing. The recipes a
 
 ## Run it
 
-kessl runs on a Linux machine with a TPM and `systemd-creds`. It has no release yet, so build it from this repo. The file `rust-toolchain.toml` picks the stable toolchain.
+kessl runs on a Linux machine with a TPM and `systemd-creds`. It has no release yet, so build it from this repo. The file `rust-toolchain.toml` picks the stable toolchain. On NixOS, the flake of this repo gives both binaries and a module that opens `/dev/uhid` and runs both as user services: see [docs/nix.md](docs/nix.md).
 
 ```sh
 cargo build --release

@@ -23,6 +23,7 @@ This folder holds the documentation of kessl for agents and people. Start with `
 | [architecture.md](architecture.md) | The storage layout, the kinds, the data flow, the bridge contract, what a browser sees, and the server on a machine |
 | [api.md](api.md) | The HTTP API of the server: the routes, the answers, the recipes, and the error codes |
 | [development.md](development.md) | The checks, and the tests that need a real machine |
+| [nix.md](nix.md) | The flake with its two packages, and the NixOS module |
 | [adr/](adr/) | The decisions, one file each |
 | [GLOSSARY.md](../GLOSSARY.md) | The terms |
 

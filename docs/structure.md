@@ -14,6 +14,8 @@ The repo is one cargo workspace with three crates in `crates/`. Each crate keeps
 kessl/
 ├── Cargo.toml                  # The workspace: members, version, edition, license
 ├── rust-toolchain.toml         # The stable toolchain with clippy and rustfmt
+├── flake.nix                   # The Nix flake: the two packages and the NixOS module
+├── nix/                        # package.nix and module.nix of the flake
 ├── crates/
 │   ├── kessl-vault/            # The vault: a library with no HTTP and no process calls
 │   │   ├── src/
