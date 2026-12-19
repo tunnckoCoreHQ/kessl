@@ -45,9 +45,19 @@ impl Device for UhidDevice {
     }
 }
 
-/// Makes the device on `/dev/uhid`, with the name `kessl`.
-pub fn make_device() -> Result<UhidDevice> {
-    UhidDevice::create_fido_device_with_ids(Some("kessl"), None, None, None)
+/// The name of the device of a vault: `kessl` for the vault `default`, and `kessl (<vault>)` for
+/// every other vault, so a browser can tell two security keys apart.
+pub fn device_name(vault: &str) -> String {
+    if vault == "default" {
+        return "kessl".to_owned();
+    }
+
+    format!("kessl ({vault})")
+}
+
+/// Makes the device of a vault on `/dev/uhid`, with the name that [`device_name`] gives.
+pub fn make_device(vault: &str) -> Result<UhidDevice> {
+    UhidDevice::create_fido_device_with_ids(Some(&device_name(vault)), None, None, None)
 }
 
 /// The server as the bridge holds it: its address and the client token.

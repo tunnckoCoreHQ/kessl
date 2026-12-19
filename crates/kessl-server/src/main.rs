@@ -34,11 +34,15 @@ enum Commands {
 
 #[derive(Args)]
 struct Settings {
-    /// The folder of the server's own files [default: $XDG_CONFIG_HOME/kessl]
+    /// The name of the vault, which picks the default folders
+    #[arg(long, default_value = "default", value_parser = vault_name)]
+    vault: String,
+
+    /// The folder of the server's own files [default: $XDG_CONFIG_HOME/kessl/<VAULT>]
     #[arg(long)]
     dir: Option<PathBuf>,
 
-    /// The storage of the vault, as a URL [default: file://$XDG_DATA_HOME/kessl]
+    /// The storage of the vault, as a URL [default: file://$XDG_DATA_HOME/kessl/<VAULT>]
     #[arg(long)]
     store: Option<String>,
 
@@ -76,8 +80,8 @@ async fn main() -> ExitCode {
 }
 
 async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
-    let dir = server_dir(settings.dir)?;
-    let storage = open_storage(settings.store)?;
+    let dir = server_dir(settings.dir, &settings.vault)?;
+    let storage = open_storage(settings.store, &settings.vault)?;
 
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     for file in [SERVER_KEY_FILE, CLIENT_TOKEN_FILE] {
@@ -97,8 +101,8 @@ async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
 }
 
 async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
-    let dir = server_dir(settings.dir)?;
-    let storage = open_storage(settings.store)?;
+    let dir = server_dir(settings.dir, &settings.vault)?;
+    let storage = open_storage(settings.store, &settings.vault)?;
     let sealed_server_key = fs::read(dir.join(SERVER_KEY_FILE))?;
     let client_token = fs::read_to_string(dir.join(CLIENT_TOKEN_FILE))?;
 
@@ -121,18 +125,35 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn server_dir(flag: Option<PathBuf>) -> Result<PathBuf, Box<dyn Error>> {
+/// The name of a vault has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters.
+fn vault_name(text: &str) -> Result<String, &'static str> {
+    let allowed =
+        |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte);
+    if !(1..=64).contains(&text.len()) || !text.bytes().all(allowed) {
+        return Err(
+            "a vault name has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters",
+        );
+    }
+
+    Ok(text.to_owned())
+}
+
+fn server_dir(flag: Option<PathBuf>, vault: &str) -> Result<PathBuf, Box<dyn Error>> {
     match flag {
         Some(dir) => Ok(dir),
-        None => Ok(xdg_home("XDG_CONFIG_HOME", ".config")?.join("kessl")),
+        None => Ok(xdg_home("XDG_CONFIG_HOME", ".config")?
+            .join("kessl")
+            .join(vault)),
     }
 }
 
-fn open_storage(flag: Option<String>) -> Result<Storage, Box<dyn Error>> {
+fn open_storage(flag: Option<String>, vault: &str) -> Result<Storage, Box<dyn Error>> {
     let url = match flag {
         Some(url) => url,
         None => {
-            let folder = xdg_home("XDG_DATA_HOME", ".local/share")?.join("kessl");
+            let folder = xdg_home("XDG_DATA_HOME", ".local/share")?
+                .join("kessl")
+                .join(vault);
             format!("file://{}", folder.display())
         }
     };

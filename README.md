@@ -91,18 +91,33 @@ The command `init` stops with an error when the folder already holds `server.key
 
 | Flag | Command | What it sets | Default |
 | --- | --- | --- | --- |
-| `--dir` | `kessl-server` | The folder of the server's own files | `$XDG_CONFIG_HOME/kessl` |
-| `--store` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl` |
+| `--vault` | both | The name of the vault, which picks the default folders | `default` |
+| `--dir` | `kessl-server` | The folder of the server's own files | `$XDG_CONFIG_HOME/kessl/<name>` |
+| `--store` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
 | `--listen` | `kessl-server` | The address to listen on | `127.0.0.1:7377` |
 | `--server` | `kessl-bridge` | The address of the server | `http://127.0.0.1:7377` |
-| `--token-file` | `kessl-bridge` | The file that holds the client token | `$XDG_CONFIG_HOME/kessl/client.token` |
+| `--token-file` | `kessl-bridge` | The file that holds the client token | `$XDG_CONFIG_HOME/kessl/<name>/client.token` |
 
-An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/kessl` and `$HOME/.local/share/kessl`. The URL of a storage is `file:///folder` for a local folder, or `s3://bucket/folder` for a storage with the S3 API, which takes its settings from the `AWS_*` variables of the environment. The token file of the bridge does not follow a `--dir` of the server.
+An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/kessl/<name>` and `$HOME/.local/share/kessl/<name>`. The URL of a storage is `file:///folder` for a local folder, or `s3://bucket/folder` for a storage with the S3 API, which takes its settings from the `AWS_*` variables of the environment. The token file of the bridge does not follow a `--dir` of the server.
+
+### More than one vault
+
+Every vault has a name, and one server serves one vault. A second vault needs its own name and its own address:
+
+```sh
+kessl-server init --vault work
+kessl-server run --vault work --listen 127.0.0.1:7378
+kessl-bridge --vault work --server http://127.0.0.1:7378
+```
+
+Each vault has its own folders, server key, recovery key, and client token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
+
+### Other clients
 
 Every other client asks the server over HTTP. When `XDG_CONFIG_HOME` is not set, these two requests ask for the state of the server and for a new phrase of six words:
 
 ```sh
-token=$(cat ~/.config/kessl/client.token)
+token=$(cat ~/.config/kessl/default/client.token)
 curl -H "Authorization: Bearer $token" http://127.0.0.1:7377/v1/status
 curl -H "Authorization: Bearer $token" -d '{"recipe":"phrase","words":6,"separator":"-"}' http://127.0.0.1:7377/v1/generate
 ```

@@ -1,11 +1,16 @@
-//! `init` then `run` of the real binary on this machine.
+//! `init` and `run` of the real binary on this machine.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::LazyLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use std::{env, iter};
+
+use tempfile::TempDir;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kessl-server");
 
@@ -22,19 +27,15 @@ impl Drop for Running {
     }
 }
 
-fn run(dir: &Path, store: &str) -> Running {
+/// Starts the server of this command on a free port, and waits until it listens.
+fn serve(mut command: Command) -> Running {
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     let address = format!("127.0.0.1:{port}");
-    let process = Command::new(BINARY)
-        .args(["run", "--dir"])
-        .arg(dir)
-        .args(["--store", store, "--listen", &address])
-        .spawn()
-        .unwrap();
+    let process = command.args(["--listen", &address]).spawn().unwrap();
     let running = Running { process, address };
 
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -44,6 +45,16 @@ fn run(dir: &Path, store: &str) -> Running {
     }
 
     running
+}
+
+fn run(dir: &Path, store: &str) -> Running {
+    let mut command = Command::new(BINARY);
+    command
+        .args(["run", "--dir"])
+        .arg(dir)
+        .args(["--store", store]);
+
+    serve(command)
 }
 
 #[test]
@@ -118,4 +129,164 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     .read_to_string()
     .unwrap();
     assert!(entries.contains(r#""name":"alice""#), "{entries}");
+}
+
+/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM.
+static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-key-protection");
+    fs::create_dir_all(&folder).unwrap();
+
+    let script = folder.join("systemd-creds");
+    fs::write(&script, "#!/bin/sh\nexec cat\n").unwrap();
+    fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
+
+    folder
+});
+
+/// The XDG folders of one test.
+struct Home {
+    folder: TempDir,
+}
+
+impl Home {
+    fn new() -> Self {
+        Self {
+            folder: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn config(&self) -> PathBuf {
+        self.folder.path().join("config")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.folder.path().join("data")
+    }
+
+    /// One command of the binary, with the XDG folders of this home and no key protection.
+    fn command(&self, name: &str) -> Command {
+        let path = env::var_os("PATH").unwrap();
+        let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
+
+        let mut command = Command::new(BINARY);
+        command
+            .arg(name)
+            .env("XDG_CONFIG_HOME", self.config())
+            .env("XDG_DATA_HOME", self.data())
+            .env("PATH", env::join_paths(folders).unwrap());
+
+        command
+    }
+
+    fn init(&self, flags: &[&str]) {
+        let init = self.command("init").args(flags).output().unwrap();
+
+        assert!(
+            init.status.success(),
+            "{}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+    }
+
+    fn run(&self, flags: &[&str]) -> Running {
+        let mut command = self.command("run");
+        command.args(flags);
+
+        serve(command)
+    }
+}
+
+fn entries_of_example_com(server: &Running, client_token: &str) -> String {
+    ureq::get(format!(
+        "http://{}/v1/entries?site=example.com",
+        server.address
+    ))
+    .header("Authorization", format!("Bearer {client_token}"))
+    .call()
+    .unwrap()
+    .body_mut()
+    .read_to_string()
+    .unwrap()
+}
+
+#[test]
+fn two_vault_names_get_separate_folders_keys_tokens_and_entries() {
+    let home = Home::new();
+    home.init(&[]);
+    home.init(&["--vault", "work"]);
+
+    for name in ["default", "work"] {
+        let data = home.data().join("kessl").join(name);
+        assert!(data.join("vault/meta.age").is_file(), "{name}");
+    }
+    let default_dir = home.config().join("kessl/default");
+    let work_dir = home.config().join("kessl/work");
+    assert_ne!(
+        fs::read(default_dir.join("server.key")).unwrap(),
+        fs::read(work_dir.join("server.key")).unwrap()
+    );
+    let default_token = fs::read_to_string(default_dir.join("client.token")).unwrap();
+    let work_token = fs::read_to_string(work_dir.join("client.token")).unwrap();
+    assert_ne!(default_token, work_token);
+
+    let default = home.run(&[]);
+    let work = home.run(&["--vault", "work"]);
+    let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
+    let created = ureq::post(format!("http://{}/v1/entries", work.address))
+        .header("Authorization", format!("Bearer {work_token}"))
+        .header("Content-Type", "application/json")
+        .send(entry)
+        .unwrap();
+    assert_eq!(created.status(), 201);
+
+    let of_work = entries_of_example_com(&work, &work_token);
+    assert!(of_work.contains(r#""name":"alice""#), "{of_work}");
+    let of_default = entries_of_example_com(&default, &default_token);
+    assert!(!of_default.contains("alice"), "{of_default}");
+    let refused = ureq::get(format!("http://{}/v1/status", default.address))
+        .header("Authorization", format!("Bearer {work_token}"))
+        .call();
+    assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
+}
+
+#[test]
+fn a_bad_vault_name_is_refused_and_makes_no_folder() {
+    let home = Home::new();
+    let too_long = "a".repeat(65);
+
+    for name in ["", "Work", "a b", "a/b", "..", "ä", &too_long] {
+        let init = home
+            .command("init")
+            .arg(format!("--vault={name}"))
+            .output()
+            .unwrap();
+
+        let reason = String::from_utf8_lossy(&init.stderr);
+        assert!(!init.status.success(), "{name:?}");
+        assert!(reason.contains("--vault"), "{name:?}: {reason}");
+    }
+    assert!(!home.config().exists());
+    assert!(!home.data().exists());
+
+    let longest = format!("{}-_09", "a".repeat(60));
+    home.init(&["--vault", &longest]);
+    assert!(home.config().join("kessl").join(longest).is_dir());
+}
+
+#[test]
+fn the_dir_and_store_flags_win_over_the_vault_name() {
+    let home = Home::new();
+    let dir = home.folder.path().join("own");
+    let stored = home.folder.path().join("stored");
+    let store = format!("file://{}", stored.display());
+
+    home.init(&["--vault", "work", "--dir", dir.to_str().unwrap()]);
+    assert!(dir.join("server.key").is_file());
+    assert!(!home.config().exists());
+    assert!(home.data().join("kessl/work/vault/meta.age").is_file());
+
+    home.init(&["--vault", "play", "--store", &store]);
+    assert!(stored.join("vault/meta.age").is_file());
+    assert!(home.config().join("kessl/play/server.key").is_file());
+    assert!(!home.data().join("kessl/play").exists());
 }
