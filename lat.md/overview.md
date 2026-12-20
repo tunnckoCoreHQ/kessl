@@ -44,6 +44,7 @@ The code is in [[crates/kessl-core/src/api.rs]], and its tests turn each body to
 - The module builds for WebAssembly, because the Worker answers `POST /v1/init` and its errors with the same types.
 - The route table stays in the server, in [[server#The route table]]. The access of a route is a decision of the server, and no client checks it.
 - Each error code gives its HTTP status, so a handler names only the code, and two handlers cannot send one code with two statuses.
+- The server reads the path, the query, and the body of a request with extractors of its own, so a request that it cannot read gets an error as JSON too: `bad_request`, or `too_large` for a body over 2 MiB. An extractor of `axum` answers with plain text and no code. The oracle [[crates/kessl-server/tests/error_answers_oracle.rs]] holds the error table.
 - A client reads an error body field by field, because a proxy or another server can answer with no such body. A field that is not there, or that is no text, takes the status as its message, or `failed` as its code.
 - An answer that a client cannot read is an error that quotes no part of the answer, because an answer can hold a secret.
 - The CLI passes on a secret that comes as JSON as it came, so the server stays the one that checks it. The flags of a kind build a `Secret`, so the fields of each kind have one owner. A credential or a seed that is no base64 goes to the server as it came, so the server refuses it as it refuses every other secret.

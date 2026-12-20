@@ -4,8 +4,11 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, Query, Request, State};
+use axum::extract::{
+    DefaultBodyLimit, Extension, FromRequest, FromRequestParts, Path, Query, Request, State,
+};
 use axum::handler::Handler;
+use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -262,7 +265,6 @@ impl From<kessl_core::vault::Error> for ApiError {
         let code = match error {
             Error::NotFound => ErrorCode::NotFound,
             Error::Exists => ErrorCode::Exists,
-            Error::Changed => ErrorCode::Changed,
             Error::InvalidId => ErrorCode::InvalidId,
             Error::WrongKind => ErrorCode::WrongKind,
             Error::InvalidSecret(_) => ErrorCode::InvalidSecret,
@@ -305,6 +307,7 @@ pub(crate) fn router(server: Server, via: Via) -> Router {
     // The check of the token answers every request that no row takes, so the router sees only
     // the requests of its routes.
     router
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(token)
         .layer(idle_lock)
         // The last layer runs first, so every other layer and every handler can read the way.
@@ -404,7 +407,10 @@ async fn lock(State(server): State<Server>) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-async fn unlock(State(server): State<Server>, body: Bytes) -> Result<StatusCode, ApiError> {
+async fn unlock(
+    State(server): State<Server>,
+    RequestBody(body): RequestBody,
+) -> Result<StatusCode, ApiError> {
     let pin = match body.is_empty() {
         true => None,
         false => read_json::<Unlock>(&body)?.pin,
@@ -426,7 +432,7 @@ async fn unlock(State(server): State<Server>, body: Bytes) -> Result<StatusCode,
 async fn list_entries(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
-    Query(filter): Query<Filter>,
+    QueryOf(filter): QueryOf<Filter>,
 ) -> Result<Json<Vec<ListedEntry>>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
@@ -442,7 +448,7 @@ async fn list_entries(
 async fn add_entry(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
-    body: Bytes,
+    RequestBody(body): RequestBody,
 ) -> Result<(StatusCode, Json<ListedEntry>), ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let new: NewEntry = read_json(&body)?;
@@ -463,7 +469,7 @@ async fn add_entry(
 async fn get_entry(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
-    Path((site, id)): Path<(String, String)>,
+    PathOf((site, id)): PathOf<(String, String)>,
 ) -> Result<Json<ShownEntry>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
@@ -476,8 +482,8 @@ async fn get_entry(
 async fn replace_entry(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
-    Path((site, id)): Path<(String, String)>,
-    body: Bytes,
+    PathOf((site, id)): PathOf<(String, String)>,
+    RequestBody(body): RequestBody,
 ) -> Result<Json<ListedEntry>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let replacement: Replacement = read_json(&body)?;
@@ -506,7 +512,7 @@ async fn replace_entry(
 async fn delete_entry(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
-    Path((site, id)): Path<(String, String)>,
+    PathOf((site, id)): PathOf<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
@@ -519,7 +525,7 @@ async fn delete_entry(
 async fn next_code(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
-    Path((site, id)): Path<(String, String)>,
+    PathOf((site, id)): PathOf<(String, String)>,
 ) -> Result<Json<NextCode>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
@@ -532,8 +538,8 @@ async fn next_code(
 async fn derive_key(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
-    Path((site, id)): Path<(String, String)>,
-    body: Bytes,
+    PathOf((site, id)): PathOf<(String, String)>,
+    RequestBody(body): RequestBody,
 ) -> Result<Json<DerivedKey>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let derivation: Derivation = read_json(&body)?;
@@ -548,7 +554,7 @@ async fn derive_key(
     }))
 }
 
-async fn generate(body: Bytes) -> Result<Json<Generated>, ApiError> {
+async fn generate(RequestBody(body): RequestBody) -> Result<Json<Generated>, ApiError> {
     let recipe: Recipe = read_json(&body)?;
 
     let value = kessl_core::vault::generate(&recipe)?;
@@ -563,7 +569,7 @@ async fn generate(body: Bytes) -> Result<Json<Generated>, ApiError> {
 async fn pair(
     State(server): State<Server>,
     Extension(via): Extension<Via>,
-    body: Bytes,
+    RequestBody(body): RequestBody,
 ) -> Result<Json<Paired>, ApiError> {
     let pair: Pair = read_json(&body)?;
 
@@ -602,7 +608,7 @@ async fn list_clients(State(server): State<Server>) -> Result<Json<Vec<Client>>,
 /// Makes a pairing code for a new client.
 async fn add_client(
     State(server): State<Server>,
-    body: Bytes,
+    RequestBody(body): RequestBody,
 ) -> Result<(StatusCode, Json<PairingCode>), ApiError> {
     let _unlocked = server.unlocked_or_ask().await?;
     let new: NewClient = read_json(&body)?;
@@ -618,7 +624,7 @@ async fn add_client(
 
 async fn remove_client(
     State(server): State<Server>,
-    Path(id): Path<String>,
+    PathOf(id): PathOf<String>,
 ) -> Result<StatusCode, ApiError> {
     let _unlocked = server.unlocked_or_ask().await?;
 
@@ -643,7 +649,7 @@ async fn list_service_keys(
 /// It reads the body before it asks the user, because the prompt names the new key.
 async fn add_service_key(
     State(server): State<Server>,
-    body: Bytes,
+    RequestBody(body): RequestBody,
 ) -> Result<(StatusCode, Json<MadeServiceKey>), ApiError> {
     let new: NewServiceKey = read_json(&body)?;
     let vault = server
@@ -663,13 +669,75 @@ async fn add_service_key(
 
 async fn remove_service_key(
     State(server): State<Server>,
-    Path(id): Path<String>,
+    PathOf(id): PathOf<String>,
 ) -> Result<StatusCode, ApiError> {
     let vault = server.vault().await?;
 
     vault.remove_service_key(&id).await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The longest body that the server reads: 2 MiB. A longer one gets `too_large`.
+const BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+// @lat: [[overview#The contract of the HTTP API]]
+/// The body of a request, as bytes. A body over [`BODY_LIMIT`] gets `too_large`, and a body
+/// that cannot be read gets `bad_request`, both as the JSON of an error.
+pub(crate) struct RequestBody(pub(crate) Bytes);
+
+impl<S: Send + Sync> FromRequest<S> for RequestBody {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        match Bytes::from_request(request, state).await {
+            Ok(bytes) => Ok(Self(bytes)),
+            Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(
+                ApiError::new(ErrorCode::TooLarge, "the body is longer than 2 MiB"),
+            ),
+            Err(_) => Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "the body cannot be read",
+            )),
+        }
+    }
+}
+
+/// The segments of the path that a route names, such as the site and the id of an entry. A
+/// segment that is no text gets `bad_request` as the JSON of an error, and the message quotes no
+/// part of the path.
+pub(crate) struct PathOf<T>(pub(crate) T);
+
+impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for PathOf<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        match Path::<T>::from_request_parts(parts, state).await {
+            Ok(Path(value)) => Ok(Self(value)),
+            Err(_) => Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "the path cannot be read",
+            )),
+        }
+    }
+}
+
+/// The query of a request. A query that cannot be read, such as one that names a field twice,
+/// gets `bad_request` as the JSON of an error.
+pub(crate) struct QueryOf<T>(pub(crate) T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for QueryOf<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        match Query::<T>::from_request_parts(parts, state).await {
+            Ok(Query(value)) => Ok(Self(value)),
+            Err(_) => Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "the query cannot be read",
+            )),
+        }
+    }
 }
 
 /// Reads the body of a request. The error for a body that the route does not take quotes no

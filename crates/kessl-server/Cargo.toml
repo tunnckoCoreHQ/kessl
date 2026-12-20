@@ -52,6 +52,7 @@ tower-service = "0.3"
 worker = { version = "0.8", features = ["http"] }
 
 [dev-dependencies]
+age = { version = "0.13", default-features = false }
 aws-lc-rs = "1.20"
 orckales-core = "0.1.1"
 soft-fido2-crypto = "0.21"
