@@ -1,0 +1,11 @@
+[Unit]
+Description=The bridge of kessl
+After=kessl-server.service
+
+[Service]
+ExecStart=%h/.local/bin/kessl-bridge
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

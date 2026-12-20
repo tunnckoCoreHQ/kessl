@@ -10,6 +10,7 @@ kessl/
 ├── rust-toolchain.toml         # The stable toolchain with clippy and rustfmt
 ├── flake.nix                   # The Nix flake: the two packages and the NixOS module
 ├── nix/                        # package.nix and module.nix of the flake
+├── contrib/systemd/            # The systemd user units of the server and the bridge, for Linux with no Nix
 ├── crates/
 │   ├── kessl-vault/            # The vault: a library with no HTTP and no process calls
 │   │   ├── src/
