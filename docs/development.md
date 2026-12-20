@@ -55,10 +55,10 @@ Three tests have `#[ignore]`, and each one says what it needs. Run one with `car
 
 ## Merging
 
-The branch `master` has a merge queue. A pull request lands this way:
+The branch `master` has a merge queue, and the repo has auto-merge. A pull request lands this way:
 
-1. CI passes on the pull request.
-2. The command `gh pr merge --squash` puts it in the queue.
+1. Its author runs `gh pr merge --squash` right after the pull request is filed. That turns on auto-merge.
+2. When CI passes on the pull request, it enters the queue by itself.
 3. The queue checks it again on top of `master` and of the pull requests ahead of it, then squash-merges it.
 
 A pull request needs no rebase before it enters the queue. The jobs `check` and `test` are the required checks, and CI runs them for the queue through the trigger `merge_group` of `.depot/workflows/ci.yml`.
@@ -74,3 +74,4 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 - 2026-12-20: Added the test of the bridge with an HTTP proxy in the environment.
 - 2026-12-20: Added the merge queue of `master`.
 - 2026-12-20: The tests of the server and of the whole chain use the bridge token.
+- 2026-12-20: The repo has auto-merge, so a pull request enters the queue by itself.
