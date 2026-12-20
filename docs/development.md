@@ -53,6 +53,16 @@ Three tests have `#[ignore]`, and each one says what it needs. Run one with `car
 | `init_then_run_serve_a_vault_in_a_temp_folder` in `crates/kessl-server/tests/machine.rs` | `systemd-creds` for the user, with a TPM |
 | The S3 test in `crates/kessl-vault/tests/storage.rs` | A storage with the S3 API: `KESSL_TEST_S3_URL` is its URL, and the `AWS_*` variables are its settings |
 
+## Merging
+
+The branch `master` has a merge queue. A pull request lands this way:
+
+1. CI passes on the pull request.
+2. The command `gh pr merge --squash` puts it in the queue.
+3. The queue checks it again on top of `master` and of the pull requests ahead of it, then squash-merges it.
+
+A pull request needs no rebase before it enters the queue. The jobs `check` and `test` are the required checks, and CI runs them for the queue through the trigger `merge_group` of `.depot/workflows/ci.yml`.
+
 ## Changes Log
 
 - 2026-12-20: First version.
@@ -62,3 +72,4 @@ Three tests have `#[ignore]`, and each one says what it needs. Run one with `car
 - 2026-12-20: Added the check of `kessl-vault` for WebAssembly.
 - 2026-12-20: The chain has a second test: a login for a site with no passkey.
 - 2026-12-20: Added the test of the bridge with an HTTP proxy in the environment.
+- 2026-12-20: Added the merge queue of `master`.
