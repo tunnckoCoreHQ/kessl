@@ -83,6 +83,8 @@ A merge to `master` that changes what users get builds a nightly, a version such
 
 On NixOS, the flake of this repo gives the three binaries and a module that opens `/dev/uhid` and runs the server and the bridge as user services: see [docs/nix.md](docs/nix.md).
 
+On Linux with no Nix, such as Debian, Ubuntu, Fedora, or Arch: [docs/linux-server.md](docs/linux-server.md) runs the server and the client, [docs/linux-bridge.md](docs/linux-bridge.md) runs the bridge, and [docs/linux-services.md](docs/linux-services.md) runs the two as systemd user services.
+
 To build kessl from this repo, run `cargo build --release`. The file `rust-toolchain.toml` picks the stable toolchain. The binaries are `target/release/kessl-server`, `target/release/kessl-bridge`, and the client `target/release/kessl`. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
 
 ## Run it
