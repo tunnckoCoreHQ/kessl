@@ -112,6 +112,20 @@ enum Commands {
     /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice.
     #[command(after_help = kessl_settings::HELP)]
     Pin(Flags),
+    /// Copy the files of the vault both ways between its storage and another storage
+    ///
+    /// Of two files of one entry, the one with the later time inside wins, and a delete mark
+    /// wins over an entry of the same time. The PIN of this server comes from $KESSL_PIN, else
+    /// from a prompt without echo.
+    #[command(after_help = kessl_settings::HELP)]
+    Copy {
+        #[command(flatten)]
+        flags: Flags,
+
+        /// The other storage, as a URL, such as s3://bucket/folder. A storage with the S3 API
+        /// takes its settings from the AWS_* variables
+        other: String,
+    },
 }
 
 /// The flag of each setting that every command takes.
@@ -213,6 +227,7 @@ async fn main() -> ExitCode {
         Commands::Recover { flags, replace } => recover(flags, replace).await,
         Commands::Rotate(flags) => rotate(flags).await,
         Commands::Pin(flags) => pin(flags),
+        Commands::Copy { flags, other } => copy(flags, &other).await,
     };
 
     if let Err(error) = result {
@@ -442,6 +457,24 @@ fn pin(flags: Flags) -> Result<(), Box<dyn Error>> {
 
     eprintln!("The vault has its new PIN.");
     eprintln!("A server that runs now takes the old PIN until it starts again.");
+
+    Ok(())
+}
+
+async fn copy(flags: Flags, other: &str) -> Result<(), Box<dyn Error>> {
+    let settings = flags.settings(Vec::new())?;
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    let storage = open_storage(&settings)?;
+    let other = kessl_vault::storage_from_url(other, std::env::vars())?;
+    let server_key = open_server_key(&dir)?;
+
+    let vault: Vault = Vault::open(storage, &server_key).await?;
+    let copied = vault.copy_with(&other).await?;
+
+    eprintln!(
+        "Files that went to the other storage: {}. Files that came from it: {}.",
+        copied.to_other, copied.from_other
+    );
 
     Ok(())
 }

@@ -16,7 +16,7 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 
 | Component | Location | Responsibility |
 |-----------|----------|---------------|
-| Vault | `crates/kessl-vault` | Entries, kinds, slots, the storage layout, the service keys, the generator, the codes, and the derived keys |
+| Vault | `crates/kessl-vault` | Entries, kinds, slots, the storage layout, the service keys, the copy between two storages, the generator, the codes, and the derived keys |
 | Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, `join`, `replace_server_key`, the locked and unlocked state, the idle lock, and what a request sent: one of the two tokens, or a service key |
 | HTTP API | `crates/kessl-server/src/api.rs` | The `axum` router, what each token and each service key is good for, the handlers, and the error codes |
 | Passkey logic | `crates/kessl-server/src/passkey.rs` | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
@@ -24,7 +24,7 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
 | Clock | `crates/kessl-server/src/clock.rs` | The trait `Clock` |
 | Prompt | `crates/kessl-server/src/prompt.rs` | The trait `Prompt` and its `Answer` |
-| Server binary | `crates/kessl-server/src/main.rs` | The commands `init`, `run`, `join`, `add-server`, `recover`, `rotate`, and `pin`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, the timer of the idle lock, and the listeners: the socket of the vault, and a TCP address |
+| Server binary | `crates/kessl-server/src/main.rs` | The commands `init`, `run`, `join`, `add-server`, `recover`, `rotate`, `pin`, and `copy`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, the timer of the idle lock, and the listeners: the socket of the vault, and a TCP address |
 | Pinentry | `crates/kessl-server/src/pinentry.rs` | `Pinentry`, the prompt of the server binary: it runs a pinentry program |
 | Client library | `crates/kessl-client` | `Address`: where a client finds a server, and the `ureq` agent that reaches it over a Unix socket or over TCP |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
@@ -266,7 +266,29 @@ New server:     kessl-server run           → Vault::open with its own server k
 - The command `kessl-server add-server <recipient>` runs on a server that holds the vault. It opens the server key of that server as an unlock does: the key protection, and the PIN from the variable `KESSL_PIN`, else from a prompt without echo. Then it calls `Vault::add_recipient`. The server of that vault can run during the command.
 - Whoever changes the recipient on its way between the two commands gets a slot in every file. Carry it over a channel that you trust.
 - The new server opens the vault only after the command: before it, `kessl-server run` stops with the error of `Error::NoSlot`, and `POST /v1/unlock` answers `500` with `unlock_failed`.
-- The new server uses the same storage with its own `--store`, such as one `s3://` URL for both servers.
+- The new server uses the same storage with its own `--store`, such as one `s3://` URL for both servers, or a storage of its own that the copy keeps the same.
+
+### The copy between two storages
+
+Two servers can each hold the vault in a storage of its own, such as a folder on the machine of the owner and a bucket with the S3 API. The server that runs the command holds the vault in its own storage. The command `kessl-server copy <url>` makes the storage of its server and the other storage hold the same files. See [ADR-0016](adr/0016-the-later-file-of-an-entry-wins-a-copy.md).
+
+```
+kessl-server copy s3://bucket
+  → open_server_key opens the server key of this server
+    → Vault::copy_with (crates/kessl-vault/src/vault/copy.rs)
+      → the other storage gets meta.age when it holds no vault
+      → both storages list the same recipients, or the copy stops
+      → each path of an entry or of a delete mark, on either storage: the winning file goes to the other storage
+```
+
+- The copy opens each file that differs on the two storages, and seals the winner again for the recipients of the storage that takes it. So each file has a slot for each recipient of its storage, and a file that the server key cannot open stops the copy. A passkey goes whole, which the HTTP API never gives. Two files that hold the same count as the same, so a second copy moves nothing.
+- A file that only one storage holds goes to the other one. Of two files at one path, the one with the later time inside wins: `updated` of an entry, `deleted` of a delete mark. A mark wins over an entry of the same time, and the bytes decide two entries of the same time, so both ways decide the same.
+- Each write is conditional. When a server writes a path during the copy, the copy reads that path again and decides again.
+- Both storages must hold one vault, with the same site key. A storage with another vault gives `Error::OtherVault`, and one with no slot for the server key gives `Error::NoSlot`. The copy changes no file then.
+- Both storages must list the same recipients, else the copy stops with `Error::OtherRecipients`, which names the recipients that each one lists alone, and it changes no file. The copy changes no list, because a list that it joined would give a slot back to a server key that `rotate` or `recover` replaced. To give the other storage a new recipient, run `kessl-server add-server --store <url> <recipient>` on a server with a slot there.
+- The copy runs once and stops. It prints how many files went each way. The owner runs it again, such as from a timer, to keep the two storages the same.
+- The copy takes no file of `service-keys/`: a service key belongs to one server.
+- A storage with the S3 API takes its settings from the `AWS_*` variables of the process, as `--store` does.
 
 ### A new server key
 
@@ -376,6 +398,7 @@ The command `kessl-server pin` changes the PIN of the vault, and it cannot remov
 - **The bridge has a token of its own**. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
 - **An unlocked server locks itself after idle time**. See [ADR-0009](adr/0009-an-unlocked-server-locks-itself-after-idle-time.md).
 - **Each server has its own server key**. See [ADR-0010](adr/0010-each-server-has-its-own-server-key.md).
+- **The later file of an entry wins a copy**. See [ADR-0016](adr/0016-the-later-file-of-an-entry-wins-a-copy.md).
 - **A locked server asks its owner for the PIN**. See [ADR-0011](adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
 - **Every setting comes from four places, and a secret is no setting**. See [ADR-0012](adr/0012-every-setting-comes-from-four-places-and-a-secret-is-no-setting.md).
 - **A service key opens the vault with no owner there**. See [ADR-0013](adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).

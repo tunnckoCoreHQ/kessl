@@ -30,4 +30,4 @@ pub use keys::KeyPair;
 pub use secret::{Algorithm, Secret};
 pub use service_keys::{Access, ServiceKey};
 pub use storage::{Storage, storage_from_url};
-pub use vault::{Entry, Vault, replace_server_key};
+pub use vault::{Copied, Entry, Vault, replace_server_key};

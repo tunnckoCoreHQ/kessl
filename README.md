@@ -199,6 +199,15 @@ kessl-server run --store s3://bucket/kessl
 
 The command `join` asks for a PIN as `init` does, and it makes no vault. The command `add-server` opens the server key of its own server, so it asks for the PIN of that server. The server of the vault can run during the command, and it needs no restart. Whoever changes the recipient on its way gets a slot in every file, so carry it over a channel that you trust. See [ADR-0010](docs/adr/0010-each-server-has-its-own-server-key.md).
 
+Each server can also keep the vault in a storage of its own, such as a folder on your machine and a bucket with the S3 API. The command `copy` makes the two storages hold the same files, both ways:
+
+```sh
+# On the server of this machine, with the S3 API of the other storage in the AWS_* variables.
+kessl-server copy s3://kessl-vault
+```
+
+A storage with no vault gets the vault, with the recipients of this one. The two storages must list the same recipients: run `add-server` for each storage, or run `join` and `add-server` before the first copy. Of two files of one entry, the one with the later time inside wins, and a delete mark wins over an older entry. The copy moves passkeys too. It runs once: run it again, such as from a timer, to keep the two storages the same. See [ADR-0016](docs/adr/0016-the-later-file-of-an-entry-wins-a-copy.md).
+
 ### A new server key
 
 A server gets a new server key in the slot of its old one, in every file of the vault. The old server key then opens nothing, and the slots of the recovery key and of the other servers stay. Stop the server of this vault first, and start it and its bridge again after.

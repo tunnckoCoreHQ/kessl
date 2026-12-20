@@ -19,6 +19,10 @@ use crate::{
     utils::{base64_bytes, is_lowercase_hex},
 };
 
+mod copy;
+
+pub use copy::Copied;
+
 const VERSION: u32 = 1;
 const FOLDER: &str = "vault";
 const META_FILE: &str = "meta.age";
@@ -396,7 +400,14 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             Err(error) => return Err(error.into()),
         };
         let read = version_of(&result.meta);
-        let json = Zeroizing::new(age::decrypt(&self.server_key, &result.bytes().await?)?);
+        let (head, json) = self.head_of(path, &result.bytes().await?)?;
+
+        Ok(Opened { head, json, read })
+    }
+
+    /// Opens a file at the path of an entry, and reads its head.
+    fn head_of(&self, path: &Path, file: &[u8]) -> Result<(Head, Zeroizing<Vec<u8>>), Error> {
+        let json = Zeroizing::new(age::decrypt(&self.server_key, file)?);
         let head: Head = read_json(&json)?;
 
         // Who can write to the storage can move a file. An entry counts only
@@ -407,7 +418,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             return Err(Error::InvalidFile(reason));
         }
 
-        Ok(Opened { head, json, read })
+        Ok((head, json))
     }
 
     fn entry_path(&self, site: &str, id: &str) -> Result<Path, Error> {
