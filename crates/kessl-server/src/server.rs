@@ -67,6 +67,12 @@ pub struct Joined {
     pub recipient: String,
 }
 
+/// What `replace_server_key` makes for the host of the server.
+pub struct Replaced {
+    pub sealed_server_key: Vec<u8>,
+    pub tokens: Tokens,
+}
+
 /// The two tokens of a server. Each one has a name, so a host cannot give one for the other.
 #[derive(Clone)]
 pub struct Tokens {
@@ -220,6 +226,57 @@ pub fn join(protection: &dyn KeyProtection, pin: Option<&str>) -> Result<Joined,
         sealed_server_key,
         tokens,
         recipient: server_key.recipient(),
+    })
+}
+
+/// The key that opens the vault when a server gets a new server key. It is the only difference
+/// between a rotation and a recovery.
+pub enum Opener {
+    /// The server key of this server. The new server key takes its slot.
+    ServerKey(KeyPair),
+    /// The recovery key, and the recipient of the server key whose slot the new server key takes.
+    /// With no recipient, the vault must have one server key.
+    RecoveryKey {
+        key: KeyPair,
+        replaces: Option<String>,
+    },
+}
+
+/// Gives this server a new server key and two new tokens.
+///
+/// Every file of the vault is written again with the new server key in the slot of the old one,
+/// so the old server key opens nothing. The slots of the recovery key and of the other servers
+/// stay. The host decides if the new server key has a PIN, as for [`init`].
+///
+/// The new server key is sealed before a file changes, so a short PIN or a protection that fails
+/// leaves the vault as it was. A run that stops later leaves a vault that the recovery key still
+/// opens, and a second run with the recovery key finishes the work.
+pub async fn replace_server_key(
+    storage: Storage,
+    protection: &dyn KeyProtection,
+    opener: Opener,
+    server_key: &KeyPair,
+    pin: Option<&str>,
+) -> Result<Replaced, Error> {
+    if let Some(pin) = pin {
+        check_pin(pin)?;
+    }
+
+    let tokens = Tokens {
+        client: new_token()?,
+        bridge: new_token()?,
+    };
+    let (opener, old) = match &opener {
+        Opener::ServerKey(key) => (key, Some(key.recipient())),
+        Opener::RecoveryKey { key, replaces } => (key, replaces.clone()),
+    };
+
+    let sealed_server_key = seal_server_key(protection, server_key, pin)?;
+    kessl_vault::replace_server_key(&storage, opener, old.as_deref(), server_key).await?;
+
+    Ok(Replaced {
+        sealed_server_key,
+        tokens,
     })
 }
 

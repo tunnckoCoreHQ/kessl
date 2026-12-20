@@ -33,6 +33,10 @@ pub enum Error {
     InvalidKey,
     #[error("the PIN is wrong")]
     WrongPin,
+    #[error("the key is not the recovery key of the vault")]
+    WrongRecoveryKey,
+    #[error("the vault has more than one server key, so name the recipient of the one to replace: {}", .0.join(", "))]
+    WhichServerKey(Vec<String>),
     #[error("a file of the vault is not valid: {0}")]
     InvalidFile(String),
     #[error("the URL of the storage is not valid: {0}")]

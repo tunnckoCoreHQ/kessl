@@ -12,5 +12,6 @@ pub use clock::Clock;
 pub use prompt::{Answer, Prompt};
 pub use protection::KeyProtection;
 pub use server::{
-    Error, Init, Joined, Server, Tokens, Via, check_pin, init, join, open_server_key,
+    Error, Init, Joined, Opener, Replaced, Server, Tokens, Via, check_pin, init, join,
+    open_server_key, replace_server_key, seal_server_key,
 };

@@ -240,3 +240,104 @@ mod interrupted {
         }
     }
 }
+
+/// True when one key pair opens a file of the storage through plain `age`.
+pub async fn opens(storage: &Storage, path: &str, key_pair: &KeyPair) -> bool {
+    let file = read(storage, path).await;
+
+    age::decrypt(&age_identity(key_pair), &file).is_ok()
+}
+
+/// A storage that takes a number of writes and refuses every write after them, as a storage
+/// does when a run stops halfway.
+#[derive(Debug)]
+pub struct StopsAfter {
+    storage: Storage,
+    writes_left: std::sync::atomic::AtomicUsize,
+}
+
+impl StopsAfter {
+    pub fn writes(writes: usize, storage: &Storage) -> Storage {
+        std::sync::Arc::new(Self {
+            storage: storage.clone(),
+            writes_left: writes.into(),
+        })
+    }
+}
+
+impl std::fmt::Display for StopsAfter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "StopsAfter({})", self.storage)
+    }
+}
+
+#[async_trait::async_trait]
+impl object_store::ObjectStore for StopsAfter {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: object_store::PutPayload,
+        options: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let taken = self
+            .writes_left
+            .try_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+        if taken.is_err() {
+            return Err(object_store::Error::Generic {
+                store: "StopsAfter",
+                source: "the storage takes no more writes".into(),
+            });
+        }
+
+        self.storage.put_opts(location, payload, options).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        options: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        self.storage.put_multipart_opts(location, options).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.storage.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: futures_util::stream::BoxStream<'static, object_store::Result<Path>>,
+    ) -> futures_util::stream::BoxStream<'static, object_store::Result<Path>> {
+        self.storage.delete_stream(locations)
+    }
+
+    fn list(
+        &self,
+        prefix: Option<&Path>,
+    ) -> futures_util::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>>
+    {
+        self.storage.list(prefix)
+    }
+
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        self.storage.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &Path,
+        to: &Path,
+        options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        self.storage.copy_opts(from, to, options).await
+    }
+}

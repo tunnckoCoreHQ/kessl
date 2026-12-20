@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
-use kessl_server::{Clock, KeyProtection, Prompt, Server, Tokens, Via};
+use kessl_server::{Clock, KeyProtection, Opener, Prompt, Server, Tokens, Via};
 use kessl_settings::{Environment, Machine, Program, Setting};
 use kessl_vault::{KeyPair, Storage, Vault};
 use tokio::net::{TcpListener, UnixListener};
@@ -29,6 +29,7 @@ const CLIENT_TOKEN_FILE: &str = "client.token";
 const BRIDGE_TOKEN_FILE: &str = "bridge.token";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
 const PIN_VARIABLE: &str = "KESSL_PIN";
+const NEW_PIN_VARIABLE: &str = "KESSL_NEW_PIN";
 /// How often the timer of this machine looks if the idle time of the server is over.
 const IDLE_TIMER_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -83,6 +84,34 @@ enum Commands {
         /// it on the way gets a slot in every file
         recipient: String,
     },
+    /// Give this server a new server key and new tokens, with the recovery key
+    ///
+    /// The recovery key comes from a standard input that is no terminal, else from a prompt
+    /// without echo. The new PIN comes from $KESSL_NEW_PIN, else from a prompt without echo that
+    /// asks twice. The command prints the recipient of the new server key first. Stop the server
+    /// of this vault first.
+    #[command(after_help = kessl_settings::HELP)]
+    Recover {
+        #[command(flatten)]
+        flags: Flags,
+
+        /// The recipient of the server key to replace. A vault with one server key needs none
+        #[arg(long, value_name = "RECIPIENT")]
+        replace: Option<String>,
+    },
+    /// Give this server a new server key and new tokens, with its current server key
+    ///
+    /// The PIN comes from $KESSL_PIN, else from a prompt without echo. The new PIN comes from
+    /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice. The command prints the
+    /// recipient of the new server key first. Stop the server of this vault first.
+    #[command(after_help = kessl_settings::HELP)]
+    Rotate(Flags),
+    /// Change the PIN of the vault
+    ///
+    /// The PIN comes from $KESSL_PIN, else from a prompt without echo. The new PIN comes from
+    /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice.
+    #[command(after_help = kessl_settings::HELP)]
+    Pin(Flags),
 }
 
 /// The flag of each setting that every command takes.
@@ -181,6 +210,9 @@ async fn main() -> ExitCode {
         } => run(flags, lock_after, pinentry).await,
         Commands::Join(flags) => join(flags),
         Commands::AddServer { flags, recipient } => add_server(flags, &recipient).await,
+        Commands::Recover { flags, replace } => recover(flags, replace).await,
+        Commands::Rotate(flags) => rotate(flags).await,
+        Commands::Pin(flags) => pin(flags),
     };
 
     if let Err(error) = result {
@@ -223,7 +255,7 @@ async fn run(
     let storage = open_storage(&settings)?;
 
     let pin = match dir.join(SERVER_KEY_FILE).exists() {
-        true => pin_variable(),
+        true => pin_variable(PIN_VARIABLE),
         false => Some(make_vault(&dir, storage.clone()).await?),
     };
 
@@ -299,7 +331,7 @@ async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, B
 
     let no_terminal =
         "no vault yet, and no terminal to ask for a PIN: run `kessl-server init` in a terminal";
-    let pin = new_pin(no_terminal)?;
+    let pin = new_pin(PIN_VARIABLE, no_terminal)?;
 
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let made = kessl_server::init(storage, &SystemdCreds, Some(&pin)).await?;
@@ -316,7 +348,10 @@ fn join(flags: Flags) -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     refuse_server_files(&dir)?;
 
-    let pin = new_pin("no terminal to ask for a PIN: run `kessl-server join` in a terminal")?;
+    let pin = new_pin(
+        PIN_VARIABLE,
+        "no terminal to ask for a PIN: run `kessl-server join` in a terminal",
+    )?;
 
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     let made = kessl_server::join(&SystemdCreds, Some(&pin))?;
@@ -339,6 +374,74 @@ async fn add_server(flags: Flags, recipient: &str) -> Result<(), Box<dyn Error>>
     vault.add_recipient(recipient.trim()).await?;
 
     eprintln!("The recipient has a slot in every file of the vault.");
+
+    Ok(())
+}
+
+async fn recover(flags: Flags, replace: Option<String>) -> Result<(), Box<dyn Error>> {
+    let recovery_key = secret_from_input("Recovery key: ", "recovery key")?;
+    let opener = Opener::RecoveryKey {
+        key: KeyPair::from_text(recovery_key.trim())?,
+        replaces: replace.map(|recipient| recipient.trim().to_owned()),
+    };
+
+    replace_server_key(flags.settings(Vec::new())?, opener).await
+}
+
+async fn rotate(flags: Flags) -> Result<(), Box<dyn Error>> {
+    let settings = flags.settings(Vec::new())?;
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    let opener = Opener::ServerKey(open_server_key(&dir)?);
+
+    replace_server_key(settings, opener).await
+}
+
+/// The work of `recover` and of `rotate`, which differ only in the key that opens the vault.
+///
+/// It prints the recipient of the new server key before the vault changes. A run that stops
+/// halfway leaves that recipient in the slot, and `recover --replace` with it finishes the work.
+async fn replace_server_key(settings: Machine, opener: Opener) -> Result<(), Box<dyn Error>> {
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    let storage = open_storage(&settings)?;
+
+    let pin = new_pin(
+        NEW_PIN_VARIABLE,
+        "no terminal to ask for a new PIN: give it in $KESSL_NEW_PIN",
+    )?;
+    let server_key = KeyPair::generate();
+    println!("{}", server_key.recipient());
+
+    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    let made =
+        kessl_server::replace_server_key(storage, &SystemdCreds, opener, &server_key, Some(&pin))
+            .await?;
+    replace_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
+    replace_private(&dir.join(CLIENT_TOKEN_FILE), made.tokens.client.as_bytes())?;
+    replace_private(&dir.join(BRIDGE_TOKEN_FILE), made.tokens.bridge.as_bytes())?;
+
+    eprintln!("This is the recipient of the new server key. The old server key opens no file.");
+    eprintln!("The vault has a new client token and a new bridge token.");
+    eprintln!(
+        "Start the server and the bridge of the vault again, and make its service keys again."
+    );
+
+    Ok(())
+}
+
+fn pin(flags: Flags) -> Result<(), Box<dyn Error>> {
+    let settings = flags.settings(Vec::new())?;
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    let server_key = open_server_key(&dir)?;
+
+    let pin = new_pin(
+        NEW_PIN_VARIABLE,
+        "no terminal to ask for a new PIN: give it in $KESSL_NEW_PIN",
+    )?;
+    let sealed_server_key = kessl_server::seal_server_key(&SystemdCreds, &server_key, Some(&pin))?;
+    replace_private(&dir.join(SERVER_KEY_FILE), &sealed_server_key)?;
+
+    eprintln!("The vault has its new PIN.");
+    eprintln!("A server that runs now takes the old PIN until it starts again.");
 
     Ok(())
 }
@@ -368,7 +471,7 @@ fn open_server_key(dir: &Path) -> Result<KeyPair, Box<dyn Error>> {
     let sealed_server_key =
         fs::read(&file).map_err(|error| format!("cannot read {}: {error}", file.display()))?;
 
-    let pin = match pin_variable() {
+    let pin = match pin_variable(PIN_VARIABLE) {
         Some(pin) => pin,
         None if io::stdin().is_terminal() => Zeroizing::new(rpassword::prompt_password("PIN: ")?),
         None => return Err("no terminal to ask for the PIN: set $KESSL_PIN".into()),
@@ -444,9 +547,9 @@ async fn listen_on_tcp(address: SocketAddr) -> io::Result<TcpListener> {
     Ok(listener)
 }
 
-/// The PIN in the variable `KESSL_PIN`. An empty variable counts as not set.
-fn pin_variable() -> Option<Zeroizing<String>> {
-    std::env::var(PIN_VARIABLE)
+/// The PIN in a variable. An empty variable counts as not set.
+fn pin_variable(name: &str) -> Option<Zeroizing<String>> {
+    std::env::var(name)
         .ok()
         .filter(|pin| !pin.is_empty())
         .map(Zeroizing::new)
@@ -455,8 +558,8 @@ fn pin_variable() -> Option<Zeroizing<String>> {
 /// The PIN of a new server key: from the variable, else from a prompt without echo that asks
 /// twice. It refuses a PIN that the server library does not take, before the command makes a
 /// file. With no variable and no terminal, it stops with the reason `no_terminal`.
-fn new_pin(no_terminal: &str) -> Result<Zeroizing<String>, Box<dyn Error>> {
-    if let Some(pin) = pin_variable() {
+fn new_pin(variable: &str, no_terminal: &str) -> Result<Zeroizing<String>, Box<dyn Error>> {
+    if let Some(pin) = pin_variable(variable) {
         kessl_server::check_pin(&pin)?;
 
         return Ok(pin);
@@ -475,6 +578,23 @@ fn new_pin(no_terminal: &str) -> Result<Zeroizing<String>, Box<dyn Error>> {
     Ok(pin)
 }
 
+/// A secret that the owner gives: all of a standard input that is no terminal, without one line
+/// end, else the answer to a prompt without echo.
+fn secret_from_input(prompt: &str, name: &str) -> Result<Zeroizing<String>, Box<dyn Error>> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Ok(Zeroizing::new(rpassword::prompt_password(prompt)?));
+    }
+
+    let input = Zeroizing::new(io::read_to_string(stdin)?);
+    let secret = input.strip_suffix('\n').unwrap_or(&input);
+    if secret.is_empty() {
+        return Err(format!("the standard input holds no {name}").into());
+    }
+
+    Ok(Zeroizing::new(secret.to_owned()))
+}
+
 fn open_storage(settings: &Machine) -> Result<Storage, kessl_settings::Error> {
     let url = settings.get(Setting::Store)?;
 
@@ -489,6 +609,24 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .open(path)?;
 
     file.write_all(bytes)
+}
+
+/// Writes a file of the server folder in place of the one that is there. The folder holds the
+/// old file or the new one, and never half a file.
+fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut new_path = path.as_os_str().to_owned();
+    new_path.push(".new");
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&new_path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+
+    fs::rename(&new_path, path)
 }
 
 fn systemd_creds(action: &str, input: &[u8]) -> io::Result<Vec<u8>> {

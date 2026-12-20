@@ -14,7 +14,7 @@ kessl/
 │   ├── kessl-vault/            # The vault: a library with no HTTP and no process calls
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
-│   │   │   ├── vault.rs        # Entry, Vault: the layout, the file formats, the slots
+│   │   │   ├── vault.rs        # Entry, Vault: the layout, the file formats, the slots, replace_server_key
 │   │   │   ├── secret.rs       # Secret: one variant for each kind
 │   │   │   ├── uses.rs         # The codes and the derived keys
 │   │   │   ├── generator.rs    # Recipe and generate
@@ -27,7 +27,7 @@ kessl/
 │   ├── kessl-server/           # The server: a library and the binary kessl-server
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
-│   │   │   ├── server.rs       # Server, init, the locked and unlocked state, the idle lock, the bearer of a request
+│   │   │   ├── server.rs       # Server, init, replace_server_key, the locked and unlocked state, the idle lock, the bearer of a request
 │   │   │   ├── clock.rs        # The trait Clock
 │   │   │   ├── api.rs          # The router, the handlers, the error codes
 │   │   │   ├── passkey.rs      # SecurityKey, Passkey: the passkey logic
@@ -93,7 +93,7 @@ kessl/
 ## Module Boundaries
 
 - `kessl-vault` → no other crate of the workspace. It has no HTTP, starts no process, and takes the current time from its caller.
-- `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN to the library as a value.
+- `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN and the keys to the library as values.
 - The binary of `kessl-server` → `kessl-settings`, for its settings. The library does not use it.
 - The tests of `kessl-server` → `kessl-bridge` and `kessl-client`. The test of the whole chain in `tests/chain.rs` runs the loop of the bridge, and the tests reach the binary over the socket of its vault. No code in `src/` uses the two crates.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.

@@ -46,11 +46,14 @@ A cargo workspace of seven crates: a library for the vault, a server with a libr
 | `kessl-server run` | `crates/kessl-server/src/main.rs` | Listens on the socket of the vault. With no vault, it makes one first and starts unlocked. With a vault, it starts locked, and it asks for the PIN with a pinentry program when a request needs an entry. An unlocked server locks itself after its idle time. |
 | `kessl-server join` | `crates/kessl-server/src/main.rs` | Makes the server key and the two tokens of a second server, with no vault, and prints its recipient |
 | `kessl-server add-server` | `crates/kessl-server/src/main.rs` | Gives the server key of another server a slot in every file of the vault |
+| `kessl-server recover` | `crates/kessl-server/src/main.rs` | Takes the recovery key and gives this server a new server key, a new PIN, and two new tokens. The other servers keep their slots. |
+| `kessl-server rotate` | `crates/kessl-server/src/main.rs` | Does what `recover` does, with the server key of this server and its PIN in place of the recovery key |
+| `kessl-server pin` | `crates/kessl-server/src/main.rs` | Changes the PIN of the vault |
 | `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
-| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `join`, `open_server_key`, `check_pin`, `Tokens`, `Via`, `KeyProtection`, `Clock`, `Prompt`, `Answer`, and the module `passkey` |
-| `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `ServiceKey`, `Access`, `Storage`, `Recipe`, and `generate` |
+| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `join`, `replace_server_key`, `Opener`, `open_server_key`, `seal_server_key`, `check_pin`, `Tokens`, `Via`, `KeyProtection`, `Clock`, `Prompt`, `Answer`, and the module `passkey` |
+| `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `ServiceKey`, `Access`, `Storage`, `Recipe`, `generate`, and `replace_server_key` |
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 | `kessl_settings` | `crates/kessl-settings/src/lib.rs` | `Setting`, `Program`, `Value`, `Source`, `ConfigFile`, `Machine`, and `Environment`. See [settings.md](settings.md). |
 | `kessl_client` | `crates/kessl-client/src/lib.rs` | `Address` |

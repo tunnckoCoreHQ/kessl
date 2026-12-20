@@ -1,14 +1,14 @@
-//! `init` and `run` of the real binary on this machine.
+//! The commands of the real binary on this machine.
 
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{LazyLock, mpsc};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,6 +16,7 @@ use std::{env, iter};
 
 use kessl_client::Address;
 use kessl_settings::{Program, Setting};
+use kessl_vault::KeyPair;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ureq::RequestBuilder;
@@ -237,12 +238,14 @@ impl Home {
         }
         command
             .env("KESSL_PIN", PIN)
-            .env("KESSL_LOCK_AFTER", "never");
+            .env("KESSL_LOCK_AFTER", "never")
+            .env_remove("KESSL_NEW_PIN");
 
         command
     }
 
-    fn init(&self, flags: &[&str]) {
+    /// Makes a vault, and gives its recovery key as `init` prints it.
+    fn init(&self, flags: &[&str]) -> String {
         let init = self.command("init").args(flags).output().unwrap();
 
         assert!(
@@ -250,6 +253,8 @@ impl Home {
             "{}",
             String::from_utf8_lossy(&init.stderr)
         );
+
+        String::from_utf8(init.stdout).unwrap()
     }
 
     /// Runs the server of a vault, and waits until it listens on the socket of the vault.
@@ -1310,4 +1315,269 @@ fn a_home_variable_that_is_no_text_stops_the_server_and_makes_no_folder() {
         "{reason}"
     );
     assert!(!home.data().exists());
+}
+
+/// Runs a command that ends by itself, with a text on its standard input, which is no terminal.
+fn run_with_input(command: &mut Command, input: &str) -> Output {
+    let mut process = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = process.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while process.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            process.kill().unwrap();
+            panic!("the command does not end");
+        }
+        sleep(Duration::from_millis(20));
+    }
+
+    process.wait_with_output().unwrap()
+}
+
+fn error_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// Runs the server of a folder until the end of the test, with this PIN.
+fn run_with_pin(home: &Home, dir: &Path, pin: &str) -> Running {
+    let mut run = home.command("run");
+    run.arg("--dir").arg(dir).env("KESSL_PIN", pin);
+
+    serve(run, &home.runtime(), "default")
+}
+
+#[test]
+fn recover_makes_a_vault_usable_in_a_folder_with_no_server_key() {
+    let home = Home::new();
+    let recovery_key = home.init(&[]);
+    let old_dir = home.config().join("kessl/default");
+    let old_token = fs::read_to_string(old_dir.join("client.token")).unwrap();
+    add_note(&home.run("default", &[]), &old_token, "alice");
+    let new_dir = home.folder.path().join("new/machine");
+
+    let recover = run_with_input(
+        home.command("recover")
+            .arg("--dir")
+            .arg(&new_dir)
+            .env("KESSL_NEW_PIN", "a new pin"),
+        &recovery_key,
+    );
+
+    assert!(recover.status.success(), "{}", error_of(&recover));
+    let recipient = String::from_utf8(recover.stdout).unwrap();
+    assert!(recipient.starts_with("age1pq1"), "{recipient}");
+    assert_eq!(mode_of(&new_dir), 0o700);
+    for file in ["server.key", "client.token", "bridge.token"] {
+        assert_eq!(mode_of(&new_dir.join(file)), 0o600, "{file}");
+    }
+    let new_token = fs::read_to_string(new_dir.join("client.token")).unwrap();
+    assert_ne!(new_token, old_token);
+
+    let with_the_old_pin = run_with_input(home.command("run").arg("--dir").arg(&new_dir), "");
+    assert!(
+        error_of(&with_the_old_pin).contains("the PIN is wrong"),
+        "{}",
+        error_of(&with_the_old_pin)
+    );
+    let with_the_old_key = run_with_input(&mut home.command("run"), "");
+    assert!(
+        error_of(&with_the_old_key).contains("no slot"),
+        "{}",
+        error_of(&with_the_old_key)
+    );
+    let entries = entries_of_example_com(&run_with_pin(&home, &new_dir, "a new pin"), &new_token);
+    assert!(entries.contains(r#""name":"alice""#), "{entries}");
+}
+
+#[test]
+fn rotate_replaces_the_server_key_and_both_tokens_and_the_old_ones_open_nothing() {
+    let home = Home::new();
+    home.init(&[]);
+    let dir = home.config().join("kessl/default");
+    let files = ["server.key", "client.token", "bridge.token"];
+    let old = files.map(|file| fs::read(dir.join(file)).unwrap());
+    let old_tokens = [&old[1], &old[2]].map(|token| String::from_utf8_lossy(token).into_owned());
+    add_note(&home.run("default", &[]), &old_tokens[0], "alice");
+
+    let rotate = run_with_input(home.command("rotate").env("KESSL_NEW_PIN", "a new pin"), "");
+
+    assert!(rotate.status.success(), "{}", error_of(&rotate));
+    assert!(rotate.stdout.starts_with(b"age1pq1"));
+    let new = files.map(|file| fs::read(dir.join(file)).unwrap());
+    for (number, file) in files.iter().enumerate() {
+        assert_ne!(new[number], old[number], "{file}");
+        assert!(!dir.join(format!("{file}.new")).exists(), "{file}");
+    }
+
+    let server = run_with_pin(&home, &dir, "a new pin");
+    let new_token = String::from_utf8_lossy(&new[1]);
+    let entries = entries_of_example_com(&server, &new_token);
+    assert!(entries.contains(r#""name":"alice""#), "{entries}");
+    for old_token in &old_tokens {
+        let refused = server
+            .get("/v1/status")
+            .header("Authorization", format!("Bearer {old_token}"))
+            .call();
+        assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
+    }
+    drop(server);
+
+    fs::write(dir.join("server.key"), &old[0]).unwrap();
+    let with_the_old_key = run_with_input(&mut home.command("run"), "");
+    assert!(
+        error_of(&with_the_old_key).contains("no slot"),
+        "{}",
+        error_of(&with_the_old_key)
+    );
+}
+
+#[test]
+fn rotate_and_recover_keep_the_slot_of_a_second_server() {
+    let home = Home::new();
+    let recovery_key = home.init(&[]);
+    let store = format!("file://{}", home.data().join("kessl/default").display());
+    let join = home
+        .command("join")
+        .args(["--vault", "second"])
+        .output()
+        .unwrap();
+    let second = String::from_utf8(join.stdout).unwrap();
+    let added = home.command("add-server").arg(&second).output().unwrap();
+    assert!(added.status.success(), "{}", error_of(&added));
+
+    let rotate = run_with_input(home.command("rotate").env("KESSL_NEW_PIN", PIN), "");
+    assert!(rotate.status.success(), "{}", error_of(&rotate));
+    let which_one = run_with_input(
+        home.command("recover")
+            .args(["--vault", "second", "--store", &store])
+            .env("KESSL_NEW_PIN", PIN),
+        &recovery_key,
+    );
+    assert!(
+        error_of(&which_one).contains("more than one server key"),
+        "{}",
+        error_of(&which_one)
+    );
+    let recover = run_with_input(
+        home.command("recover")
+            .args(["--vault", "second", "--store", &store])
+            .args(["--replace", second.trim()])
+            .env("KESSL_NEW_PIN", PIN),
+        &recovery_key,
+    );
+    assert!(recover.status.success(), "{}", error_of(&recover));
+
+    let first_token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let second_token = fs::read_to_string(home.config().join("kessl/second/client.token")).unwrap();
+    add_note(&home.run("default", &[]), &first_token, "alice");
+    let second = home.run("second", &["--store", &store]);
+    let entries = entries_of_example_com(&second, &second_token);
+    assert!(entries.contains(r#""name":"alice""#), "{entries}");
+}
+
+#[test]
+fn recover_changes_nothing_without_the_recovery_key_and_a_new_pin() {
+    let home = Home::new();
+    let recovery_key = home.init(&[]);
+    let other_key = home.init(&["--vault", "other"]);
+    let files = [
+        home.config().join("kessl/default/server.key"),
+        home.config().join("kessl/default/client.token"),
+        home.config().join("kessl/default/bridge.token"),
+        home.data().join("kessl/default/vault/meta.age"),
+    ];
+    let before = files.clone().map(|file| fs::read(file).unwrap());
+
+    for (new_pin, input, reason) in [
+        (Some("5678"), "", "holds no recovery key"),
+        (Some("5678"), "not a key\n", "not a key pair"),
+        (Some("5678"), other_key.as_str(), "no slot"),
+        (Some("123"), recovery_key.as_str(), "4 characters"),
+        (
+            None,
+            recovery_key.as_str(),
+            "no terminal to ask for a new PIN",
+        ),
+    ] {
+        let mut command = home.command("recover");
+        if let Some(new_pin) = new_pin {
+            command.env("KESSL_NEW_PIN", new_pin);
+        }
+        let recover = run_with_input(&mut command, input);
+
+        assert!(!recover.status.success(), "{reason}");
+        assert!(
+            error_of(&recover).contains(reason),
+            "{}",
+            error_of(&recover)
+        );
+    }
+    assert_eq!(files.map(|file| fs::read(file).unwrap()), before);
+}
+
+#[test]
+fn pin_changes_the_pin_of_the_vault_and_keeps_the_server_key() {
+    let home = Home::new();
+    home.init(&[]);
+    let dir = home.config().join("kessl/default");
+    let file = dir.join("server.key");
+    let opened_with =
+        |pin: &str| KeyPair::from_pin_file(&fs::read(&file).unwrap(), pin).map(|key| key.to_text());
+    let server_key = opened_with(PIN).unwrap();
+
+    let changed = run_with_input(home.command("pin").env("KESSL_NEW_PIN", "a second pin"), "");
+
+    assert!(changed.status.success(), "{}", error_of(&changed));
+    assert_eq!(opened_with("a second pin").unwrap(), server_key);
+    assert!(opened_with(PIN).is_err());
+    assert_eq!(mode_of(&file), 0o600);
+    assert!(!dir.join("server.key.new").exists());
+    let token = fs::read_to_string(dir.join("client.token")).unwrap();
+    let server = run_with_pin(&home, &dir, "a second pin");
+    assert_eq!(status_of(&server, &token), r#"{"locked":false}"#);
+}
+
+#[test]
+fn pin_changes_nothing_without_the_pin_and_a_new_one() {
+    let home = Home::new();
+    home.init(&[]);
+    let file = home.config().join("kessl/default/server.key");
+    let before = fs::read(&file).unwrap();
+
+    for (pin, new_pin, reason) in [
+        (None, Some("5678"), "$KESSL_PIN"),
+        (Some("4321"), Some("5678"), "the PIN is wrong"),
+        (Some(PIN), Some("123"), "4 characters"),
+        (Some(PIN), None, "no terminal to ask for a new PIN"),
+    ] {
+        let mut command = home.command("pin");
+        match pin {
+            Some(pin) => command.env("KESSL_PIN", pin),
+            None => command.env_remove("KESSL_PIN"),
+        };
+        if let Some(new_pin) = new_pin {
+            command.env("KESSL_NEW_PIN", new_pin);
+        }
+        let refused = run_with_input(&mut command, "");
+
+        assert!(!refused.status.success(), "{reason}");
+        assert!(
+            error_of(&refused).contains(reason),
+            "{}",
+            error_of(&refused)
+        );
+    }
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert!(!file.with_file_name("server.key.new").exists());
 }
