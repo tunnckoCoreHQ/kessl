@@ -23,4 +23,4 @@ pub use clock::Clock;
 pub use kessl_core::api::{Client, ClientAccess, Paired, PairingCode};
 pub use kessl_core::vault::{KeyProtection, check_pin, open_server_key, seal_server_key};
 pub use prompt::{Answer, Prompt, Reason};
-pub use server::{Error, Init, Replaced, Server, Via, init, replace_server_key};
+pub use server::{Error, FirstClient, Init, Replaced, Server, Via, init, replace_server_key};

@@ -6,9 +6,10 @@ mod common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
-use common::{Client, GET_INFO, NOW, TestHost, is_hex};
+use common::{Client, GET_INFO, NOW, PIN, Plain, TestHost, is_hex};
 use futures_util::TryStreamExt;
-use kessl_server::{ClientAccess, Via};
+use kessl_core::vault::{Error as VaultError, UnsealedServerKey};
+use kessl_server::{ClientAccess, Error, FirstClient, Via};
 use object_store::{ObjectMeta, ObjectStoreExt};
 use serde_json::{Value, json};
 
@@ -546,4 +547,50 @@ async fn a_client_pairs_itself_with_no_code_over_the_socket_and_never_over_the_n
         (status, &body["error"]),
         (StatusCode::BAD_REQUEST, &json!("invalid_name"))
     );
+}
+
+#[tokio::test]
+async fn a_new_vault_pairs_its_first_client_and_a_second_one_takes_its_code_back() {
+    for pin in [None, Some(PIN)] {
+        let with_a_socket = TestHost::init(pin).await;
+        assert_eq!(with_a_socket.client_files().await, Vec::<String>::new());
+
+        let (machine, first) = TestHost::init_with_first_client(pin, "kessl").await;
+        let unsealed = UnsealedServerKey::unseal(&Plain, &machine.sealed_server_key).unwrap();
+        assert_eq!(unsealed.has_pin(), pin.is_some());
+        assert_eq!(first.client.name, "kessl");
+        assert_eq!(first.client.access, ClientAccess::Full);
+        assert_eq!(first.client.expires, Some(NOW + TEN_MINUTES));
+
+        let server = machine.server(None, None);
+        server.unlock(pin).await.unwrap();
+        let mut user = Client::not_paired(&server.router(Via::Network));
+        let paired = user.pair(&json!(first.code)).await;
+        assert_eq!(paired["id"], json!(first.client.id));
+        assert_eq!(paired["access"], "full");
+
+        let first_client = FirstClient {
+            name: "kessl",
+            clock: machine.clock.clone(),
+        };
+        let again = kessl_server::init(machine.storage.clone(), &Plain, pin, Some(first_client));
+        assert!(
+            matches!(again.await, Err(Error::Vault(VaultError::VaultExists))),
+            "a storage holds one vault"
+        );
+        let (status, listed) = user.get("/v1/clients").await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the first client has the access `full`"
+        );
+        assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
+        assert_eq!(listed[0]["id"], json!(first.client.id), "{listed}");
+        assert_eq!(machine.client_files().await.len(), 1);
+        assert_eq!(
+            machine.server(None, None).unlock(pin).await.ok(),
+            Some(()),
+            "the first vault stays"
+        );
+    }
 }

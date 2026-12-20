@@ -434,7 +434,8 @@ fn access(text: &str) -> Result<ClientAccess, &'static str> {
 /// Makes the vault of `init`, and of a `run` that finds none: it writes the sealed server key, and
 /// prints the recovery key once. It gives the PIN of the new vault.
 ///
-/// The server on a Linux machine makes no vault without a PIN.
+/// The server on a Linux machine makes no vault without a PIN. Its first client pairs itself over
+/// the socket, so the vault has no pairing code of a first client.
 async fn make_vault(
     server_key_file: &ServerKeyFile,
     storage: Storage,
@@ -446,7 +447,7 @@ async fn make_vault(
     let pin = new_pin(PIN_VARIABLE, no_terminal)?;
 
     server_key_file.make_folder()?;
-    let made = kessl_server::init(storage, &SystemdCreds, Some(&pin)).await?;
+    let made = kessl_server::init(storage, &SystemdCreds, Some(&pin), None).await?;
     server_key_file.make(&made.sealed_server_key)?;
 
     println!("{}", made.recovery_key);

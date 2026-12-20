@@ -959,10 +959,10 @@ async fn a_vault_with_a_pin_unlocks_only_with_the_pin() {
 async fn a_pin_under_4_characters_makes_no_vault() {
     let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
 
-    let short = kessl_server::init(storage.clone(), &Plain, Some("äöü")).await;
+    let short = kessl_server::init(storage.clone(), &Plain, Some("äöü"), None).await;
     assert!(matches!(short, Err(Error::ShortPin)));
 
-    let of_4_characters = kessl_server::init(storage, &Plain, Some("äöü1")).await;
+    let of_4_characters = kessl_server::init(storage, &Plain, Some("äöü1"), None).await;
     assert!(of_4_characters.is_ok(), "the first init made no vault");
 }
 

@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -1410,6 +1410,9 @@ fn a_home_variable_that_is_no_text_stops_the_server_and_makes_no_folder() {
 }
 
 /// Runs a command that ends by itself, with a text on its standard input, which is no terminal.
+///
+/// A command that refuses its arguments ends before it reads its input, so the pipe can be
+/// closed before the text goes in.
 fn run_with_input(command: &mut Command, input: &str) -> Output {
     let mut process = command
         .stdin(Stdio::piped())
@@ -1418,7 +1421,11 @@ fn run_with_input(command: &mut Command, input: &str) -> Output {
         .spawn()
         .unwrap();
     let mut stdin = process.stdin.take().unwrap();
-    stdin.write_all(input.as_bytes()).unwrap();
+    match stdin.write_all(input.as_bytes()) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("the input of the command: {error}"),
+    }
     drop(stdin);
 
     let deadline = Instant::now() + Duration::from_secs(20);

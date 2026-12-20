@@ -31,6 +31,16 @@ The library reads no clock, because the system clock of Rust panics on `wasm32-u
 
 The idle lock reads the clock with its parts of a second, so it never locks before the whole idle time is over. The handlers take whole seconds.
 
+## A new vault
+
+One function, [[crates/kessl-server/src/server.rs#init]], makes the vault of every host. So a Linux machine and the Worker make it in the same order, and the tests run that order in process.
+
+- The server key is sealed first, as [[server#The host gives the machine#The key protection]] says.
+- The pairing code of the first client comes before the vault, so a storage that fails there leaves no vault whose keys nobody got.
+- When no vault is made, also because the storage holds one already, the pairing code goes again. So the token of the route that makes the vault gives no client of a vault that it did not make.
+
+Only a host with no socket asks for a first client. A Linux machine asks for none, because its first client pairs itself over the socket. The test [[crates/kessl-server/tests/clients.rs#a_new_vault_pairs_its_first_client_and_a_second_one_takes_its_code_back]] runs the first client of the Worker in process, so the checks need no `wrangler` for it.
+
 ## Locked and unlocked
 
 One mutex holds the open vault and the security key, and `None` is the locked state. Every request for an entry and every CTAP request holds it from its start to its answer.
@@ -92,6 +102,6 @@ The commands are in the CLI and not in the library, so the Worker builds no comm
 
 The Worker puts the router behind one Durable Object, so one instance answers every request, and the security key keeps its state between the requests of one login.
 
-A Worker has no socket and no terminal, so the route `POST /v1/init` makes the first vault and gives the pairing code of the first client. It takes the token in the secret `KESSL_INIT_TOKEN`, because the vault has no client yet. Cloudflare removes an idle Durable Object from memory, and the next request starts the server again, unlocked, so a lock lasts only until then.
+A Worker has no socket and no terminal, so the route `POST /v1/init` makes the first vault and gives the pairing code of the first client, as [[server#A new vault]] says. It takes the token in the secret `KESSL_INIT_TOKEN`, because the vault has no client yet. Cloudflare removes an idle Durable Object from memory, and the next request starts the server again, unlocked, so a lock lasts only until then.
 
 The build command of [[crates/kessl-server/wrangler.toml]] turns on no passkeys. The user who deploys a Worker picks them, and with them the AGPL 3.0 for that build.
