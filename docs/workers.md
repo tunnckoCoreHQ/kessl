@@ -1,6 +1,6 @@
 # Deploy on Cloudflare Workers
 
-This page says how someone runs a server and its vault in his own Cloudflare account. The crate `kessl-worker` is the server for this host: the router of `kessl-server` behind the fetch handler of `workers-rs`. Every request comes over the network, so the crate gives the router `Via::Network`. Its configuration fits the Free plan and the Paid plan of Workers: the Durable Object class has the SQLite backend, which is the one that the Free plan has.
+This page says how someone runs a server and its vault in his own Cloudflare account. The crate `kessl-server`, built for `wasm32-unknown-unknown`, is the server for this host: its module `cloudflare` puts the router of the server behind the fetch handler of `workers-rs`. Every request comes over the network, so the module gives the router `Via::Network`. Its configuration fits the Free plan and the Paid plan of Workers: the Durable Object class has the SQLite backend, which is the one that the Free plan has.
 
 ## What the Worker holds
 
@@ -12,7 +12,7 @@ This page says how someone runs a server and its vault in his own Cloudflare acc
 | The paired clients | The same R2 bucket, in the folder `clients/` | |
 | The token of the route that makes the vault | A secret of the Worker | `KESSL_INIT_TOKEN` |
 
-The file `crates/kessl-worker/wrangler.toml` names the Worker `kessl`, the bucket, and the Durable Object. One Worker serves one vault. A second vault needs a second Worker, with another `name` and another `bucket_name` in that file.
+The file `crates/kessl-server/wrangler.toml` names the Worker `kessl`, the bucket, and the Durable Object. One Worker serves one vault. A second vault needs a second Worker, with another `name` and another `bucket_name` in that file.
 
 ## What you need
 
@@ -25,7 +25,7 @@ A machine with Nix gets both tools with `nix shell nixpkgs#wrangler nixpkgs#work
 
 ## Deploy
 
-Run every command in the folder `crates/kessl-worker`.
+Run every command in the folder `crates/kessl-server`.
 
 1. Make the bucket.
 
@@ -101,12 +101,12 @@ wrangler r2 object delete kessl-vault/vault/meta.age --remote
 
 ## Run it on your machine first
 
-The command `wrangler dev` runs the Worker on the local Workers runtime, with a bucket in a local folder. It reads the two secrets from a file `.dev.vars` in `crates/kessl-worker`, with one `NAME=value` on each line.
+The command `wrangler dev` runs the Worker on the local Workers runtime, with a bucket in a local folder. It reads the two secrets from a file `.dev.vars` in `crates/kessl-server`, with one `NAME=value` on each line.
 
-The test in `crates/kessl-worker/tests/worker.rs` does the steps 3 to 7 on that runtime, with requests in the place of the commands of the clients. It makes an ML-DSA-65 passkey, logs in with it, and gets the same PRF output after the Worker starts again. It needs `wrangler` and `worker-build` on the `PATH`, so it has `#[ignore]`:
+The test in `crates/kessl-server/tests/worker.rs` does the steps 3 to 7 on that runtime, with requests in the place of the commands of the clients. It makes an ML-DSA-65 passkey, logs in with it, and gets the same PRF output after the Worker starts again. It needs `wrangler` and `worker-build` on the `PATH`, so it has `#[ignore]`:
 
 ```sh
-cargo test -p kessl-worker -- --ignored
+cargo test -p kessl-server --test worker -- --ignored
 ```
 
 Nothing in the repo deploys to Cloudflare, and nobody has measured the Worker there. So the CPU time of a login on the Free plan is not known.

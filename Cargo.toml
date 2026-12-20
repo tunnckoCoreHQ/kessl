@@ -4,7 +4,6 @@ members = [
     "crates/kessl-cli",
     "crates/kessl-core",
     "crates/kessl-server",
-    "crates/kessl-worker",
 ]
 
 [workspace.package]

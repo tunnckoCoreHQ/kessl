@@ -25,7 +25,12 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [ pkg-config ];
   buildInputs = [ aws-lc ];
 
-  cargoBuildFlags = [ "--package=${crate}" ];
+  # Only the binary: the library of the server is also a `cdylib` for the Worker, and the install
+  # step would copy that shared library into `lib/`.
+  cargoBuildFlags = [
+    "--package=${crate}"
+    "--bins"
+  ];
 
   # CI runs the tests.
   doCheck = false;

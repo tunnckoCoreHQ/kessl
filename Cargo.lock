@@ -1662,8 +1662,11 @@ dependencies = [
 name = "kessl-server"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "aws-lc-rs",
  "axum",
+ "bytes",
+ "chrono",
  "clap",
  "futures-util",
  "getrandom 0.4.4",
@@ -1686,32 +1689,10 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tower",
- "ureq",
- "zeroize",
-]
-
-[[package]]
-name = "kessl-worker"
-version = "0.0.0"
-dependencies = [
- "async-trait",
- "aws-lc-rs",
- "axum",
- "bytes",
- "chrono",
- "futures-util",
- "kessl-core",
- "kessl-server",
- "object_store",
- "serde_json",
- "soft-fido2-crypto",
- "soft-fido2-ctap",
- "subtle",
- "tempfile",
- "tokio",
  "tower-service",
  "ureq",
  "worker",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
-//! The server of kessl on Cloudflare Workers: the startup of this host.
+//! The server of kessl on Cloudflare Workers: the startup of this host. It builds only for
+//! `wasm32-unknown-unknown`, and `src/main.rs` is the startup on a Linux machine.
 //!
 //! The fetch handler passes every request to one Durable Object, which holds the server of the
 //! vault in memory. The vault and its paired clients are in an R2 bucket. The server key and the
@@ -13,7 +14,6 @@ use std::time::Duration;
 
 use axum::Router;
 use kessl_core::vault::{KeyPair, Storage, Vault};
-use kessl_server::{ClientAccess, Clients, Clock, KeyProtection, Server, Via};
 use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
@@ -23,7 +23,8 @@ use worker::{
     console_error, durable_object, event, wasm_bindgen,
 };
 
-use crate::storage::R2Storage;
+use self::storage::R2Storage;
+use crate::{ClientAccess, Clients, Clock, KeyProtection, Server, Via};
 
 /// The binding of the Durable Object class `VaultServer`.
 const SERVER_BINDING: &str = "SERVER";
