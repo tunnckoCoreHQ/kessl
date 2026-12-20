@@ -4,6 +4,7 @@ members = [
     "crates/kessl-bridge",
     "crates/kessl-cli",
     "crates/kessl-server",
+    "crates/kessl-settings",
     "crates/kessl-vault",
     "crates/kessl-worker",
 ]

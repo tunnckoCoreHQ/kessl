@@ -1,0 +1,101 @@
+---
+updated: 2026-12-20
+---
+
+# Settings
+
+> Last updated: 2026-12-20
+
+This page gives every setting of `kessl-server`, `kessl-bridge`, and `kessl`: its names, the places that give its value, and the order of those places. The crate `crates/kessl-settings` owns the names and the order, and the three binaries take their settings through it.
+
+## The four places
+
+A setting comes from the first of these places that gives a value:
+
+1. Its flag, `--<name>`.
+2. Its variable, `KESSL_<NAME>`: the name in uppercase, with a `_` for each `-`. A variable that is empty counts as not set.
+3. The config file, with the name as the key.
+4. Its default.
+
+The function `Setting::first_given` in `crates/kessl-settings/src/setting.rs` holds the order of the first three places. The host gives the default.
+
+## The settings
+
+| Name and key | Flag | Variable | Programs | Default |
+|--------------|------|----------|----------|---------|
+| `vault` | `--vault` | `KESSL_VAULT` | All three | `default`. Before that, the client alone takes the first line of the nearest file `.kessl` from the current folder upward. |
+| `dir` | `--dir` | `KESSL_DIR` | All three | `$XDG_CONFIG_HOME/kessl/<vault>`, or `$HOME/.config/kessl/<vault>` |
+| `store` | `--store` | `KESSL_STORE` | `kessl-server` | `file://$XDG_DATA_HOME/kessl/<vault>`, or `file://$HOME/.local/share/kessl/<vault>` |
+| `listen` | `--listen` | `KESSL_LISTEN` | `kessl-server` | `127.0.0.1:7377` |
+| `lock-after` | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server`, and only its command `run` has the flag | `10m` |
+| `pinentry` | `--pinentry` | `KESSL_PINENTRY` | `kessl-server`, and only its command `run` has the flag | `pinentry`: a path, or a name in a folder of `PATH` |
+| `server` | `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The address in the file `server.address` of the folder of the vault, then `http://127.0.0.1:7377` |
+| `client-token-file` | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | `client.token` in the folder of the vault |
+| `bridge-token-file` | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl-bridge` | `bridge.token` in the folder of the vault |
+
+The enum `Setting` in `crates/kessl-settings/src/setting.rs` is this table: the name, the programs, and whether the config file can give the setting. A new setting adds a variant there, its default in `Machine::get` in `crates/kessl-settings/src/machine.rs`, and its flag in each binary that takes it. A test of each binary checks that its flags are the settings of its program.
+
+- The value of a setting is text. Each program reads the text as what it needs with `Value::parse`, and an error names the place that gave the text.
+- `vault` and `dir` find the config file, so the config file cannot give them.
+- The value of `server` loses a `/` at its end, because the bridge and the client add a path to it.
+- A variable of kessl or of a home folder that is no UTF-8 text stops the program.
+- A flag that says what one command does is no setting: `--json`, and the flags of `add`, `set`, `gen`, and `derive`.
+
+## The config file
+
+The config file is `config.toml` in the folder of the vault, which the setting `dir` names. It is TOML, and its keys are the names of the settings. Each program reads the file of its own folder and takes only its own settings from it. On one machine, the three programs have the same default folder, so they read the same file. A client on a machine with no server reads the file of its own folder, which holds no file of a server.
+
+```toml
+store = "s3://bucket/folder"
+listen = "127.0.0.1:7400"
+lock-after = "30m"
+server = "http://127.0.0.1:7400"
+```
+
+- A folder with no config file is not an error.
+- A value is a text, a number, `true`, or `false`.
+- The function `ConfigFile::parse` in `crates/kessl-settings/src/file.rs` refuses a key that is no setting, the keys `vault` and `dir`, and a value that is a table, a list, or a date. The program then stops with an error that names the file, so a typing mistake does not pass in silence.
+
+## Secrets
+
+A secret is never a setting, so no key of the config file holds one. Each secret stays in its variable and in its own file.
+
+| Secret | Variable | File |
+|--------|----------|------|
+| The PIN | `KESSL_PIN` | None |
+| The client token | `KESSL_TOKEN` | The file that `client-token-file` names |
+| The bridge token | None | The file that `bridge-token-file` names |
+
+The client takes the client token from the file of the flag `--client-token-file`, then from `KESSL_TOKEN`, then from the file that the setting `client-token-file` names.
+
+## The command `kessl settings`
+
+The command `kessl settings` prints every setting of each of the three programs: the program, the name, the value, and the place that gave the value, with a tab between. It asks no server.
+
+```text
+$ kessl settings
+kessl-server  vault              default                            the default
+kessl-server  dir                /home/a/.config/kessl/default      the default
+kessl-server  store              s3://bucket/folder                 the file /home/a/.config/kessl/default/config.toml
+kessl-server  listen             127.0.0.1:7400                     the variable KESSL_LISTEN
+kessl-server  lock-after         30m                                the file /home/a/.config/kessl/default/config.toml
+kessl-bridge  vault              default                            the default
+...
+kessl         server             http://127.0.0.1:7400              the flag --server
+```
+
+- The command finds the settings of each program apart, the way that program finds them when it starts in the same folder with the same variables. So only the lines of `kessl` take the vault name from a file `.kessl`.
+- The flags `--vault`, `--dir`, `--server`, and `--client-token-file` of the command count for each program that takes the setting.
+- A flag or a variable that only another process got does not show, and the settings of a server on another machine are on that machine.
+- A setting with no value has an empty value and the place `no value: <reason>`.
+- With `--json`, the answer is a list of `{"program", "name", "value", "source", "file", "reason", "variable"}`. The `source` is `flag`, `variable`, `file`, `default`, or `none`.
+
+## Another host
+
+`Setting`, `Setting::first_given`, `ConfigFile`, and `Value` read no file and no variable of a process, and they compile for `wasm32-unknown-unknown`. A host with no flags and no config file gives `None` for both, and its own lookup of a variable. So a server on Cloudflare Workers takes `KESSL_STORE` from the variables of the Worker with `Setting::Store.first_given(None, lookup, None)`.
+
+`Machine` and `Environment` in `crates/kessl-settings/src/machine.rs` are the host of the three binaries on a Linux machine: the variables of the process, the XDG folders, the config file, and the defaults. That module builds only for Unix.
+
+## Changes Log
+
+- 2026-12-20: First version.

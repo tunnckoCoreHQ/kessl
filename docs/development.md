@@ -25,12 +25,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI also runs the job `wasm`, which checks that `kessl-vault` and the library of `kessl-server` compile for WebAssembly. It needs `rustup target add wasm32-unknown-unknown`. The page [webassembly.md](webassembly.md) says what compiles for that target.
+CI also runs the job `wasm`, which checks that `kessl-vault`, the library of `kessl-server`, and `kessl-settings` compile for WebAssembly. It needs `rustup target add wasm32-unknown-unknown`. The page [webassembly.md](webassembly.md) says what compiles for that target.
 
 ```sh
 cargo check -p kessl-vault --target wasm32-unknown-unknown
 cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
 cargo check -p kessl-server --lib --target wasm32-unknown-unknown
+cargo check -p kessl-settings --target wasm32-unknown-unknown
 ```
 
 ## Testing
@@ -40,6 +41,7 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 | Tests | What they use in place of the machine |
 |-------|---------------------------------------|
 | `crates/kessl-vault/tests/` | The storage `memory:///` and local temp folders |
+| `crates/kessl-settings/tests/` | An `Environment` of the test in the place of the variables of the process, and local temp folders |
 | `crates/kessl-server/tests/api.rs`, `passkey.rs` | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does |
 | `crates/kessl-server/tests/prompt.rs` | A key protection, a clock, and a prompt of the test, which gives the answers that the test sends it |
 | `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing. The tests of the prompt give `--pinentry` a script of the test, which answers `GETPIN` with the lines of a file. |
@@ -72,7 +74,7 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 
 [Sampo](https://github.com/bruits/sampo) versions kessl from changesets, and CI makes each release. A release is a GitHub release with the binaries `kessl`, `kessl-server`, and `kessl-bridge` for Linux x86_64 and Linux arm64. No crate goes to crates.io: every crate has `publish = false`, so `cargo publish` refuses it.
 
-The four crates take one version from `[workspace.package]` in `Cargo.toml`. The file `.sampo/config.toml` holds them as one fixed group, so Sampo gives them the same version. A release has one tag, `v<version>`.
+The six crates take one version from `[workspace.package]` in `Cargo.toml`. The file `.sampo/config.toml` holds them as one fixed group, so Sampo gives them the same version. A release has one tag, `v<version>`.
 
 ### Add a changeset
 
@@ -83,7 +85,9 @@ A changeset is one Markdown file in `.sampo/changesets/`. It names the crates wi
 cargo/kessl-bridge: patch
 cargo/kessl-cli: patch
 cargo/kessl-server: patch
+cargo/kessl-settings: patch
 cargo/kessl-vault: patch
+cargo/kessl-worker: patch
 ---
 
 The command `kessl ls` sorts the entries by site.
@@ -133,3 +137,4 @@ The tag tells that a stable release is done. So a stable release that fails befo
 - 2026-12-20: Added the tests of the idle lock. The tests in `api.rs` move a clock of their own, and the test of the timer in `machine.rs` waits for real seconds.
 - 2026-12-20: Added the releases: the changesets, the release PR, the nightly, and the stable release.
 - 2026-12-20: Added the tests of the prompt. Every test that runs the binary `kessl-server` has a `pinentry` of the test first on its path, which shows no prompt, so no test shows a prompt of this machine.
+- 2026-12-20: Added the tests of `kessl-settings`, and its check for WebAssembly.

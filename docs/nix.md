@@ -60,7 +60,7 @@ The module makes no vault. After the first switch to the new configuration:
 3. Run `kessl unlock` and give the PIN after each start of the service, because a server starts locked. Run it again after the idle time, because the server locks itself after 10 minutes with no use of an entry.
 4. Look at the two services with `systemctl --user status kessl-server kessl-bridge`. A service that fails starts again after 5 seconds, so the two services need no start by hand after the `init`.
 
-The two services give no vault name and no address, so they use the vault with the vault name `default`, and the server listens on `127.0.0.1:7377`.
+The two services give no vault name and no address, so they use the vault with the vault name `default`. The server listens on `127.0.0.1:7377`, unless the file `config.toml` in the folder of that vault gives another address. See [settings.md](settings.md).
 
 The option `programs.kessl.lockAfter` sets the idle time of the server, such as `"30m"` or `"8h"`, and `"never"` turns the idle lock off. It gives the flag `--lock-after` to `kessl-server run`. With `null`, which is the default, the service has no such flag, and the server takes its own default of 10 minutes.
 
@@ -76,3 +76,4 @@ The group and the udev rule are the same as in the module `programs.passless` of
 - 2026-12-20: Every vault has a PIN, so the service makes no vault itself and starts locked.
 - 2026-12-20: Added the option `lockAfter` for the idle time of the server.
 - 2026-12-20: The service of the module shows no prompt for the PIN, because its path holds no pinentry program.
+- 2026-12-20: The two services take their settings from the config file of the vault.

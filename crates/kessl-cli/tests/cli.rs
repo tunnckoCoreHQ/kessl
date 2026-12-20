@@ -11,6 +11,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
+use kessl_settings::{Program, Setting};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -136,6 +137,7 @@ impl Home {
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
 
         let mut command = Command::new(&*SERVER_BINARY);
+        without_the_variables_of_the_settings(&mut command);
         command
             .args([name, "--vault", vault])
             .env("XDG_CONFIG_HOME", self.config())
@@ -170,17 +172,17 @@ impl Home {
         }
     }
 
-    /// `kessl` with only the config home of this home: no flag and no variable of kessl.
+    /// `kessl` with only the XDG folders of this home: no flag and no variable of kessl.
     fn kessl(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(KESSL);
         command
             .args(arguments)
             .current_dir(self.folder.path())
             .env("XDG_CONFIG_HOME", self.config())
-            .env_remove("KESSL_VAULT")
-            .env_remove("KESSL_SERVER")
+            .env("XDG_DATA_HOME", self.folder.path().join("data"))
             .env_remove("KESSL_TOKEN")
             .env_remove("KESSL_PIN");
+        without_the_variables_of_the_settings(&mut command);
 
         command
     }
@@ -203,6 +205,13 @@ impl Home {
         );
 
         ran.out
+    }
+}
+
+/// Takes the variable of each setting of the test run away from a command.
+fn without_the_variables_of_the_settings(command: &mut Command) {
+    for setting in Setting::ALL {
+        command.env_remove(setting.variable());
     }
 }
 
@@ -558,7 +567,7 @@ fn each_kind_of_failure_has_its_own_exit_code() {
         (wrong_token.exit, &wrong_token.error()["error"]),
         (6, &json!("unauthorized"))
     );
-    let no_token = home.run(&["status", "--token-file", "/no-folder/own.token"]);
+    let no_token = home.run(&["status", "--client-token-file", "/no-folder/own.token"]);
     assert_eq!(no_token.exit, 6, "{no_token:?}");
 
     let not_reachable = home.run(&["status", "--server", "http://127.0.0.1:1", "--json"]);
@@ -652,11 +661,15 @@ fn the_flags_win_over_the_variables_and_the_variables_over_the_files_of_the_vaul
     assert_eq!(by_flag.out, "unlocked\n", "{by_flag:?}");
 
     let work_token = home.vault_file("work", "client.token");
-    let other_token = home.run(&["status", "--token-file", work_token.to_str().unwrap()]);
+    let other_token = home.run(&[
+        "status",
+        "--client-token-file",
+        work_token.to_str().unwrap(),
+    ]);
     assert_eq!(other_token.exit, 6, "{other_token:?}");
     let own_token = home.vault_file("default", "client.token");
     let by_flag = run(
-        home.kessl(&["status", "--token-file", own_token.to_str().unwrap()])
+        home.kessl(&["status", "--client-token-file", own_token.to_str().unwrap()])
             .env("KESSL_TOKEN", "wrong"),
         "",
     );
@@ -777,4 +790,174 @@ fn status_says_when_the_server_locks_itself_and_an_idle_server_is_locked() {
     sleep(Duration::from_secs(2));
     assert_eq!(home.value(&["--vault", "work", "status"]), "locked\n");
     assert_eq!(home.run(&["--vault", "work", "ls"]).exit, 5);
+}
+
+#[test]
+fn settings_prints_every_setting_of_each_program_with_its_value_and_the_place_it_came_from() {
+    let home = Home::new();
+    let default = home.config().join("kessl/default");
+    let work = home.config().join("kessl/work");
+    fs::create_dir_all(&default).unwrap();
+    let config_file = default.join("config.toml");
+    let config = "store = \"memory:///\"\nlisten = \"127.0.0.1:7400\"\nserver = \"http://127.0.0.1:7400/\"\n";
+    fs::write(&config_file, config).unwrap();
+    let vault_file = home.folder.path().join(".kessl");
+    fs::write(&vault_file, "work\n").unwrap();
+    let settings = |json: &[&str]| {
+        let flags = ["settings", "--client-token-file", "/own/client.token"];
+        let mut command = home.kessl(&[&flags, json].concat());
+        command.env("KESSL_LISTEN", "127.0.0.1:7500");
+
+        run(&mut command, "")
+    };
+
+    let ran = settings(&[]);
+    let config_file = config_file.display();
+    let lines = [
+        "kessl-server\tvault\tdefault\tthe default".to_owned(),
+        format!("kessl-server\tdir\t{}\tthe default", default.display()),
+        format!("kessl-server\tstore\tmemory:///\tthe file {config_file}"),
+        "kessl-server\tlisten\t127.0.0.1:7500\tthe variable KESSL_LISTEN".to_owned(),
+        "kessl-server\tlock-after\t10m\tthe default".to_owned(),
+        "kessl-server\tpinentry\tpinentry\tthe default".to_owned(),
+        "kessl-bridge\tvault\tdefault\tthe default".to_owned(),
+        format!("kessl-bridge\tdir\t{}\tthe default", default.display()),
+        format!("kessl-bridge\tserver\thttp://127.0.0.1:7400\tthe file {config_file}"),
+        format!(
+            "kessl-bridge\tbridge-token-file\t{}\tthe default",
+            default.join("bridge.token").display()
+        ),
+        format!("kessl\tvault\twork\tthe file {}", vault_file.display()),
+        format!("kessl\tdir\t{}\tthe default", work.display()),
+        "kessl\tserver\thttp://127.0.0.1:7377\tthe default".to_owned(),
+        "kessl\tclient-token-file\t/own/client.token\tthe flag --client-token-file".to_owned(),
+    ];
+    assert_eq!((ran.exit, ran.err.as_str()), (0, ""), "{ran:?}");
+    assert_eq!(ran.out, lines.join("\n") + "\n");
+
+    let json = settings(&["--json"]).json();
+    assert_eq!(json.as_array().unwrap().len(), lines.len());
+    assert_eq!(
+        json[2],
+        json!({
+            "program": "kessl-server",
+            "name": "store",
+            "value": "memory:///",
+            "source": "file",
+            "file": config_file.to_string(),
+            "reason": null,
+            "variable": "KESSL_STORE",
+        })
+    );
+    assert_eq!(json[3]["source"], "variable");
+    assert_eq!(json[12]["source"], "default");
+    assert_eq!(json[13]["source"], "flag");
+}
+
+#[test]
+fn settings_prints_a_setting_with_no_value_and_the_reason() {
+    let home = Home::new();
+    let mut settings = home.kessl(&["settings"]);
+    settings.env_remove("XDG_DATA_HOME").env_remove("HOME");
+
+    let ran = run(&mut settings, "");
+
+    assert_eq!((ran.exit, ran.err.as_str()), (0, ""), "{ran:?}");
+    assert!(
+        ran.out
+            .contains("kessl-server\tstore\t\tno value: HOME is not set\n"),
+        "{ran:?}"
+    );
+    assert!(
+        ran.out
+            .contains("kessl\tserver\thttp://127.0.0.1:7377\tthe default\n")
+    );
+}
+
+#[test]
+fn the_config_file_in_the_folder_of_the_vault_finds_the_server_and_the_client_token() {
+    let home = Home::serving(&["default"]);
+    let token = home.read("default", "client.token");
+    let own = home.folder.path().join("own");
+    fs::create_dir(&own).unwrap();
+    let config = format!(
+        "server = \"{}\"\nclient-token-file = \"{}\"\n",
+        home.read("default", "server.address"),
+        home.vault_file("default", "client.token").display()
+    );
+    fs::write(own.join("config.toml"), config).unwrap();
+    let own = own.to_str().unwrap();
+    let in_own = |variable: &str, value: &str| {
+        let mut command = home.kessl(&["status", "--dir", own]);
+        command.env(variable, value);
+
+        run(&mut command, "")
+    };
+
+    assert_eq!(home.value(&["status", "--dir", own]), "unlocked\n");
+    let by_variable = run(
+        home.kessl(&["status"])
+            .env("XDG_CONFIG_HOME", "/no-config-home")
+            .env("KESSL_DIR", own),
+        "",
+    );
+    assert_eq!(by_variable.out, "unlocked\n", "{by_variable:?}");
+
+    let other_server = in_own("KESSL_SERVER", "http://127.0.0.1:1");
+    assert_eq!(other_server.exit, 7, "{other_server:?}");
+    let other_token_file = in_own("KESSL_CLIENT_TOKEN_FILE", "/no-folder/own.token");
+    assert_eq!(other_token_file.exit, 6, "{other_token_file:?}");
+    let token_in_variable = run(
+        home.kessl(&["status", "--dir", own])
+            .env("KESSL_CLIENT_TOKEN_FILE", "/no-folder/own.token")
+            .env("KESSL_TOKEN", &token),
+        "",
+    );
+    assert_eq!(token_in_variable.out, "unlocked\n", "{token_in_variable:?}");
+}
+
+#[test]
+fn a_config_file_with_a_mistake_is_a_usage_failure_that_names_the_file() {
+    let home = Home::new();
+    let config_file = home.vault_file("default", "config.toml");
+    fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    fs::write(&config_file, "sever = \"http://127.0.0.1:1\"\n").unwrap();
+
+    for command in ["status", "settings", "vault"] {
+        let refused = home.run(&[command, "--json"]);
+
+        assert_eq!((refused.exit, refused.out.as_str()), (2, ""), "{refused:?}");
+        assert_eq!(refused.error()["error"], "usage");
+        let message = refused.error()["message"].as_str().unwrap().to_owned();
+        assert!(
+            message.starts_with(config_file.to_str().unwrap()),
+            "{message}"
+        );
+        assert!(message.contains("`sever` is no setting"), "{message}");
+    }
+}
+
+#[test]
+fn the_flags_of_every_command_are_the_settings_of_the_client() {
+    for command in ["status", "settings"] {
+        let help = Command::new(KESSL)
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        let help = String::from_utf8(help.stdout).unwrap();
+
+        for setting in Setting::ALL {
+            let of_the_client = setting.programs().contains(&Program::Client);
+            let flag = format!("{} <", setting.flag());
+            assert_eq!(
+                help.contains(&flag),
+                of_the_client,
+                "{command} {flag}: {help}"
+            );
+        }
+    }
+
+    let help = Command::new(KESSL).arg("--help").output().unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("KESSL_<NAME>"), "{help}");
 }

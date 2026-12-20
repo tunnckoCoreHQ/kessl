@@ -1,8 +1,10 @@
 //! `init` and `run` of the real binary on this machine.
 
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +13,7 @@ use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
+use kessl_settings::{Program, Setting};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -32,15 +35,28 @@ impl Drop for Running {
     }
 }
 
-/// Starts the server of this command on a free port, and waits until it listens.
-fn serve(mut command: Command) -> Running {
+/// An address of this machine with a free port.
+fn free_address() -> String {
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let address = format!("127.0.0.1:{port}");
-    let process = command.args(["--listen", &address]).spawn().unwrap();
+
+    format!("127.0.0.1:{port}")
+}
+
+/// Starts the server of this command on a free port, and waits until it listens.
+fn serve(mut command: Command) -> Running {
+    let address = free_address();
+    command.args(["--listen", &address]);
+
+    serve_on(command, address)
+}
+
+/// Starts the server of this command, and waits until it listens on the address.
+fn serve_on(mut command: Command, address: String) -> Running {
+    let process = command.spawn().unwrap();
     let running = Running { process, address };
 
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -180,7 +196,7 @@ impl Home {
     }
 
     /// One command of the binary, with the XDG folders of this home, no key protection, the PIN in
-    /// the variable, and no idle lock.
+    /// the variable, no idle lock, and no other variable of a setting from the test run.
     fn command(&self, name: &str) -> Command {
         let path = env::var_os("PATH").unwrap();
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
@@ -190,7 +206,11 @@ impl Home {
             .arg(name)
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.data())
-            .env("PATH", env::join_paths(folders).unwrap())
+            .env("PATH", env::join_paths(folders).unwrap());
+        for setting in Setting::ALL {
+            command.env_remove(setting.variable());
+        }
+        command
             .env("KESSL_PIN", PIN)
             .env("KESSL_LOCK_AFTER", "never");
 
@@ -572,7 +592,7 @@ fn run_refuses_an_idle_time_that_it_cannot_read_and_makes_no_vault() {
             .output()
             .unwrap();
         let reason = String::from_utf8_lossy(&by_flag.stderr);
-        assert_eq!(by_flag.status.code(), Some(2), "{idle_time:?}: {reason}");
+        assert_eq!(by_flag.status.code(), Some(1), "{idle_time:?}: {reason}");
         assert!(reason.contains("--lock-after"), "{idle_time:?}: {reason}");
     }
 
@@ -1002,4 +1022,157 @@ fn a_client_that_gives_up_takes_the_pinentry_program_away() {
 
     assert_eq!(entries, (200, "[]".to_owned()));
     assert_eq!(pinentry.runs().len(), 2, "the next request asks at once");
+}
+
+#[test]
+fn the_address_to_listen_on_comes_from_the_flag_then_the_variable_then_the_config_file() {
+    let home = Home::new();
+    home.init(&[]);
+    let dir = home.config().join("kessl/default");
+    let (of_file, of_variable, of_flag) = (free_address(), free_address(), free_address());
+    fs::write(dir.join("config.toml"), format!("listen = \"{of_file}\"\n")).unwrap();
+
+    let by_file = serve_on(home.command("run"), of_file.clone());
+    assert_eq!(
+        written_address(&dir.join("server.address")),
+        format!("http://{of_file}\n")
+    );
+    drop(by_file);
+
+    let mut command = home.command("run");
+    command.env("KESSL_LISTEN", &of_variable);
+    let by_variable = serve_on(command, of_variable.clone());
+    assert!(TcpStream::connect(&of_file).is_err());
+    drop(by_variable);
+
+    let mut command = home.command("run");
+    command
+        .env("KESSL_LISTEN", &of_variable)
+        .args(["--listen", &of_flag]);
+    let _by_flag = serve_on(command, of_flag);
+    assert!(TcpStream::connect(&of_variable).is_err());
+    assert!(TcpStream::connect(&of_file).is_err());
+}
+
+#[test]
+fn init_and_run_take_the_folder_from_the_variable_and_the_storage_from_its_config_file() {
+    let home = Home::new();
+    let own = home.folder.path().join("own");
+    let stored = home.folder.path().join("stored");
+    fs::create_dir(&own).unwrap();
+    let config = format!("store = \"file://{}\"\n", stored.display());
+    fs::write(own.join("config.toml"), config).unwrap();
+
+    let init = home
+        .command("init")
+        .env("KESSL_DIR", &own)
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    assert!(own.join("server.key").is_file());
+    assert!(stored.join("vault/meta.age").is_file());
+    assert!(!home.config().exists());
+    assert!(!home.data().exists());
+
+    let mut command = home.command("run");
+    command.env("KESSL_DIR", &own);
+    let server = serve(command);
+    let client_token = fs::read_to_string(own.join("client.token")).unwrap();
+    assert_eq!(status_of(&server, &client_token), r#"{"locked":false}"#);
+}
+
+#[test]
+fn init_takes_the_vault_and_the_storage_from_their_variables_before_the_config_file() {
+    let home = Home::new();
+    let work = home.config().join("kessl/work");
+    let of_file = home.folder.path().join("of-the-file");
+    let of_variable = home.folder.path().join("of-the-variable");
+    fs::create_dir_all(&work).unwrap();
+    let config = format!("store = \"file://{}\"\n", of_file.display());
+    fs::write(work.join("config.toml"), config).unwrap();
+
+    let init = home
+        .command("init")
+        .env("KESSL_VAULT", "work")
+        .env("KESSL_STORE", format!("file://{}", of_variable.display()))
+        .output()
+        .unwrap();
+
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    assert!(work.join("server.key").is_file());
+    assert!(of_variable.join("vault/meta.age").is_file());
+    assert!(!of_file.exists());
+    assert!(!home.config().join("kessl/default").exists());
+}
+
+#[test]
+fn a_config_file_with_a_mistake_stops_the_server_and_the_error_names_the_file() {
+    let home = Home::new();
+    home.init(&[]);
+    let config_file = home.config().join("kessl/default/config.toml");
+
+    for (text, mistake) in [
+        ("lsiten = \"127.0.0.1:1\"\n", "`lsiten` is no setting"),
+        ("pin = \"1234\"\n", "`pin` is no setting"),
+        ("vault = \"work\"\n", "`vault` finds this file"),
+        ("listen = [\"127.0.0.1:1\"]\n", "`listen` is a list"),
+        ("listen = \"nowhere\"\n", "gives \"nowhere\" for `listen`"),
+        ("store = \"no-scheme\"\n", "gives \"no-scheme\" for `store`"),
+    ] {
+        fs::write(&config_file, text).unwrap();
+
+        let run = home.command("run").output().unwrap();
+
+        let reason = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{text}");
+        assert!(reason.contains(mistake), "{text}: {reason}");
+        assert!(
+            reason.contains(config_file.to_str().unwrap()),
+            "{text}: {reason}"
+        );
+    }
+}
+
+#[test]
+fn the_flags_of_run_are_the_settings_of_the_server() {
+    let help = Command::new(BINARY)
+        .args(["run", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+
+    for setting in Setting::ALL {
+        let of_the_server = setting.programs().contains(&Program::Server);
+        let flag = format!("{} <", setting.flag());
+        assert_eq!(help.contains(&flag), of_the_server, "{flag}: {help}");
+    }
+    assert!(help.contains("KESSL_<NAME>"), "{help}");
+}
+
+#[test]
+fn a_home_variable_that_is_no_text_stops_the_server_and_makes_no_folder() {
+    let home = Home::new();
+    let no_text = OsStr::from_bytes(b"/tmp/no-text-\xff");
+
+    let init = home
+        .command("init")
+        .env("XDG_CONFIG_HOME", no_text)
+        .output()
+        .unwrap();
+
+    let reason = String::from_utf8_lossy(&init.stderr);
+    assert!(!init.status.success());
+    assert!(
+        reason.contains("the variable XDG_CONFIG_HOME is no UTF-8 text"),
+        "{reason}"
+    );
+    assert!(!home.data().exists());
 }

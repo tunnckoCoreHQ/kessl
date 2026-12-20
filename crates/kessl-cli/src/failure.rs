@@ -43,3 +43,10 @@ impl Failure {
         error
     }
 }
+
+/// A setting that the client cannot take is a usage failure.
+impl From<kessl_settings::Error> for Failure {
+    fn from(error: kessl_settings::Error) -> Self {
+        Self::usage(error.to_string())
+    }
+}

@@ -11,39 +11,42 @@ mod settings;
 
 use std::env;
 use std::io::{self, IsTerminal};
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use kessl_settings::{Environment, Machine, Program, Setting, Source};
 use serde_json::{Value, json};
 
 use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, USAGE};
 use crate::server::{Send, Server, encoded};
-use crate::settings::{Source, VaultChoice};
 
 const PIN_VARIABLE: &str = "KESSL_PIN";
 
 /// The client of kessl: it asks a running server, and every command works in a pipe
 #[derive(Parser)]
-#[command(name = "kessl", version, about)]
+#[command(name = "kessl", version, about, after_help = kessl_settings::HELP)]
 struct Cli {
     /// Answer with JSON, and report an error as JSON
     #[arg(long, global = true)]
     json: bool,
 
-    /// The name of the vault [default: $KESSL_VAULT, then a file .kessl from here upward, then default]
+    /// The name of the vault [default: a file .kessl from here upward, then default]
     #[arg(long, global = true)]
     vault: Option<String>,
 
-    /// The address of the server [default: $KESSL_SERVER, then the file server.address of the vault, then http://127.0.0.1:7377]
+    /// The folder of the vault: config.toml and the client token file [default: $XDG_CONFIG_HOME/kessl/<VAULT>]
+    #[arg(long, global = true)]
+    dir: Option<String>,
+
+    /// The address of the server [default: the file server.address of the vault, then http://127.0.0.1:7377]
     #[arg(long, global = true)]
     server: Option<String>,
 
-    /// The file that holds the client token [default: $KESSL_TOKEN holds the token, then $XDG_CONFIG_HOME/kessl/<VAULT>/client.token]
+    /// The file that holds the client token, for when $KESSL_TOKEN holds none [default: client.token in the folder of the vault]
     #[arg(long, global = true)]
-    token_file: Option<PathBuf>,
+    client_token_file: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -90,6 +93,8 @@ enum Commands {
     Gen(RecipeFlags),
     /// Print which vault the client uses and why
     Vault,
+    /// Print every setting of each of the three programs, with its value and the place it came from
+    Settings,
 }
 
 /// The kind of the secret on the standard input, and the fields that the kind needs.
@@ -223,13 +228,24 @@ fn report(failure: &Failure, as_json: bool) {
 }
 
 fn run(cli: Cli) -> Result<Answer, Failure> {
-    let vault = settings::choose_vault(cli.vault)?;
-    if let Commands::Vault = cli.command {
-        return Ok(which_vault(vault));
+    let flags = [
+        (Setting::Vault, cli.vault),
+        (Setting::Dir, cli.dir),
+        (Setting::Server, cli.server),
+        (Setting::ClientTokenFile, cli.client_token_file),
+    ];
+    let environment = Environment::of_process()?;
+    if let Commands::Settings = cli.command {
+        return every_setting(&flags, &environment);
     }
 
-    let address = settings::server_address(cli.server, &vault.name);
-    let client_token = settings::client_token(cli.token_file, &vault.name)?;
+    let settings = Machine::load(Program::Client, flags, environment)?;
+    if let Commands::Vault = cli.command {
+        return Ok(which_vault(settings.vault()));
+    }
+
+    let address = settings.get(Setting::Server)?.text;
+    let client_token = settings::client_token(&settings)?;
     let server = Server::new(address, &client_token);
 
     match cli.command {
@@ -248,21 +264,84 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
             length,
         } => derive(&server, &entry, &context, length),
         Commands::Gen(flags) => generate(&server, flags),
-        Commands::Vault => unreachable!("the command `vault` asks no server"),
+        Commands::Vault | Commands::Settings => unreachable!("the command asks no server"),
     }
 }
 
-fn which_vault(vault: VaultChoice) -> Answer {
-    let (source, why, file) = match vault.source {
-        Source::Flag => ("flag", "the flag --vault".to_owned(), None),
-        Source::Variable => ("variable", "the variable KESSL_VAULT".to_owned(), None),
-        Source::File(file) => ("file", format!("the file {}", file.display()), Some(file)),
-        Source::Default => ("default", "the default".to_owned(), None),
-    };
+fn which_vault(vault: &kessl_settings::Value) -> Answer {
+    let (source, file) = source_as_json(&vault.source);
 
     Answer {
-        text: format!("{}\t{why}", vault.name),
-        json: json!({"vault": vault.name, "source": source, "file": file}),
+        text: format!("{}\t{}", vault.text, vault.place()),
+        json: json!({"vault": vault.text, "source": source, "file": file}),
+    }
+}
+
+/// Every setting of each of the three programs, as a program that starts here with these flags
+/// takes it: one line for each, with the program, the name, the value, and the place that gave
+/// the value. The server and the bridge are apart from the client, because each program finds
+/// its own vault name and its own folder.
+fn every_setting(
+    flags: &[(Setting, Option<String>)],
+    environment: &Environment,
+) -> Result<Answer, Failure> {
+    let mut lines = Vec::new();
+    let mut json = Vec::new();
+
+    for program in Program::ALL {
+        let settings = Machine::load(program, flags.to_vec(), environment.clone())?;
+
+        for (setting, value) in settings.every() {
+            let (text, place, source, file, reason) = match &value {
+                Ok(value) => {
+                    let (source, file) = source_as_json(&value.source);
+
+                    (Some(value.text.as_str()), value.place(), source, file, None)
+                }
+                Err(reason) => {
+                    let reason = reason.to_string();
+
+                    (
+                        None,
+                        format!("no value: {reason}"),
+                        "none",
+                        None,
+                        Some(reason),
+                    )
+                }
+            };
+
+            lines.push(format!(
+                "{}\t{}\t{}\t{place}",
+                program.name(),
+                setting.name(),
+                text.unwrap_or_default()
+            ));
+            json.push(json!({
+                "program": program.name(),
+                "name": setting.name(),
+                "value": text,
+                "source": source,
+                "file": file,
+                "reason": reason,
+                "variable": setting.variable(),
+            }));
+        }
+    }
+
+    Ok(Answer {
+        text: lines.join("\n"),
+        json: Value::Array(json),
+    })
+}
+
+/// The place of a value for `--json`: one word, and the file when a file gave the value.
+fn source_as_json(source: &Source) -> (&'static str, Option<&std::path::Path>) {
+    match source {
+        Source::Flag => ("flag", None),
+        Source::Variable => ("variable", None),
+        Source::File(file) => ("file", Some(file)),
+        Source::Default => ("default", None),
     }
 }
 

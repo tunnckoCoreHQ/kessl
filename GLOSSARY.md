@@ -109,6 +109,16 @@ _Avoid_: Timeout, TTL, session
 The lock that a server gives itself when its idle time is over.
 _Avoid_: Auto-lock, timeout
 
+### Settings
+
+**Setting**:
+A value that tells a part where a thing is or how to run, such as the address that a server listens on. It comes from a flag, a variable, the config file, or its default. A secret is never a setting.
+_Avoid_: Option, preference, parameter
+
+**Config file**:
+The file in the folder of a vault that gives settings by their names. Each part takes only its own settings from it.
+_Avoid_: Settings file, rc file, dotfile
+
 ### Using entries
 
 **Use**:

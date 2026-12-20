@@ -80,8 +80,9 @@ Run every command in the folder `crates/kessl-worker`.
 
 The Worker has the HTTP API of every server, which the page [api.md](api.md) gives. Each client takes the address of the Worker and its token:
 
-- The client `kessl` takes the address from `--server` or `KESSL_SERVER`, and the client token from `KESSL_TOKEN` or the file of `--token-file`.
-- The bridge `kessl-bridge` takes the address from `--server`, and the bridge token from the file of `--token-file`.
+- The client `kessl` takes the address from the setting `server`, and the client token from `KESSL_TOKEN` or the file of the setting `client-token-file`.
+- The bridge `kessl-bridge` takes the address from the setting `server`, and the bridge token from the file of the setting `bridge-token-file`.
+- Each setting comes from its flag, its variable, or the key of the same name in `config.toml`. So a client folder with `server = "https://kessl.example.workers.dev"` in its `config.toml` needs no flag. The page [settings.md](settings.md) gives the settings.
 
 ## How the server differs on this host
 
@@ -114,3 +115,4 @@ Nothing in the repo deploys to Cloudflare, and nobody has measured the Worker th
 ## Changes Log
 
 - 2026-12-20: First version.
+- 2026-12-20: The clients take the address and the token file from their settings.
