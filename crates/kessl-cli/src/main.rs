@@ -24,9 +24,9 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kessl_core::api::{
-    self, ClientAccess, Code, Derivation, DerivedKey, ErrorCode, Generated, Listed, MadeServiceKey,
-    NewClient, NewEntry, NewServiceKey, PairingCode, Replacement, ShownEntry, ShownSecret, Status,
-    Unlock,
+    self, ClientAccess, Derivation, DerivedKey, ErrorCode, Generated, ListedEntry, MadeServiceKey,
+    NewClient, NewEntry, NewServiceKey, NextCode, PairingCode, Replacement, ShownEntry,
+    ShownSecret, Status, Unlock,
 };
 use kessl_core::client::{Address, Client, Connection, Pairing};
 use kessl_core::settings::{Environment, Machine, Program, Setting, Source};
@@ -745,7 +745,7 @@ fn list(server: &Connection, site: Option<String>) -> Result<Answer, Failure> {
         Some(site) => format!("/v1/entries?site={}", encoded(&site)),
         None => "/v1/entries".to_owned(),
     };
-    let entries: Vec<Listed> = server.get(&path)?;
+    let entries: Vec<ListedEntry> = server.get(&path)?;
 
     let lines: Vec<String> = entries
         .iter()
@@ -786,7 +786,7 @@ fn show(server: &Connection, name: &str, as_json: bool) -> Result<Answer, Failur
 /// The one field of a secret that `show` prints, and that `add` and `set` read: the text, the
 /// key, the password, or the bytes in base64. A passkey that the server shows has none.
 fn value_of(secret: &ShownSecret) -> Option<String> {
-    let ShownSecret::Value(secret) = secret else {
+    let ShownSecret::Secret(secret) = secret else {
         return None;
     };
 
@@ -810,7 +810,7 @@ fn add(server: &Connection, name: &str, fields: Fields, as_json: bool) -> Result
         name: name.to_owned(),
         secret,
     };
-    let entry: Listed = server.post("/v1/entries", &body)?;
+    let entry: ListedEntry = server.post("/v1/entries", &body)?;
 
     Ok(Answer {
         text: entry.id.clone(),
@@ -826,7 +826,7 @@ fn set(server: &Connection, name: &str, fields: Fields, as_json: bool) -> Result
         name: found.name.clone(),
         secret,
     };
-    let entry: Listed = server.put(&entry_path(&found), &body)?;
+    let entry: ListedEntry = server.put(&entry_path(&found), &body)?;
 
     Ok(Answer {
         text: String::new(),
@@ -847,7 +847,7 @@ fn remove(server: &Connection, name: &str) -> Result<Answer, Failure> {
 fn code(server: &Connection, name: &str) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
     let path = format!("{}/code", entry_path(&found));
-    let answer: Code = server.post_empty(&path)?;
+    let answer: NextCode = server.post_empty(&path)?;
 
     Ok(Answer {
         text: answer.code.clone(),
@@ -955,7 +955,7 @@ fn site_and_name(text: &str) -> Result<(&str, &str), Failure> {
     }
 }
 
-fn entry_path(entry: &Listed) -> String {
+fn entry_path(entry: &ListedEntry) -> String {
     format!(
         "/v1/entries/{}/{}",
         encoded(&entry.site),
@@ -964,16 +964,16 @@ fn entry_path(entry: &Listed) -> String {
 }
 
 /// The entry of `<site>/<name>` or of `<site>/<id>`, without its secret.
-fn find_entry(server: &Connection, text: &str) -> Result<Listed, Failure> {
+fn find_entry(server: &Connection, text: &str) -> Result<ListedEntry, Failure> {
     let (site, name) = site_and_name(text)?;
     let path = format!("/v1/entries?site={}", encoded(site));
-    let entries: Vec<Listed> = server.get(&path)?;
+    let entries: Vec<ListedEntry> = server.get(&path)?;
 
     if let Some(entry) = entries.iter().find(|entry| entry.id == name) {
         return Ok(entry.clone());
     }
 
-    let named: Vec<&Listed> = entries.iter().filter(|entry| entry.name == name).collect();
+    let named: Vec<&ListedEntry> = entries.iter().filter(|entry| entry.name == name).collect();
     match named.as_slice() {
         [] => {
             let reason = format!("the vault holds no entry {text}");
@@ -1060,11 +1060,15 @@ fn secret_from_input(fields: Fields, as_json: bool) -> Result<Value, Failure> {
             counter: fields.counter.unwrap_or(0),
             algorithm,
         },
-        Kind::Passkey => Secret::Passkey {
-            credential: bytes_of(value, "a credential")?,
+        // A text that is no base64 of the bytes goes to the server as it came, and the server
+        // refuses it, as it refuses every secret that it cannot read.
+        Kind::Passkey => match bytes_of(value) {
+            Some(credential) => Secret::Passkey { credential },
+            None => return Ok(json!({"kind": "passkey", "credential": value})),
         },
-        Kind::Seed => Secret::Seed {
-            seed: bytes_of(value, "a seed of 32 bytes")?,
+        Kind::Seed => match bytes_of(value) {
+            Some(seed) => Secret::Seed { seed },
+            None => return Ok(json!({"kind": "seed", "seed": value})),
         },
     };
 
@@ -1072,12 +1076,10 @@ fn secret_from_input(fields: Fields, as_json: bool) -> Result<Value, Failure> {
 }
 
 /// The bytes of a value in base64, as `show` prints them.
-fn bytes_of<T: TryFrom<Vec<u8>>>(value: &str, what: &str) -> Result<T, Failure> {
-    BASE64_STANDARD
-        .decode(value)
-        .ok()
-        .and_then(|bytes| T::try_from(bytes).ok())
-        .ok_or_else(|| Failure::usage(format!("the standard input is no base64 of {what}")))
+fn bytes_of<T: TryFrom<Vec<u8>>>(value: &str) -> Option<T> {
+    let bytes = BASE64_STANDARD.decode(value).ok()?;
+
+    T::try_from(bytes).ok()
 }
 
 /// The body of `POST /v1/generate` for the flags of `gen`.

@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::vault::{Access, Entry, Secret, ServiceKey};
 
@@ -80,7 +80,7 @@ pub struct Status {
 
 /// An entry as a list shows it: without its secret, and with the kind of the secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Listed {
+pub struct ListedEntry {
     pub id: String,
     pub site: String,
     pub name: String,
@@ -89,7 +89,7 @@ pub struct Listed {
     pub updated: u64,
 }
 
-impl Listed {
+impl ListedEntry {
     pub fn of(entry: &Entry) -> Self {
         Self {
             id: entry.id.clone(),
@@ -130,7 +130,7 @@ impl ShownEntry {
     pub fn of(entry: Entry) -> Self {
         let secret = match entry.secret {
             Secret::Passkey { .. } => ShownSecret::Passkey(OnlyKind::Passkey),
-            secret => ShownSecret::Value(secret),
+            secret => ShownSecret::Secret(secret),
         };
 
         Self {
@@ -144,16 +144,16 @@ impl ShownEntry {
     }
 }
 
-/// The secret of an entry as the server shows it: every kind with its value, but a passkey with
-/// its kind alone, because the server never gives a credential.
+/// The secret of an entry as the server shows it: every kind with all its fields, but a passkey
+/// with its kind alone, because the server never gives a credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ShownSecret {
-    Value(Secret),
+    Secret(Secret),
     Passkey(OnlyKind),
 }
 
-/// A kind with no value: `{"kind": "passkey"}`.
+/// A kind with no other field: `{"kind": "passkey"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OnlyKind {
@@ -162,7 +162,7 @@ pub enum OnlyKind {
 
 /// The answer of `POST /v1/entries/{site}/{id}/code`: the next code of a `totp` or `hotp` entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Code {
+pub struct NextCode {
     pub code: String,
 }
 
@@ -248,14 +248,24 @@ pub struct MadeVault {
 
 /// The body of every error answer: `{"error": "<code>", "message": "<text>"}`.
 ///
-/// A field that an answer does not have is empty, because a proxy or another server can answer
-/// with no such body.
+/// A field that an answer does not have, or that is no text, is empty, because a proxy or another
+/// server can answer with no such body.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ErrorBody {
     /// The code of the error, which [`ErrorCode::as_str`] gives for a server of kessl.
+    #[serde(deserialize_with = "text_or_empty")]
     pub error: String,
+    #[serde(deserialize_with = "text_or_empty")]
     pub message: String,
+}
+
+/// The text of a JSON string, or an empty text for every other JSON value.
+fn text_or_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(text),
+        _ => Ok(String::new()),
+    }
 }
 
 impl ErrorBody {

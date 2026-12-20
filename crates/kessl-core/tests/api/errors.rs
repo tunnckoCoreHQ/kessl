@@ -17,6 +17,12 @@ fn an_error_body_of_another_server_leaves_out_what_it_does_not_have() {
 
     assert_eq!(body.error, "wrong_token");
     assert_eq!(body.message, "");
+
+    let body: ErrorBody = serde_json::from_value(json!({"error": null, "message": 5})).unwrap();
+    assert_eq!(body, ErrorBody::default());
+    let body: ErrorBody = serde_json::from_value(json!({"error": "x", "message": [1]})).unwrap();
+    assert_eq!((body.error.as_str(), body.message.as_str()), ("x", ""));
+
     assert!(serde_json::from_str::<ErrorBody>("no JSON").is_err());
 }
 

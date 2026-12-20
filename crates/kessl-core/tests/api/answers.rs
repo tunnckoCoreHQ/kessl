@@ -1,6 +1,6 @@
 use kessl_core::api::{
-    Client, ClientAccess, Code, DerivedKey, Generated, Listed, MadeServiceKey, MadeVault, OnlyKind,
-    Paired, PairingCode, ShownEntry, ShownSecret, Status,
+    Client, ClientAccess, DerivedKey, Generated, ListedEntry, MadeServiceKey, MadeVault, NextCode,
+    OnlyKind, Paired, PairingCode, ShownEntry, ShownSecret, Status,
 };
 use kessl_core::vault::{Access, Entry, Secret, ServiceKey};
 use serde_json::json;
@@ -63,7 +63,7 @@ fn the_status_gives_the_time_of_the_idle_lock_only_when_there_is_one() {
 #[test]
 fn a_listed_entry_has_the_kind_of_its_secret_and_no_secret() {
     for (secret, json) in every_kind() {
-        let listed = Listed::of(&entry(secret));
+        let listed = ListedEntry::of(&entry(secret));
 
         round_trip(
             listed,
@@ -88,7 +88,7 @@ fn a_shown_entry_has_its_secret_but_a_passkey_shows_only_its_kind() {
                 ShownSecret::Passkey(OnlyKind::Passkey),
                 json!({"kind": "passkey"}),
             ),
-            secret => (ShownSecret::Value(secret), json),
+            secret => (ShownSecret::Secret(secret), json),
         };
 
         assert_eq!(shown.secret, expected_secret);
@@ -109,7 +109,7 @@ fn a_shown_entry_has_its_secret_but_a_passkey_shows_only_its_kind() {
 #[test]
 fn a_code_a_derived_key_and_a_generated_value_are_one_field_each() {
     round_trip(
-        Code {
+        NextCode {
             code: "755224".to_owned(),
         },
         json!({"code": "755224"}),

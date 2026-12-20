@@ -44,6 +44,6 @@ The code is in [[crates/kessl-core/src/api.rs]], and its tests turn each body to
 - The module builds for WebAssembly, because the Worker answers `POST /v1/init` and its errors with the same types.
 - The route table stays in the server, in [[server#The route table]]. The access of a route is a decision of the server, and no client checks it.
 - Each error code gives its HTTP status, so a handler names only the code, and two handlers cannot send one code with two statuses.
-- A client reads an error body field by field, because a proxy or another server can answer with no such body. A field that is not there takes the status as its message, or `failed` as its code.
+- A client reads an error body field by field, because a proxy or another server can answer with no such body. A field that is not there, or that is no text, takes the status as its message, or `failed` as its code.
 - An answer that a client cannot read is an error that quotes no part of the answer, because an answer can hold a secret.
-- The CLI passes on a secret that comes as JSON as it came, so the server stays the one that checks it. The flags of a kind build a `Secret`, so the fields of each kind have one owner.
+- The CLI passes on a secret that comes as JSON as it came, so the server stays the one that checks it. The flags of a kind build a `Secret`, so the fields of each kind have one owner. A credential or a seed that is no base64 goes to the server as it came, so the server refuses it as it refuses every other secret.

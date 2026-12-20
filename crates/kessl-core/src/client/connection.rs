@@ -284,6 +284,7 @@ pub(crate) fn exchange<A: DeserializeOwned>(
     })
 }
 
+// @lat: [[overview#The contract of the HTTP API]]
 /// The error of an answer with a status other than `2xx`: the code and the message of its body,
 /// or the status alone for a field that the body does not have.
 fn refused(status: u16, text: &str) -> Error {

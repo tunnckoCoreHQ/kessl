@@ -430,6 +430,25 @@ fn a_passkey_that_is_no_credential_is_refused_by_the_server() {
 }
 
 #[test]
+fn a_secret_of_bytes_that_is_no_base64_is_refused_by_the_server() {
+    let home = Home::serving(&["default"]);
+
+    for (kind, value) in [("passkey", "no base64"), ("seed", "oQEC/w==")] {
+        let refused = run(
+            &mut home.kessl(&["add", "example.com/key", "--kind", kind]),
+            value,
+        );
+
+        assert_eq!(refused.exit, 1, "{kind}: {refused:?}");
+        assert!(
+            refused.err.contains("not what the route takes"),
+            "{kind}: {refused:?}"
+        );
+    }
+    assert_eq!(home.value(&["ls"]), "");
+}
+
+#[test]
 fn code_gives_the_next_code_of_a_totp_and_a_hotp_entry() {
     let home = Home::serving(&["default"]);
 

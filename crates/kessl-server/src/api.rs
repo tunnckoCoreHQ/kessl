@@ -12,9 +12,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::{Json, Router};
 use kessl_core::api::{
-    Client, ClientAccess, Code, Derivation, DerivedKey, ErrorBody, ErrorCode, Generated, Listed,
-    MadeServiceKey, NewClient, NewEntry, NewServiceKey, Pair, Paired, PairingCode, Replacement,
-    ShownEntry, Status, Unlock,
+    Client, ClientAccess, Derivation, DerivedKey, ErrorBody, ErrorCode, Generated, ListedEntry,
+    MadeServiceKey, NewClient, NewEntry, NewServiceKey, NextCode, Pair, Paired, PairingCode,
+    Replacement, ShownEntry, Status, Unlock,
 };
 use kessl_core::vault::{Access, Entry, Recipe, Secret, ServiceKey};
 #[cfg(feature = "passkey")]
@@ -415,7 +415,7 @@ async fn list_entries(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
     Query(filter): Query<Filter>,
-) -> Result<Json<Vec<Listed>>, ApiError> {
+) -> Result<Json<Vec<ListedEntry>>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
     let entries = match filter.site {
@@ -424,14 +424,14 @@ async fn list_entries(
     };
     server.used_by(&bearer);
 
-    Ok(Json(entries.iter().map(Listed::of).collect()))
+    Ok(Json(entries.iter().map(ListedEntry::of).collect()))
 }
 
 async fn add_entry(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
     body: Bytes,
-) -> Result<(StatusCode, Json<Listed>), ApiError> {
+) -> Result<(StatusCode, Json<ListedEntry>), ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let new: NewEntry = read_json(&body)?;
 
@@ -442,7 +442,7 @@ async fn add_entry(
     vault.put(&entry).await?;
     server.used_by(&bearer);
 
-    Ok((StatusCode::CREATED, Json(Listed::of(&entry))))
+    Ok((StatusCode::CREATED, Json(ListedEntry::of(&entry))))
 }
 
 async fn get_entry(
@@ -463,7 +463,7 @@ async fn replace_entry(
     Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
     body: Bytes,
-) -> Result<Json<Listed>, ApiError> {
+) -> Result<Json<ListedEntry>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let replacement: Replacement = read_json(&body)?;
     let id_of_passkey = passkey_id(&site, &replacement.secret)?;
@@ -488,7 +488,7 @@ async fn replace_entry(
     };
     server.used_by(&bearer);
 
-    Ok(Json(Listed::of(&entry)))
+    Ok(Json(ListedEntry::of(&entry)))
 }
 
 async fn delete_entry(
@@ -508,13 +508,13 @@ async fn next_code(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
-) -> Result<Json<Code>, ApiError> {
+) -> Result<Json<NextCode>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
     let code = vault.code(&site, &id, server.now()).await?;
     server.used_by(&bearer);
 
-    Ok(Json(Code { code }))
+    Ok(Json(NextCode { code }))
 }
 
 async fn derive_key(
