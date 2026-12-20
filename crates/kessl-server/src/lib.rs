@@ -1,9 +1,11 @@
 //! The server of kessl: the router, the locked and unlocked state, the paired clients, and the
-//! passkey logic.
+//! passkey logic. On `wasm32-unknown-unknown`, it also holds the startup of the Worker.
 
 mod api;
 mod clients;
 mod clock;
+#[cfg(target_arch = "wasm32")]
+mod cloudflare;
 pub mod passkey;
 mod prompt;
 mod protection;

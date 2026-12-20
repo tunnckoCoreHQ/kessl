@@ -19,12 +19,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI also runs the job `wasm`, which checks that `kessl-core` and the library of `kessl-server` compile for WebAssembly. It needs `rustup target add wasm32-unknown-unknown`. The page [webassembly.md](webassembly.md) says what compiles for that target.
+CI also runs the job `wasm`, which checks that `kessl-core` and the library of `kessl-server` compile for WebAssembly. On that target, the library of the server holds the Worker, so the job runs clippy on it. It needs `rustup target add wasm32-unknown-unknown`. The page [webassembly.md](webassembly.md) says what compiles for that target.
 
 ```sh
 cargo check -p kessl-core --target wasm32-unknown-unknown
 cargo check -p kessl-core --target wasm32-unknown-unknown --features s3
-cargo check -p kessl-server --lib --target wasm32-unknown-unknown
+cargo clippy -p kessl-server --lib --target wasm32-unknown-unknown -- -D warnings
 ```
 
 ## Testing
@@ -40,6 +40,7 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 | `crates/kessl-server/tests/clients.rs` | A key protection and a clock of the test, the storage `memory:///`, `Clients` on the same storage in the place of the owner at the server binary, and a router for each `Via` |
 | `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing. The tests reach the server over the socket of its vault, and each test pairs its client there with `kessl_core::client::pair_here`. One test reads `/proc` to see that the server listens on a TCP address only with `--listen`. The tests of the prompt give `--pinentry` a script of the test, which answers `GETPIN` with the lines of a file. |
 | `crates/kessl-server/tests/chain.rs` | The binary `kessl-server` on a temp folder with the same `systemd-creds` of the test, the loop of the bridge on a `Device` in memory, and CTAPHID packets that the test builds as Chromium 159.0.8154.107 sends them. Its tests are the only ones that run the server and the bridge together. |
+| `crates/kessl-server/tests/worker.rs` | `wrangler dev`: the Worker on the local Workers runtime, with its R2 bucket and its Durable Object in a temp folder, and HTTP requests in the place of the clients. See [workers.md](workers.md). |
 | `crates/kessl-cli/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http`, over TCP. The tests of the flags run `kessl bridge` with no pairing, or with a token file that is not there, so it stops before it makes a device. The tests of `kessl bridge pair` give it a temp config folder. |
 | `crates/kessl-core/tests/client/socket.rs` | A fake server on `tiny_http` that listens on a Unix socket in a temp folder, a listener that accepts nothing for the timeout, and a listener that sees when a shutdown of the agent closes its connection |
 | `crates/kessl-cli/tests/bridge_proxy.rs` | A fake server and a listener in the place of an HTTP proxy, against the bridge. The test sets the proxy variables of its own process, so it has a file of its own. |
@@ -47,12 +48,13 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 
 The tests that run the binary `kessl-server` give the PIN in the variable `KESSL_PIN` or with a pinentry program of the test, and a new PIN in `KESSL_NEW_PIN`, so no test needs a terminal. No test covers the questions for the PIN and for the recovery key in a terminal.
 
-Three tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test -- --ignored <name>`.
+Four tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test -- --ignored <name>`.
 
 | Test | What it needs |
 |------|---------------|
 | `the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets` in `crates/kessl-cli/tests/bridge.rs` | `/dev/uhid`, and read and write access to the hidraw device of the security key |
 | `init_then_run_serve_a_vault_in_a_temp_folder` in `crates/kessl-server/tests/machine.rs` | `systemd-creds` for the user, with a TPM |
+| `a_worker_makes_its_vault_with_a_first_pairing_url_and_keeps_a_passkey_and_a_note` in `crates/kessl-server/tests/worker.rs` | `wrangler` and `worker-build` on the `PATH`, and the target `wasm32-unknown-unknown` |
 | The S3 test in `crates/kessl-core/tests/vault/storage.rs` | A storage with the S3 API: `KESSL_TEST_S3_URL` is its URL, and the `AWS_*` variables are its settings |
 
 ## Merging
@@ -80,7 +82,6 @@ A changeset is one Markdown file in `.sampo/changesets/`. It names the crates wi
 cargo/kessl-cli: patch
 cargo/kessl-core: patch
 cargo/kessl-server: patch
-cargo/kessl-worker: patch
 ---
 
 The command `kessl ls` sorts the entries by site.

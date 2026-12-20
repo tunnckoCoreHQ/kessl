@@ -11,7 +11,7 @@ nix build .#kessl .#kessl-server
 nix run .#kessl-server -- --help
 ```
 
-- The file `nix/package.nix` builds one crate of the workspace from `Cargo.lock`. It runs no tests, because CI runs them, and it builds the server without the cargo feature `s3`.
+- The file `nix/package.nix` builds the binary of one crate of the workspace from `Cargo.lock`. It builds with `--bins`, because the library of the server is also a `cdylib` for the Worker. Without the flag, cargo puts that shared library beside the binary, and the package gets it in `lib/`. It runs no tests, because CI runs them, and it builds the server without the cargo feature `s3`.
 - The input `nixpkgs` is `nixos-unstable`. The workspace needs Rust 1.95 or newer, and `nixos-26.05` has exactly 1.95.0.
 
 ## The NixOS module

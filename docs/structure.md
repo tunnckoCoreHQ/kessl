@@ -42,7 +42,7 @@ kessl/
 │   │       ├── vault/          # copy, deletes, entries, generator, keys, recipients, service_keys, storage, uses, vault, writers, and common/
 │   │       ├── settings/       # names, order, file, and machine
 │   │       └── client/         # socket
-│   ├── kessl-server/           # The server: a library and the binary kessl-server
+│   ├── kessl-server/           # The server: a library that holds the Worker, and the binary kessl-server
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
 │   │   │   ├── server.rs       # Server, init, replace_server_key, the locked and unlocked state, the idle lock, the bearer of a request
@@ -54,8 +54,11 @@ kessl/
 │   │   │   ├── protection.rs   # The trait KeyProtection
 │   │   │   ├── prompt.rs       # The trait Prompt
 │   │   │   ├── pinentry.rs     # Pinentry: the prompt of the binary, with a pinentry program
-│   │   │   └── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer, the listeners
-│   │   └── tests/              # api, clients, passkey, prompt, service_keys, chain, and machine (needs a TPM)
+│   │   │   ├── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer, the listeners
+│   │   │   ├── cloudflare.rs   # The Worker, only on wasm32: VaultServer, WorkerSecret, WorkerClock, POST /v1/init
+│   │   │   └── cloudflare/storage.rs # R2Storage: the R2 bucket of the Worker as a storage
+│   │   ├── tests/              # api, clients, passkey, prompt, service_keys, chain, machine (needs a TPM), and worker (needs wrangler)
+│   │   └── wrangler.toml       # The Worker, its R2 bucket, and its Durable Object
 │   └── kessl-cli/              # The client: the binary kessl, which runs the bridge as kessl bridge, and the library of the bridge
 │       ├── src/
 │       │   ├── lib.rs          # The library: the module bridge, with the cargo feature bridge
@@ -89,6 +92,7 @@ kessl/
 | `crates/kessl-server/src/passkey.rs` | What a browser sees of the security key |
 | `crates/kessl-server/src/session.rs` | The link between the passkey logic and the vault |
 | `crates/kessl-server/src/main.rs` | The startup on a Linux machine |
+| `crates/kessl-server/src/cloudflare.rs` | The startup on Cloudflare Workers, built only for `wasm32-unknown-unknown` |
 | `crates/kessl-core/src/client.rs` | Where a client finds a server, and how it reaches it |
 | `crates/kessl-cli/src/bridge.rs` | The bridge |
 | `crates/kessl-cli/src/main.rs` | The client |
@@ -97,7 +101,7 @@ kessl/
 
 - `kessl-core` → no other crate of the workspace. Cargo does not check the boundaries between its modules: their `use` lines keep them. See [ADR-0023](adr/0023-one-core-crate-holds-the-vault-the-settings-and-the-client.md).
 - The module `vault` of `kessl-core` → no other module of the crate. It has no HTTP, starts no process, and takes the current time from its caller.
-- `kessl-server` → `kessl-core`. Its library uses only the module `vault`. It opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN and the keys to the library as values.
+- `kessl-server` → `kessl-core`. Its library uses only the module `vault`. Outside the module `cloudflare.rs`, the library opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN and the keys to the library as values. The module `cloudflare.rs` is the startup of the Worker inside the library. It builds only for `wasm32-unknown-unknown`, it reads the clock of JavaScript and the secrets of the Worker, and no other module uses it.
 - The binary of `kessl-server` → the module `settings` of `kessl-core`, for its settings. The library does not use that module.
 - The tests of `kessl-server` → the library of `kessl-cli`, with its cargo feature `bridge`, and the module `client` of `kessl-core`. The test of the whole chain in `tests/chain.rs` runs the loop of the bridge, and the tests reach the binary over the socket of its vault. No code in `src/` uses the bridge or the module `client`.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.

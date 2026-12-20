@@ -1,11 +1,16 @@
 [package]
 name = "kessl-server"
-description = "The server of kessl: it holds the vault and answers requests"
+description = "The server of kessl: it holds the vault and answers requests, as the binary kessl-server on Linux and as a Cloudflare Worker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+# The target picks the startup. On `wasm32-unknown-unknown`, the library holds the Worker, and
+# `worker-build` makes it from the `cdylib`. On every other target, `src/main.rs` is the binary.
+[lib]
+crate-type = ["cdylib", "rlib"]
 
 [features]
 # The storage with the S3 API.
@@ -42,6 +47,14 @@ qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rpassword = "7"
 soft-fido2-ctap = { version = "0.21", features = ["std"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+
+# What the Worker needs, which is the startup on Cloudflare Workers.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+async-trait = "0.1"
+bytes = "1"
+chrono = { version = "0.4", default-features = false }
+tower-service = "0.3"
+worker = { version = "0.8", features = ["http"] }
 
 [dev-dependencies]
 aws-lc-rs = "1.20"

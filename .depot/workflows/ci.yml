@@ -6,8 +6,9 @@ name: CI
 #   check    fmt and clippy on the workspace, and clippy on the client
 #            without the cargo feature `bridge`.
 #   test     every test. No test needs /dev/uhid or a TPM.
-#   wasm     the crate kessl-core, the library of the server, and the Worker
-#            compile for WebAssembly. See docs/webassembly.md.
+#   wasm     the crate kessl-core and the library of the server compile for
+#            WebAssembly. On that target, the library of the server holds the
+#            Worker, and clippy checks it. See docs/webassembly.md.
 #
 # The workflow release.yml calls this one on a push to master, so a release
 # waits for these three jobs on its own commit.
@@ -92,5 +93,6 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p kessl-core --target wasm32-unknown-unknown
       - run: cargo check -p kessl-core --target wasm32-unknown-unknown --features s3
-      - run: cargo check -p kessl-server --lib --target wasm32-unknown-unknown
-      - run: cargo check -p kessl-worker --target wasm32-unknown-unknown
+      # The code of the Worker builds only for this target, so the job
+      # `check` does not see it.
+      - run: cargo clippy -p kessl-server --lib --target wasm32-unknown-unknown -- -D warnings
