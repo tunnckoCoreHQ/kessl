@@ -8,17 +8,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use kessl_core::vault::{Access, KeyPair, Storage, Vault};
+use kessl_core::vault::{
+    Access, Error as VaultError, KeyPair, KeyProtection, Storage, UnsealedServerKey, Vault,
+    seal_server_key,
+};
 #[cfg(feature = "passkey")]
 use kessl_fido::passkey::SecurityKey;
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
-use zeroize::Zeroizing;
 
 use crate::clients::{ClientAccess, Clients};
-use crate::{Answer, Clock, KeyProtection, Prompt, Reason};
-
-/// The characters that a PIN has at least.
-const MIN_PIN_LENGTH: usize = 4;
+use crate::{Answer, Clock, Prompt, Reason};
 
 /// The PINs that the user can try in the prompts of one request. After the last wrong one, the
 /// server gives up as for a prompt that the user canceled.
@@ -37,16 +36,16 @@ pub enum Error {
     #[error("the machine gave no random bytes: {0}")]
     Random(#[from] getrandom::Error),
 
-    #[error("the unsealed bytes are no server key")]
+    #[error("{}", VaultError::InvalidServerKey)]
     ServerKey,
 
-    #[error("a PIN has {min} characters or more", min = MIN_PIN_LENGTH)]
+    #[error("{}", VaultError::ShortPin)]
     ShortPin,
 
-    #[error("the vault has a PIN, and the unlock gave none")]
+    #[error("{}", VaultError::PinNeeded)]
     PinNeeded,
 
-    #[error("the PIN is wrong")]
+    #[error("{}", VaultError::WrongPin)]
     WrongPin,
 
     #[error("the user confirmed no new service key")]
@@ -71,7 +70,21 @@ pub enum Error {
     Storage(#[from] object_store::Error),
 
     #[error(transparent)]
-    Vault(#[from] kessl_core::vault::Error),
+    Vault(VaultError),
+}
+
+/// The errors of the sealed server key keep the variants that a host and the router match on.
+impl From<VaultError> for Error {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::Protection(error) => Self::Protection(error),
+            VaultError::InvalidServerKey => Self::ServerKey,
+            VaultError::ShortPin => Self::ShortPin,
+            VaultError::PinNeeded => Self::PinNeeded,
+            VaultError::WrongPin => Self::WrongPin,
+            other => Self::Vault(other),
+        }
+    }
 }
 
 /// What `init` makes for the host of the server and for the user.
@@ -195,15 +208,6 @@ struct Inner {
     last_refusal: Mutex<Option<u64>>,
 }
 
-/// Refuses a PIN under 4 characters. A host checks a new PIN with it before it makes a vault.
-pub fn check_pin(pin: &str) -> Result<(), Error> {
-    if pin.chars().count() < MIN_PIN_LENGTH {
-        return Err(Error::ShortPin);
-    }
-
-    Ok(())
-}
-
 // @lat: [[server#The host gives the machine#The key protection]]
 /// Makes a vault in the storage: the server key and the recovery key. A new vault has no client,
 /// and [`Clients::pairing_code`] gives the pairing code of its first one. The host decides if the
@@ -213,10 +217,6 @@ pub async fn init(
     protection: &dyn KeyProtection,
     pin: Option<&str>,
 ) -> Result<Init, Error> {
-    if let Some(pin) = pin {
-        check_pin(pin)?;
-    }
-
     let server_key = KeyPair::generate();
     let recovery_key = KeyPair::generate();
 
@@ -236,10 +236,6 @@ pub async fn init(
 /// The new server key opens no file yet. A server that holds the vault gives the recipient its
 /// slots with `Vault::add_recipient`. The PIN is as for [`init`].
 pub fn join(protection: &dyn KeyProtection, pin: Option<&str>) -> Result<Joined, Error> {
-    if let Some(pin) = pin {
-        check_pin(pin)?;
-    }
-
     let server_key = KeyPair::generate();
 
     let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
@@ -273,10 +269,6 @@ pub async fn replace_server_key(
     server_key: &KeyPair,
     pin: Option<&str>,
 ) -> Result<Replaced, Error> {
-    if let Some(pin) = pin {
-        check_pin(pin)?;
-    }
-
     let (opener, old) = match &opener {
         Opener::ServerKey(key) => (key, Some(key.recipient())),
         Opener::RecoveryKey { key, replaces } => (key, replaces.clone()),
@@ -286,38 +278,6 @@ pub async fn replace_server_key(
     kessl_core::vault::replace_server_key(&storage, opener, old.as_deref(), server_key).await?;
 
     Ok(Replaced { sealed_server_key })
-}
-
-/// Seals a server key for the host of the server.
-///
-/// With a PIN, the text of the server key is encrypted with the PIN first, and the key
-/// protection seals that file. Then an unlock needs the key protection and the PIN. With no
-/// PIN, the key protection alone unlocks.
-pub fn seal_server_key(
-    protection: &dyn KeyProtection,
-    server_key: &KeyPair,
-    pin: Option<&str>,
-) -> Result<Vec<u8>, Error> {
-    let sealed = match pin {
-        Some(pin) => protection.seal(&server_key.to_pin_file(pin)?)?,
-        None => protection.seal(Zeroizing::new(server_key.to_text()).as_bytes())?,
-    };
-
-    Ok(sealed)
-}
-
-/// Opens a sealed server key: the key protection unseals it, and then it is the text of the
-/// server key, or a file that the PIN opens.
-///
-/// A server key with a PIN needs it here. A server key with no PIN takes none.
-pub fn open_server_key(
-    protection: &dyn KeyProtection,
-    sealed_server_key: &[u8],
-    pin: Option<&str>,
-) -> Result<KeyPair, Error> {
-    let unsealed = Zeroizing::new(protection.unseal(sealed_server_key)?);
-
-    server_key_in(&unsealed, pin)
 }
 
 impl Server {
@@ -370,9 +330,8 @@ impl Server {
         }
 
         let unsealed = self.unsealed()?;
-        let server_key = server_key_in(&unsealed, pin)?;
-        let has_pin = KeyPair::is_pin_file(&unsealed);
-        *unlocked = Some(self.open(&server_key, has_pin).await?);
+        let server_key = unsealed.open(pin)?;
+        *unlocked = Some(self.open(&server_key, unsealed.has_pin()).await?);
         self.start_idle_time();
 
         Ok(())
@@ -410,7 +369,7 @@ impl Server {
             return false;
         };
         // A vault with no PIN has nothing to ask for.
-        if !KeyPair::is_pin_file(&unsealed) {
+        if !unsealed.has_pin() {
             return false;
         }
 
@@ -451,7 +410,7 @@ impl Server {
         sent_pin: Option<&str>,
     ) -> Result<OpenVault<'_>, Refusal> {
         let unsealed = self.unsealed()?;
-        if !KeyPair::is_pin_file(&unsealed) {
+        if !unsealed.has_pin() {
             return Ok(OpenVault::OfServer(self.vault().await?));
         }
 
@@ -462,7 +421,7 @@ impl Server {
                     .await?
             }
             Some(_) => return Err(Error::PinInRequest.into()),
-            None => server_key_in(&unsealed, sent_pin)?,
+            None => unsealed.open(sent_pin).map_err(Error::from)?,
         };
         let vault = Vault::open(self.inner.storage.clone(), &server_key)
             .await
@@ -481,7 +440,7 @@ impl Server {
         &self,
         prompt: &dyn Prompt,
         reason: Reason<'_>,
-        unsealed: &[u8],
+        unsealed: &UnsealedServerKey,
     ) -> Result<KeyPair, Error> {
         let mut last_refusal = self.inner.last_refusal.lock().await;
         if self.refused_lately(*last_refusal) {
@@ -496,14 +455,14 @@ impl Server {
         Ok(server_key)
     }
 
-    /// The bytes that the key protection sealed: the server key, or its file that the PIN opens.
-    fn unsealed(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
-        let unsealed = self
-            .inner
-            .protection
-            .unseal(&self.inner.sealed_server_key)?;
+    /// The sealed server key of the server, as the key protection unsealed it.
+    fn unsealed(&self) -> Result<UnsealedServerKey, Error> {
+        let protection = self.inner.protection.as_ref();
 
-        Ok(Zeroizing::new(unsealed))
+        Ok(UnsealedServerKey::unseal(
+            protection,
+            &self.inner.sealed_server_key,
+        )?)
     }
 
     /// What an unlocked server holds, made new with the server key.
@@ -647,38 +606,22 @@ impl Server {
     }
 }
 
-/// The server key in the unsealed bytes: its text, or its text in a file that the PIN opens.
-fn server_key_in(unsealed: &[u8], pin: Option<&str>) -> Result<KeyPair, Error> {
-    if !KeyPair::is_pin_file(unsealed) {
-        let text = std::str::from_utf8(unsealed).map_err(|_| Error::ServerKey)?;
-
-        return KeyPair::from_text(text).map_err(|_| Error::ServerKey);
-    }
-
-    let pin = pin.ok_or(Error::PinNeeded)?;
-
-    KeyPair::from_pin_file(unsealed, pin).map_err(|error| match error {
-        kessl_core::vault::Error::WrongPin => Error::WrongPin,
-        _ => Error::ServerKey,
-    })
-}
-
-/// Shows the prompt until a PIN opens the server key in the unsealed bytes, and gives that key.
+/// Shows the prompt until a PIN opens the unsealed server key, and gives that key.
 /// It gives up when the prompt gives no PIN, after the third wrong PIN, and when the server key
 /// does not open for another reason.
 async fn server_key_from_prompt(
     prompt: &dyn Prompt,
     reason: Reason<'_>,
-    unsealed: &[u8],
+    unsealed: &UnsealedServerKey,
 ) -> Option<KeyPair> {
     for tries in 0..PIN_TRIES {
         let Answer::Pin(pin) = prompt.ask(reason, tries > 0).await else {
             return None;
         };
 
-        match server_key_in(unsealed, Some(&pin)) {
+        match unsealed.open(Some(&pin)) {
             Ok(server_key) => return Some(server_key),
-            Err(Error::WrongPin) => continue,
+            Err(VaultError::WrongPin) => continue,
             Err(_) => return None,
         }
     }

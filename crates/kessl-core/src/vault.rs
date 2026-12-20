@@ -9,6 +9,9 @@
 //! - [`Vault::add_service_key`] makes a [`ServiceKey`] for an agent, and
 //!   [`Vault::open_with_service_key`] opens the vault with it alone.
 //! - [`replace_server_key`] gives a server a new server key.
+//! - [`seal_server_key`] seals a server key for its host with a [`KeyProtection`],
+//!   and with the PIN when the vault has one. [`open_server_key`] and
+//!   [`UnsealedServerKey`] open it again.
 //!
 //! The module takes the current time from its caller. It has no HTTP and no
 //! process calls.
@@ -20,6 +23,7 @@ mod generator;
 mod keys;
 mod layout;
 mod secret;
+mod server_key;
 mod service_keys;
 mod storage;
 mod uses;
@@ -30,5 +34,8 @@ pub use generator::{CharacterSet, Recipe, generate};
 pub use keys::KeyPair;
 pub use layout::{Copied, Entry, Vault, replace_server_key};
 pub use secret::{Algorithm, Secret};
+pub use server_key::{
+    KeyProtection, UnsealedServerKey, check_pin, open_server_key, seal_server_key,
+};
 pub use service_keys::{Access, ServiceKey};
 pub use storage::{Storage, storage_from_url};
