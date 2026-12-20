@@ -5,6 +5,7 @@ members = [
     "crates/kessl-cli",
     "crates/kessl-server",
     "crates/kessl-vault",
+    "crates/kessl-worker",
 ]
 
 [workspace.package]
