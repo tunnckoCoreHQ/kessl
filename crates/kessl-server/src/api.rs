@@ -12,6 +12,7 @@ use axum::{Json, Router};
 use kessl_vault::{Entry, Recipe, Secret};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::error::Category;
 use serde_json::{Value, json};
 
 use crate::passkey::Passkey;
@@ -312,9 +313,24 @@ async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, Api
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], answer).into_response())
 }
 
+/// Reads the body of a request. The error for a body that the route does not take quotes no
+/// value of the body, because a body can hold a secret or the passphrase.
 fn read_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
-    serde_json::from_slice(body)
-        .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, "bad_request", error.to_string()))
+    serde_json::from_slice(body).map_err(|error| {
+        // Only the text of a data error can quote a value, such as `invalid type: string "..."`.
+        // A field that is not there has no value to quote.
+        let text = error.to_string();
+        let message = match error.classify() {
+            Category::Data if !text.starts_with("missing field") => format!(
+                "a value of the body is not what the route takes, at line {} column {}",
+                error.line(),
+                error.column()
+            ),
+            _ => text,
+        };
+
+        ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    })
 }
 
 /// The passkey in a secret that a client sent, when the secret has that kind.

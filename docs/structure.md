@@ -43,7 +43,7 @@ kessl/
 │   │   ├── src/
 │   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
 │   │   │   └── main.rs         # The flags, the address file, the client token file, the device
-│   │   └── tests/              # bridge
+│   │   └── tests/              # bridge, and proxy
 │   └── kessl-cli/              # The client: the binary kessl
 │       ├── src/
 │       │   ├── main.rs         # The commands, the name of an entry, the answers
@@ -89,3 +89,4 @@ kessl/
 - 2026-12-20: First version.
 - 2026-12-20: Added the crate `kessl-cli`, the skill, and the link `skills`.
 - 2026-12-20: Added the test of the whole chain, `chain`, and the test dependency of `kessl-server` on `kessl-bridge`.
+- 2026-12-20: Added the test `proxy` of the bridge.

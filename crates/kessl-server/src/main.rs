@@ -12,6 +12,7 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand};
 use kessl_server::{KeyProtection, Server};
 use kessl_vault::Storage;
+use url::Url;
 use zeroize::Zeroizing;
 
 const SERVER_KEY_FILE: &str = "server.key";
@@ -231,7 +232,11 @@ fn open_storage(flag: Option<String>, vault: &str) -> Result<Storage, Box<dyn Er
             let folder = xdg_home("XDG_DATA_HOME", ".local/share")?
                 .join("kessl")
                 .join(vault);
-            format!("file://{}", folder.display())
+
+            // The folder as plain text in a URL ends at a `#` or a `?`, and its `%41` reads as `A`.
+            Url::from_file_path(&folder)
+                .map_err(|()| format!("{} is no absolute folder", folder.display()))?
+                .into()
         }
     };
 

@@ -95,6 +95,8 @@ The functions are in `crates/kessl-cli/src/settings.rs`. Every command takes the
 
 The file `.kessl` holds the vault name on its first line. The folder of the vault is `$XDG_CONFIG_HOME/kessl/<name>`, or `$HOME/.config/kessl/<name>`: the default folder of the own files of the server. The command `kessl-server run` writes its address to `server.address` there, so a vault name alone finds the server and the client token. A server with its own `--dir` needs `--server` and `--token-file`, or the two variables.
 
+The client uses no HTTP proxy. The function `Server::new` in `crates/kessl-cli/src/server.rs` turns off the proxy of `ureq`. So the client ignores the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms, because an HTTP proxy would get the client token, the passphrase, and every secret in plain text.
+
 `kessl vault` prints the vault name and its source: `the flag --vault`, `the variable KESSL_VAULT`, `the file <path>`, or `the default`. It asks no server.
 
 ## Skill for agents
@@ -105,3 +107,4 @@ The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the clie
 
 - 2026-12-20: First version.
 - 2026-12-20: `kessl unlock` takes the passphrase, and it is the only command that may prompt.
+- 2026-12-20: The client uses no HTTP proxy of the environment.

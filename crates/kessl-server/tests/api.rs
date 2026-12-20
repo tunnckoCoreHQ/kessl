@@ -711,6 +711,36 @@ async fn a_request_that_the_server_cannot_read_gets_an_error_as_json() {
 }
 
 #[tokio::test]
+async fn an_error_for_a_body_quotes_no_value_of_the_body() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+    let entry = |secret: Value| json!({"site": "example.com", "name": "pin", "secret": secret});
+
+    for (path, body, value) in [
+        ("/v1/entries", entry(json!("hunter2")), "hunter2"),
+        (
+            "/v1/entries",
+            entry(json!({"kind": "note", "text": 271828})),
+            "271828",
+        ),
+        ("/v1/unlock", json!("correct horse"), "correct horse"),
+        ("/v1/unlock", json!({"passphrase": 271828}), "271828"),
+    ] {
+        let (status, answer) = client.post(path, body).await;
+        let message = answer["message"].as_str().unwrap();
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {message}");
+        assert_eq!(answer["error"], "bad_request", "{path}: {message}");
+        assert!(!message.contains(value), "{path}: {message}");
+    }
+
+    let no_kind = entry(json!({"text": "hunter2"}));
+    let (_, answer) = client.post("/v1/entries", no_kind).await;
+    let message = answer["message"].as_str().unwrap();
+    assert!(message.contains("missing field `kind`"), "{message}");
+}
+
+#[tokio::test]
 async fn the_generator_makes_a_value_from_every_recipe_and_stores_nothing() {
     let machine = Machine::init().await;
     let client = machine.run().await;

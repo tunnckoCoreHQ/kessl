@@ -1649,6 +1649,7 @@ dependencies = [
  "tokio",
  "tower",
  "ureq",
+ "url",
  "zeroize",
 ]
 
