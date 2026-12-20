@@ -1,9 +1,9 @@
 //! The passkey logic of the server, on `soft-fido2-ctap`.
 //!
-//! This module has no vault, no HTTP, and no `async`. A caller reads the site of a CTAP request
-//! with [`site_of`], loads the passkeys of that site from the vault, and gives them to
-//! [`SecurityKey::answer`] with the request and the current time. It stores what the [`Answer`]
-//! names before it sends the CTAP response.
+//! This module has no vault, no HTTP, and no `async`. The module `passkey` reads the site of a
+//! CTAP request with [`site_of`], loads the passkeys of that site from the vault, and gives them
+//! to [`SecurityKey::answer_with`] with the request and the current time. It stores what the [`Answer`]
+//! names before it gives the CTAP response.
 
 use std::mem;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -361,7 +361,12 @@ impl SecurityKey {
     ///
     /// The session is the passkeys of the site of the request, which [`site_of`] reads. `now` is
     /// the seconds since the Unix epoch.
-    pub fn answer(&mut self, request: &[u8], session: Vec<Passkey>, now: u64) -> Answer {
+    pub(super) fn answer_with(
+        &mut self,
+        request: &[u8],
+        session: Vec<Passkey>,
+        now: u64,
+    ) -> Answer {
         if !runs(request) {
             return Answer::without_change(Some(vec![StatusCode::OperationDenied.to_u8()]));
         }

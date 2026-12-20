@@ -27,7 +27,7 @@ Three parts of `crates/kessl-server` make the server library fit this target:
 
 - The manifest has two tables of dependencies. The main table holds what the library needs on every target: `axum` with only its features `json` and `query`, `tokio` with only its feature `sync`, and `soft-fido2-ctap` without its feature `std`. The table for every target that is not `wasm32` adds what the binary needs: the features `http1` and `tokio` of `axum`, the features `macros`, `net`, `rt-multi-thread`, and `signal` of `tokio`, the feature `std` of `soft-fido2-ctap`, and the crates `clap`, `rpassword`, and `url`. The features `net` and `signal` of `tokio` need `mio`, which does not build for this target.
 - The library reads no clock. On this target the system clock of Rust panics. The host gives a `Clock` to `Server::new`, and the security key takes the time of each request from its caller. See [architecture.md](architecture.md).
-- With its feature `std`, `soft-fido2-ctap` reads the system clock for the creation time of a new passkey. So that feature is on only for the targets that are not `wasm32`, where it also gives `mlock` for the key bytes. On every target, the function `write_credential` in `crates/kessl-server/src/passkey.rs` sets the creation time from the time of the request.
+- With its feature `std`, `soft-fido2-ctap` reads the system clock for the creation time of a new passkey. So that feature is on only for the targets that are not `wasm32`, where it also gives `mlock` for the key bytes. On every target, the function `write_credential` in `crates/kessl-server/src/passkey/ctap.rs` sets the creation time from the time of the request.
 
 The check of the server has `--lib`, because the binary `kessl-server` is the startup on a Linux machine and does not compile for this target. The checks prove that the crates compile. No test runs on this target.
 
@@ -48,3 +48,4 @@ The check of the server has `--lib`, because the binary `kessl-server` is the st
 
 - 2026-12-20: First version.
 - 2026-12-20: The library of `kessl-server` compiles for this target.
+- 2026-12-20: The passkey logic is in `passkey/ctap.rs`.

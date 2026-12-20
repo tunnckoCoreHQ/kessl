@@ -23,8 +23,8 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Vault | `crates/kessl-vault` | Entries, kinds, slots, the storage layout, the generator, the codes, and the derived keys |
 | Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, the locked and unlocked state, the idle lock, and which of the two tokens a request sent |
 | HTTP API | `crates/kessl-server/src/api.rs` | The `axum` router, what each token is good for, the handlers, and the error codes |
-| Passkey logic | `crates/kessl-server/src/passkey.rs` | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
-| Session | `crates/kessl-server/src/session.rs` | One CTAP request: load the passkeys of the site, run the request, store, answer |
+| Passkey kind | `crates/kessl-server/src/passkey/mod.rs` | `SecurityKey::answer`: one CTAP request against the vault. `entry_id`, `check_entry`, and `in_place_of_secret`: the rules of the entries of the kind. No other module of the server names a credential. |
+| Passkey logic | `crates/kessl-server/src/passkey/ctap.rs` | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
 | Clock | `crates/kessl-server/src/clock.rs` | The trait `Clock` |
 | Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, and the timer of the idle lock |
@@ -95,9 +95,9 @@ Website asks the browser for a passkey
       → POST /v1/ctap on the server, with the bridge token
         → require_token (api.rs) checks that the token is good for the request
         → ctap (api.rs) takes the mutex of the unlocked state
-          → session::answer reads the site with passkey::site_of
+          → SecurityKey::answer (passkey/mod.rs) reads the site of the request
             → Vault::list loads the passkeys of the site
-              → SecurityKey::answer runs the request on soft-fido2-ctap
+              → SecurityKey::answer_with (passkey/ctap.rs) runs the request on soft-fido2-ctap
             ← Vault::put stores each new passkey
         ← Server returns the CTAP response
       ← Bridge writes the response as CTAPHID packets
@@ -139,20 +139,20 @@ The page [api.md](api.md) gives every route, every answer, and every error code.
 
 ### What a browser sees
 
-These facts hold for every request, and Chromium needs each one. The function `config` in `crates/kessl-server/src/passkey.rs` sets them.
+These facts hold for every request, and Chromium needs each one. The function `config` in `crates/kessl-server/src/passkey/ctap.rs` sets them.
 
 - The security key has no security key PIN, and it reports built-in user verification that is always on: the options `rk`, `up`, `uv`, and `alwaysUv` are true. While the server is unlocked, user presence and user verification are always given. So a browser asks for no security key PIN, and the PRF output of a passkey never changes.
 - It lists the extensions `credProtect` and `hmac-secret`, and the PIN/UV protocol 2 for the key agreement that `hmac-secret` needs.
 - It lists the algorithms ML-DSA-65, ML-DSA-44, EdDSA, and ES256, in this order. The website picks by its own order.
 - Every passkey is stored in the vault and is discoverable.
 - The security key gives no answer to two requests, because a security key that nobody touched says nothing: a login that asks for user presence and finds no passkey in the vault, and the touch request of Chromium. Chromium keeps a security key that sends keepalive packets, and it sends CTAPHID cancel when the login ends. See [ADR-0007](adr/0007-a-security-key-that-nobody-touched-says-nothing.md).
-- Chromium reads the answer `NoCredentials` to a login that asks for user presence as a touch, and it ends the login for every security key of the computer. Then a passkey on a phone or on another security key cannot log in. The function `is_login_with_presence` in `crates/kessl-server/src/passkey.rs` reads the option `up` of the request.
+- Chromium reads the answer `NoCredentials` to a login that asks for user presence as a touch, and it ends the login for every security key of the computer. Then a passkey on a phone or on another security key cannot log in. The function `is_login_with_presence` in `crates/kessl-server/src/passkey/ctap.rs` reads the option `up` of the request.
 - The touch request is a `makeCredential` for the site `.dummy`, and the function `is_touch_request` finds it. Chromium sends it only to report a failure after the touch: after probes that found no passkey, and when the security key cannot run the request of the website. It sends every request that the security key can run directly, so no touch is needed to pick the security key.
 - A probe keeps its answer. A probe is a login with `up` false, and Chromium expects `NoCredentials` for it at once. Chromium probes when the website lists two or more passkeys, because the security key reports no `maxCredentialCountInList`. After probes that find no passkey, it sends the touch request.
 - The use counter of a passkey is always zero. See `docs/adr/0004-passkey-use-counters-are-always-zero.md`.
 - A new passkey is marked as able to be backed up, because a recovery key and later a second server can open it.
 - The security key runs five requests: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`, and the `clientPIN` subcommand that gives the key agreement. The function `runs` refuses every other request with the one status byte `OperationDenied`: the reset command, credential management, and every other `clientPIN` request. The HTTP API deletes entries.
-- A login with several passkeys of one site answers with the newest one. The function `write_credential` in `crates/kessl-server/src/passkey.rs` gives a new passkey the time of its request as its creation time. The browser reads the others with `getNextAssertion` and shows its own list. A `getNextAssertion` is refused when it comes more than 30 seconds after the request before it.
+- A login with several passkeys of one site answers with the newest one. The function `write_credential` in `crates/kessl-server/src/passkey/ctap.rs` gives a new passkey the time of its request as its creation time. The browser reads the others with `getNextAssertion` and shows its own list. A `getNextAssertion` is refused when it comes more than 30 seconds after the request before it.
 - An answer for an ML-DSA-65 passkey has up to 92 CTAPHID packets. The bridge waits one millisecond after each packet that it writes, because the kernel keeps at most 63 unread packets of the bridge for a browser and drops the rest.
 - The bridge looks for a packet of the browser every millisecond, because the kernel keeps at most 31 unread packets of a browser for the bridge and drops the rest.
 
@@ -217,13 +217,13 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 ### The security key
 
 - **What**: `SecurityKey`, the state of the passkey logic between two CTAP requests: the key agreement of `hmac-secret`, and the passkeys that a `getNextAssertion` still has to answer with.
-- **Where**: `crates/kessl-server/src/passkey.rs`. It lives in `Unlocked`.
+- **Where**: `crates/kessl-server/src/passkey/ctap.rs`. It lives in `Unlocked`.
 - **Why it matters**: A lock between `getAssertion` and `getNextAssertion`, or between the key agreement and its use, makes the browser start again.
 
 ### The session of a CTAP request
 
 - **What**: The passkeys of one site, held in memory for one CTAP request.
-- **Where**: `answer` in `crates/kessl-server/src/session.rs`, and `Session` in `crates/kessl-server/src/passkey.rs`.
+- **Where**: `SecurityKey::answer` in `crates/kessl-server/src/passkey/mod.rs`, and `Session` in `crates/kessl-server/src/passkey/ctap.rs`.
 - **Why it matters**: `soft-fido2-ctap` calls its storage without `async`, and the vault is `async`. The server loads the passkeys of the site first, runs the request against memory, then stores what changed, and only then answers. A request that names no site, such as `getInfo`, runs with no passkeys.
 
 ### The device of the bridge
@@ -271,3 +271,4 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: Added the clock: the server library takes the time from its host, and a new passkey takes its creation time from the time of its request.
 - 2026-12-20: The server binary gives every vault a PIN, and `run` makes a vault when there is none. The library still makes and opens a vault with no PIN, for a host that decides so.
 - 2026-12-20: Added the idle lock: the flag `--lock-after` with the variable `KESSL_LOCK_AFTER`, the timer of the Linux binary, and a clock that gives the parts of a second.
+- 2026-12-20: The passkey kind is one module: `passkey/mod.rs` with `SecurityKey::answer` and the rules of the entries of the kind, over the passkey logic in `passkey/ctap.rs`. The module `session.rs` is gone.

@@ -13,9 +13,8 @@ use serde::de::DeserializeOwned;
 use serde_json::error::Category;
 use serde_json::{Value, json};
 
-use crate::passkey::Passkey;
+use crate::passkey::{self, InvalidPasskey};
 use crate::server::{Error, Locked, Server, Token, Unlocked};
-use crate::session;
 
 const STATUS_ROUTE: &str = "/v1/status";
 const CTAP_ROUTE: &str = "/v1/ctap";
@@ -70,6 +69,16 @@ impl From<kessl_vault::Error> for ApiError {
         };
 
         Self::new(status, code, error.to_string())
+    }
+}
+
+impl From<InvalidPasskey> for ApiError {
+    fn from(_: InvalidPasskey) -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_secret",
+            "the credential is no passkey of this site and id",
+        )
     }
 }
 
@@ -238,8 +247,8 @@ async fn add_entry(
     let new: NewEntry = read_json(&body)?;
 
     let mut entry = Entry::new(&new.site, &new.name, new.secret, server.now());
-    if let Some(passkey) = passkey_in(&entry.site, &entry.secret)? {
-        entry.id = hex::encode(passkey.id());
+    if let Some(id) = passkey::entry_id(&entry.site, &entry.secret)? {
+        entry.id = id;
     }
     vault.put(&entry).await?;
     server.start_idle_time();
@@ -256,8 +265,8 @@ async fn get_entry(
     let entry = vault.get(&site, &id).await?;
     server.start_idle_time();
     let mut shown = json!(entry);
-    if matches!(entry.secret, Secret::Passkey { .. }) {
-        shown["secret"] = json!({"kind": "passkey"});
+    if let Some(in_place) = passkey::in_place_of_secret(&entry.secret) {
+        shown["secret"] = in_place;
     }
 
     Ok(Json(shown))
@@ -270,10 +279,7 @@ async fn replace_entry(
 ) -> Result<Json<Value>, ApiError> {
     let vault = server.vault().await?;
     let replacement: Replacement = read_json(&body)?;
-    let passkey = passkey_in(&site, &replacement.secret)?;
-    if passkey.is_some_and(|passkey| hex::encode(passkey.id()) != id) {
-        return Err(invalid_passkey());
-    }
+    passkey::check_entry(&site, &id, &replacement.secret)?;
 
     let mut entry = vault.get(&site, &id).await?;
     entry.name = replacement.name;
@@ -343,7 +349,7 @@ async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, Api
         ..
     } = &mut *unlocked;
 
-    let answer = session::answer(vault, security_key, &body, server.now()).await?;
+    let answer = security_key.answer(vault, &body, server.now()).await?;
     if answer.used_passkey {
         server.start_idle_time();
     }
@@ -376,29 +382,6 @@ fn read_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
 
         ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
     })
-}
-
-/// The passkey in a secret that a client sent, when the secret has that kind.
-///
-/// The id of a passkey entry is the hex of its credential id, and its site is the site of the
-/// credential. A passkey that breaks this is one that no login finds.
-fn passkey_in(site: &str, secret: &Secret) -> Result<Option<Passkey>, ApiError> {
-    let Secret::Passkey { credential } = secret else {
-        return Ok(None);
-    };
-
-    match Passkey::from_bytes(credential.clone()) {
-        Some(passkey) if passkey.site() == site => Ok(Some(passkey)),
-        _ => Err(invalid_passkey()),
-    }
-}
-
-fn invalid_passkey() -> ApiError {
-    ApiError::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_secret",
-        "the credential is no passkey of this site and id",
-    )
 }
 
 /// An entry as a list shows it: `id`, `site`, `name`, `kind`, `created`, and `updated`.

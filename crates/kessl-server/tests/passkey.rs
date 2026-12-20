@@ -1,11 +1,13 @@
 //! The passkey logic at the CTAP level, with requests shaped as Chromium 159 sends them.
 
 use aws_lc_rs::{hmac, signature as independent};
-use kessl_server::passkey::{Passkey, SecurityKey, site_of};
+use kessl_server::SecurityKey;
+use kessl_vault::{Entry, Secret, Vault};
 use soft_fido2_crypto::ecdh::KeyPair;
 use soft_fido2_crypto::pin_protocol::v2;
 use soft_fido2_ctap::Credential;
 use soft_fido2_ctap::cbor::{self, Value};
+use tokio::runtime::Runtime;
 
 const MAKE_CREDENTIAL: u8 = 0x01;
 const GET_ASSERTION: u8 = 0x02;
@@ -376,29 +378,30 @@ impl KeyAgreement {
     }
 }
 
-/// What the server keeps of one entry of the kind `passkey`.
-struct Entry {
-    site: String,
-    id: Vec<u8>,
-    name: Option<String>,
-    credential: Vec<u8>,
-}
-
-/// The server around the passkey logic: it loads the session of each request from the stored
-/// bytes, gives the request its time, and stores what the request changed.
+/// The security key on a vault in memory, with the time that each request gets.
 struct Server {
     key: SecurityKey,
-    vault: Vec<Entry>,
+    vault: Vault,
     /// The time of the next request.
     now: u64,
+    runtime: Runtime,
 }
 
 impl Server {
     fn new() -> Self {
+        let runtime = Runtime::new().unwrap();
+        let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+        let server_key = kessl_vault::KeyPair::generate();
+        let recovery_key = kessl_vault::KeyPair::generate();
+        let vault = runtime
+            .block_on(Vault::create(storage, &server_key, &recovery_key))
+            .unwrap();
+
         Self {
             key: SecurityKey::new(),
-            vault: Vec::new(),
+            vault,
             now: NOW,
+            runtime,
         }
     }
 
@@ -407,31 +410,38 @@ impl Server {
         self.key = SecurityKey::new();
     }
 
-    fn ctap(&mut self, command: u8, parameters: Option<Value>) -> Vec<u8> {
+    /// The answer to one request, or `None` when the security key stays silent.
+    fn answer(&mut self, command: u8, parameters: Option<Value>) -> Option<Vec<u8>> {
         let request = request(command, parameters);
+        let answer = self.key.answer(&self.vault, &request, self.now);
 
-        let site = site_of(&request);
-        let session = self
-            .vault
-            .iter()
-            .filter(|entry| Some(&entry.site) == site.as_ref())
-            .map(|entry| Passkey::from_bytes(entry.credential.clone()).unwrap())
-            .collect();
-        let answer = self.key.answer(&request, session, self.now);
+        self.runtime.block_on(answer).unwrap().response
+    }
 
-        for passkey in &answer.delete {
-            self.vault.retain(|entry| entry.id != passkey.id());
+    fn ctap(&mut self, command: u8, parameters: Option<Value>) -> Vec<u8> {
+        self.answer(command, parameters)
+            .expect("the security key stays silent")
+    }
+
+    /// The entries of the vault, the one with the lowest id first.
+    fn entries(&self) -> Vec<Entry> {
+        let mut entries = self.runtime.block_on(self.vault.list_all()).unwrap();
+        entries.sort_by(|one, other| one.id.cmp(&other.id));
+
+        entries
+    }
+
+    /// The bytes of the credential of the only entry of the vault.
+    fn stored_credential(&self) -> Vec<u8> {
+        match self.entries().as_slice() {
+            [
+                Entry {
+                    secret: Secret::Passkey { credential },
+                    ..
+                },
+            ] => credential.clone(),
+            entries => panic!("the vault holds {} entries, not one passkey", entries.len()),
         }
-        for passkey in &answer.store {
-            self.vault.push(Entry {
-                site: passkey.site().to_owned(),
-                id: passkey.id().to_vec(),
-                name: passkey.user_name().map(str::to_owned),
-                credential: passkey.as_bytes().to_vec(),
-            });
-        }
-
-        answer.response.expect("the security key stays silent")
     }
 
     fn create_passkey(&mut self, user_id: &[u8], algorithms: &[i128]) -> NewPasskey {
@@ -475,10 +485,9 @@ impl Server {
 
 #[test]
 fn get_info_shows_what_a_browser_sees() {
-    let mut key = SecurityKey::new();
+    let mut server = Server::new();
 
-    let answer = key.answer(&[GET_INFO], Vec::new(), NOW);
-    let info = data_of(&answer.response.unwrap());
+    let info = data_of(&server.ctap(GET_INFO, None));
 
     let versions = field(&info, &int(1)).unwrap();
     assert_eq!(versions, &Value::Array(vec![text("FIDO_2_0")]));
@@ -515,8 +524,7 @@ fn get_info_shows_what_a_browser_sees() {
         &Value::Array(algorithms.into())
     );
 
-    assert!(answer.store.is_empty());
-    assert!(answer.delete.is_empty());
+    assert!(server.entries().is_empty());
 }
 
 #[test]
@@ -568,7 +576,7 @@ fn a_passkey_gives_the_same_prf_output_after_a_restart() {
     assert_eq!(output_after_restart, output);
     assert_ne!(server.prf_output(&[0x44; 32]), output);
 
-    let stored: Credential = cbor::decode(&server.vault[0].credential).unwrap();
+    let stored: Credential = cbor::decode(&server.stored_credential()).unwrap();
     let key = hmac::Key::new(hmac::HMAC_SHA256, stored.cred_random.unwrap().as_slice());
     assert_eq!(output, hmac::sign(&key, &salt).as_ref());
 }
@@ -577,7 +585,7 @@ fn a_passkey_gives_the_same_prf_output_after_a_restart() {
 fn the_use_counter_of_a_passkey_is_always_zero() {
     let mut server = Server::new();
     let passkey = server.create_passkey(b"user-1", &[ML_DSA_65]);
-    let stored = server.vault[0].credential.clone();
+    let stored = server.stored_credential();
 
     let first_login = server.log_in(get_assertion());
     let second_login = server.log_in(get_assertion());
@@ -585,8 +593,7 @@ fn the_use_counter_of_a_passkey_is_always_zero() {
     assert_eq!(counter_of(&passkey.auth_data), 0);
     assert_eq!(counter_of(&first_login.auth_data), 0);
     assert_eq!(counter_of(&second_login.auth_data), 0);
-    assert_eq!(server.vault.len(), 1);
-    assert_eq!(server.vault[0].credential, stored);
+    assert_eq!(server.stored_credential(), stored);
 }
 
 #[test]
@@ -619,7 +626,7 @@ fn a_website_that_excludes_its_passkey_gets_no_second_one() {
     let response = server.ctap(MAKE_CREDENTIAL, Some(parameters));
 
     assert_eq!(response, [CREDENTIAL_EXCLUDED]);
-    assert_eq!(server.vault.len(), 1);
+    assert_eq!(server.entries().len(), 1);
 }
 
 #[test]
@@ -667,24 +674,6 @@ fn the_next_passkey_of_a_login_is_refused_30_seconds_after_the_request_before_it
     let response = server.ctap(GET_NEXT_ASSERTION, None);
 
     assert_eq!(response, [NOT_ALLOWED]);
-}
-
-#[test]
-fn site_of_reads_the_site_of_a_request() {
-    let creation = request(MAKE_CREDENTIAL, Some(make_credential(b"user-1", &[ES256])));
-    let login = request(GET_ASSERTION, Some(get_assertion()));
-    let touch = request(MAKE_CREDENTIAL, Some(touch_request()));
-    let key_agreement = request(
-        CLIENT_PIN,
-        Some(map([(int(1), int(2)), (int(2), int(GET_KEY_AGREEMENT))])),
-    );
-
-    assert_eq!(site_of(&creation).as_deref(), Some(SITE));
-    assert_eq!(site_of(&login).as_deref(), Some(SITE));
-    assert_eq!(site_of(&touch).as_deref(), Some(".dummy"));
-    assert_eq!(site_of(&key_agreement), None);
-    assert_eq!(site_of(&[GET_INFO]), None);
-    assert_eq!(site_of(&[]), None);
 }
 
 #[test]
@@ -737,6 +726,16 @@ fn credential_management_is_not_offered() {
 }
 
 #[test]
+fn an_empty_request_is_refused() {
+    let mut server = Server::new();
+
+    let answer = server.key.answer(&server.vault, &[], NOW);
+    let response = server.runtime.block_on(answer).unwrap().response;
+
+    assert_eq!(response, Some(vec![OPERATION_DENIED]));
+}
+
+#[test]
 fn a_second_passkey_for_the_same_user_replaces_the_first() {
     let mut server = Server::new();
     server.create_passkey(b"user-1", &[ML_DSA_65]);
@@ -744,22 +743,20 @@ fn a_second_passkey_for_the_same_user_replaces_the_first() {
 
     let second = server.create_passkey(b"user-1", &[ML_DSA_65]);
 
-    let stored: Vec<&[u8]> = server.vault.iter().map(|entry| &entry.id[..]).collect();
-    assert_eq!(stored, [&of_another_user.id[..], &second.id[..]]);
+    let stored: Vec<String> = server.entries().into_iter().map(|entry| entry.id).collect();
+    let mut kept = [hex::encode(&of_another_user.id), hex::encode(&second.id)];
+    kept.sort();
+    assert_eq!(stored, kept);
 }
 
 #[test]
 fn a_touch_request_of_chromium_gets_no_answer_and_stores_nothing() {
     let mut server = Server::new();
 
-    let answer = server.key.answer(
-        &request(MAKE_CREDENTIAL, Some(touch_request())),
-        Vec::new(),
-        NOW,
-    );
+    let answer = server.answer(MAKE_CREDENTIAL, Some(touch_request()));
 
-    assert_eq!(answer.response, None);
-    assert!(answer.store.is_empty());
+    assert_eq!(answer, None);
+    assert!(server.entries().is_empty());
 }
 
 #[test]
@@ -774,25 +771,30 @@ fn every_passkey_is_stored_and_discoverable() {
 
     let passkey = NewPasskey::read(&server.ctap(MAKE_CREDENTIAL, Some(parameters)));
 
-    assert_eq!(server.vault.len(), 1);
-    assert_eq!(server.vault[0].id, passkey.id);
-    assert_eq!(server.vault[0].site, SITE);
-    assert_eq!(server.vault[0].name.as_deref(), Some("alice"));
+    let entries = server.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, hex::encode(&passkey.id));
+    assert_eq!(entries[0].site, SITE);
+    assert_eq!(entries[0].name, "alice");
     assert_eq!(server.log_in(get_assertion()).id, passkey.id);
 }
 
 #[test]
 fn a_passkey_signs_nothing_for_another_site() {
     let mut server = Server::new();
-    server.create_passkey(b"user-1", &[ML_DSA_65]);
-    let session = vec![Passkey::from_bytes(server.vault[0].credential.clone()).unwrap()];
+    let passkey = server.create_passkey(b"user-1", &[ML_DSA_65]);
+    let secret = Secret::Passkey {
+        credential: server.stored_credential(),
+    };
+    let mut under_another_site = Entry::new("example.org", "alice", secret, NOW);
+    under_another_site.id = hex::encode(&passkey.id);
+    let put = server.vault.put(&under_another_site);
+    server.runtime.block_on(put).unwrap();
     let login = with(get_assertion(), 1, text("example.org"));
 
-    let answer = server
-        .key
-        .answer(&request(GET_ASSERTION, Some(login)), session, NOW);
+    let answer = server.answer(GET_ASSERTION, Some(login));
 
-    assert_eq!(answer.response, None);
+    assert_eq!(answer, None);
 }
 
 #[test]
@@ -802,11 +804,9 @@ fn a_login_that_asks_for_user_presence_and_finds_no_passkey_gets_no_answer() {
     let presence_named = with(get_assertion(), 5, map([(text("up"), Value::Bool(true))]));
 
     for login in [get_assertion(), of_a_phone, presence_named] {
-        let answer = server
-            .key
-            .answer(&request(GET_ASSERTION, Some(login)), Vec::new(), NOW);
+        let answer = server.answer(GET_ASSERTION, Some(login));
 
-        assert_eq!(answer.response, None);
+        assert_eq!(answer, None);
     }
 }
 
