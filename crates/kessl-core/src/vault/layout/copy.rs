@@ -39,19 +39,9 @@ struct Content {
 }
 
 impl<S: Serialize + DeserializeOwned> Vault<S> {
+    // @lat: [[architecture#Several servers#The copy between two storages]]
     /// Copies the files of the vault both ways between its storage and another storage, so the
-    /// two hold the same files.
-    ///
-    /// - A storage with no vault gets `meta.age` first. A storage with another vault gives
-    ///   [`Error::OtherVault`], and one with no slot for the server key gives [`Error::NoSlot`].
-    /// - Both storages must list the same recipients, else the copy gives
-    ///   [`Error::OtherRecipients`] and changes no file. The copy changes no list: a list
-    ///   that it joined would give a slot back to a server key that a new server key replaced.
-    /// - A file that only one storage holds goes to the other one. Of two files at one path, the
-    ///   one with the later time inside wins: `updated` of an entry, `deleted` of a delete mark.
-    ///   A mark wins over an entry of the same time. A passkey goes as every other entry does.
-    /// - Each write is conditional. When a server writes a path during the copy, the copy reads
-    ///   that path again and decides again.
+    /// two hold the same files. Of two files at one path, the later one wins.
     pub async fn copy_with(&self, other: &Storage) -> Result<Copied, Error> {
         let other = self.vault_on(other).await?;
         self.check_recipients(&other).await?;

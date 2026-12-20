@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::vault::utils::base64_bytes;
 
+// @lat: [[architecture#Kinds]]
 /// The secret of an entry. Each variant is one kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

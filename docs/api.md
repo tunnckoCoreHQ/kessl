@@ -4,7 +4,7 @@ The server has one HTTP API with JSON bodies, under `/v1`. Every client uses it,
 
 ## Where the server answers
 
-The server binary answers the API with plain HTTP on the Unix socket of its vault, `$XDG_RUNTIME_DIR/kessl/<vault name>.sock`. Only the user of the server can open that socket. With `--listen <address>`, the server answers on that TCP address too, and TCP has no TLS yet. The routes, the client tokens, and the answers are the same on both, but for one: a client pairs with no pairing code only over the socket. See [ADR-0014](adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
+The server binary answers the API with plain HTTP on the Unix socket of its vault, `$XDG_RUNTIME_DIR/kessl/<vault name>.sock`. Only the user of the server can open that socket. With `--listen <address>`, the server answers on that TCP address too, and TCP has no TLS yet. The routes, the client tokens, and the answers are the same on both, but for one: a client pairs with no pairing code only over the socket. See [ADR-0014](../lat.md/adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
 
 A request over the socket has a URL with any host, and the server ignores the host:
 
@@ -14,7 +14,7 @@ curl --unix-socket "$XDG_RUNTIME_DIR/kessl/default.sock" -H "Authorization: Bear
 
 ## Authentication
 
-Every request but the one that pairs has the header `Authorization: Bearer <client token>`. Each client pairs with the server once and gets a client token of its own, with an access that says what the client token is good for. The list of paired clients is in the storage beside the vault, and `Clients` in `crates/kessl-server/src/clients.rs` keeps it. An agent sends a service key in the same header, in place of a client token. The owner makes each service key through this API. See [ADR-0020](adr/0020-every-client-pairs-with-its-server.md).
+Every request but the one that pairs has the header `Authorization: Bearer <client token>`. Each client pairs with the server once and gets a client token of its own, with an access that says what the client token is good for. The list of paired clients is in the storage beside the vault, and `Clients` in `crates/kessl-server/src/clients.rs` keeps it. An agent sends a service key in the same header, in place of a client token. The owner makes each service key through this API. See [ADR-0020](../lat.md/adr/0020-every-client-pairs-with-its-server.md).
 
 | Client token or key | Good for |
 |---------------------|----------|
@@ -27,7 +27,7 @@ The middleware `require_token` runs before every route, and before the answer fo
 
 A client token is the id of its client, 16 lowercase hex characters, then the lowercase hex of 32 random bytes. The id tells the server which file to read, and the server compares the SHA-256 of the client token with the hash in that file in constant time. A pairing code has the same form with 16 random bytes.
 
-The function `service_key_access` names the requests of a service key by method and path, with the access that each one needs. So a service key gets `401` for every other request: `POST /v1/lock`, `POST /v1/unlock`, the routes of the service keys, `POST /v1/ctap`, another method on its own paths, and an unknown route. A service key that the owner removed gets `401` for every request, and so does a key pair that is no service key of the vault. The section [Service keys](#service-keys) says how the server answers a request with a service key. See [ADR-0013](adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
+The function `service_key_access` names the requests of a service key by method and path, with the access that each one needs. So a service key gets `401` for every other request: `POST /v1/lock`, `POST /v1/unlock`, the routes of the service keys, `POST /v1/ctap`, another method on its own paths, and an unknown route. A service key that the owner removed gets `401` for every request, and so does a key pair that is no service key of the vault. The section [Service keys](#service-keys) says how the server answers a request with a service key. See [ADR-0013](../lat.md/adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
 
 ## Routes
 
@@ -68,7 +68,7 @@ The function `service_key_access` names the requests of a service key by method 
 
 ### Entries
 
-- An entry without its secret is `{"id", "site", "name", "kind", "created", "updated"}`. An entry with its secret is `{"id", "site", "name", "created", "updated", "secret"}`, and the `secret` has the `kind` and the fields of that kind. The page [architecture.md](architecture.md) lists the kinds. The times are seconds since the Unix epoch.
+- An entry without its secret is `{"id", "site", "name", "kind", "created", "updated"}`. An entry with its secret is `{"id", "site", "name", "created", "updated", "secret"}`, and the `secret` has the `kind` and the fields of that kind. The page [architecture.md](../lat.md/architecture.md) lists the kinds. The times are seconds since the Unix epoch.
 - `POST /v1/entries` sets the id and the two times. The id is 32 lowercase hex characters. A passkey gets the lowercase hex of its credential id as its id. The `credential` of a passkey must be a `soft-fido2-ctap` credential of the `site` in the body, or the request gets `400` with `invalid_secret`. A passkey that the vault holds already gets `409` with `exists`.
 - `GET /v1/entries/{site}/{id}` gives the secret of every kind but one. For a passkey the secret is `{"kind": "passkey"}`, without the `credential`, because the credential holds the private key.
 - `PUT /v1/entries/{site}/{id}` replaces the name and the secret and sets `updated`. It keeps the id, the site, and `created`. A passkey in the body must be a credential of this site and this id, or the request gets `400` with `invalid_secret`. An entry that the vault does not hold gets `404`. When another server changes the entry at the same moment, the server reads the entry again and replaces it then.
@@ -104,14 +104,14 @@ The owner makes a service key for an agent, so the agent uses the vault with no 
 A request with a service key does not use the unlocked state of the server:
 
 - It gets the same answer while the server is locked and while it is unlocked. It never gets `423` and never shows a prompt, so it never needs the owner.
-- The function `Server::bearer` in `crates/kessl-server/src/server.rs` opens the vault with the service key, for this one request. The server stays as it is: a locked server stays locked for every other client. The page [architecture.md](architecture.md) gives the file that makes this possible.
+- The function `Server::bearer` in `crates/kessl-server/src/server.rs` opens the vault with the service key, for this one request. The server stays as it is: a locked server stays locked for every other client. The page [architecture.md](../lat.md/architecture.md) gives the file that makes this possible.
 - `GET /v1/status` gives the state of the server, so a locked server answers `{"locked": true}` to a service key that it serves.
 - A code of a `hotp` entry stores the counter plus one, also for a service key with the access `read`.
 - A new server key makes every service key useless: each request with one gets `401`, and `GET /v1/service-keys` leaves it out.
 
 ### CTAP
 
-`POST /v1/ctap` takes the CTAP command byte, then the CBOR parameters, and answers with the content type `application/octet-stream`: the status byte, then the CBOR data. A CTAP error is a `200` with a status byte that is not zero. Two requests get `202` with no body: a login that asks for user presence and finds no passkey, and the touch request of Chromium. Then the security key stays silent, and the bridge writes no answer to the browser. The page [architecture.md](architecture.md) gives the contract of the bridge and what a browser sees.
+`POST /v1/ctap` takes the CTAP command byte, then the CBOR parameters, and answers with the content type `application/octet-stream`: the status byte, then the CBOR data. A CTAP error is a `200` with a status byte that is not zero. Two requests get `202` with no body: a login that asks for user presence and finds no passkey, and the touch request of Chromium. Then the security key stays silent, and the bridge writes no answer to the browser. The page [architecture.md](../lat.md/architecture.md) gives the contract of the bridge and what a browser sees.
 
 ## Locked server
 
@@ -125,7 +125,7 @@ A request for an entry with a client token, a request for the clients or for the
 
 One prompt shows at a time, and the requests that arrive while it shows wait for its answer. The server drops a request that its client ended, and the prompt of that request goes away. A request that still waits then shows a new prompt. So a client waits as long as a person needs to type the PIN: the bridge and the client `kessl` wait two minutes.
 
-The server asks its owner before it reads the body. The routes `status`, `lock`, `unlock`, and `generate` answer while the server is locked, and they cause no prompt. A request with no token that is good for it causes none too. A request with a service key causes none either: it gets its answer while the server is locked, as the section [Service keys](#service-keys) says. See [ADR-0011](adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
+The server asks its owner before it reads the body. The routes `status`, `lock`, `unlock`, and `generate` answer while the server is locked, and they cause no prompt. A request with no token that is good for it causes none too. A request with a service key causes none either: it gets its answer while the server is locked, as the section [Service keys](#service-keys) says. See [ADR-0011](../lat.md/adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
 
 Every entry request and every CTAP request holds the one mutex of the unlocked state, so the server answers them one at a time. A request with a service key holds it too.
 

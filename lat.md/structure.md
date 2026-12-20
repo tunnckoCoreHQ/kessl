@@ -1,13 +1,19 @@
-# Project Structure
+# Structure
 
-The repo is one cargo workspace with its crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
+The repo is one cargo workspace with three crates in `crates/`. This page covers the directory tree, the key files, and what each module owns.
 
-## Directory Tree
+Each crate keeps its code in `src/` and its tests in `tests/`. This vault is in `lat.md/`, and the documents for users are in `docs/`.
+
+## Directory tree
+
+The tree shows each folder and file that a contributor needs to know, with what it holds.
 
 ```
 kessl/
 ├── Cargo.toml                  # The workspace: members, version, edition, license
 ├── rust-toolchain.toml         # The stable toolchain with clippy and rustfmt
+├── package.json                # The check of this vault: `pnpm lat` runs `lat-core check`
+├── pnpm-lock.yaml
 ├── flake.nix                   # The Nix flake: the two packages and the NixOS module
 ├── nix/                        # package.nix and module.nix of the flake
 ├── contrib/systemd/            # The systemd user units of the server and the bridge, for Linux with no Nix
@@ -27,7 +33,7 @@ kessl/
 │   │   │   │   ├── storage.rs      # Storage and storage_from_url
 │   │   │   │   ├── error.rs        # Error
 │   │   │   │   └── utils.rs        # Bytes as base64 text in JSON
-│   │   │   ├── settings.rs     # The module settings and its public names: the names, and the order of the places that give a value
+│   │   │   ├── settings.rs     # The module settings and its public names
 │   │   │   ├── settings/
 │   │   │   │   ├── setting.rs      # Setting, Program: the names, and the order of the places
 │   │   │   │   ├── value.rs        # Value, Source: a value and the place that gave it
@@ -69,7 +75,8 @@ kessl/
 │       │   ├── server.rs       # The calls to the HTTP API
 │       │   └── failure.rs      # Failure and the exit codes
 │       └── tests/              # cli: the binary kessl against a real kessl-server. bridge and bridge_proxy: the bridge
-├── docs/                       # This documentation, the ADRs in adr/, and the skill in skills/kessl/
+├── lat.md/                     # This vault: the knowledge base, and the decisions in adr/
+├── docs/                       # The documents for users, and the skill in skills/kessl/
 ├── skills -> docs/skills       # The link to the skills for agents
 ├── GLOSSARY.md                 # The terms
 ├── AGENTS.md                   # The rules for agents, and CLAUDE.md beside it
@@ -79,33 +86,38 @@ kessl/
 └── LICENSE                     # AGPL 3.0
 ```
 
-## Key Files
+## Key files
+
+Most changes start in one of these files. Each one owns one part of the behavior.
 
 | File | Role |
 |------|------|
-| `crates/kessl-core/src/vault/layout.rs` | The storage code. It knows no kind. |
-| `crates/kessl-core/src/vault/secret.rs` | The kinds. A new kind adds a variant here. |
-| `crates/kessl-core/src/vault/uses.rs` | What the vault does with a secret: `Vault::code` and `Vault::derive_key` |
-| `crates/kessl-core/src/vault/service_keys.rs` | The service keys: the file that gives each one the server key |
-| `crates/kessl-server/src/server.rs` | The state of the server, the mutex of the unlocked state, and the mutex of the prompt |
-| `crates/kessl-server/src/api.rs` | The HTTP API |
-| `crates/kessl-server/src/passkey.rs` | What a browser sees of the security key |
-| `crates/kessl-server/src/session.rs` | The link between the passkey logic and the vault |
-| `crates/kessl-server/src/main.rs` | The startup on a Linux machine |
-| `crates/kessl-server/src/cloudflare.rs` | The startup on Cloudflare Workers, built only for `wasm32-unknown-unknown` |
-| `crates/kessl-core/src/client.rs` | Where a client finds a server, and how it reaches it |
-| `crates/kessl-cli/src/bridge.rs` | The bridge |
-| `crates/kessl-cli/src/main.rs` | The client |
+| [[crates/kessl-core/src/vault/layout.rs]] | The storage code. It knows no kind. |
+| [[crates/kessl-core/src/vault/secret.rs]] | The kinds. A new kind adds a variant here. |
+| [[crates/kessl-core/src/vault/uses.rs]] | What the vault does with a secret: `Vault::code` and `Vault::derive_key` |
+| [[crates/kessl-core/src/vault/service_keys.rs]] | The service keys: the file that gives each one the server key |
+| [[crates/kessl-server/src/server.rs]] | The state of the server, the mutex of the unlocked state, and the mutex of the prompt |
+| [[crates/kessl-server/src/api.rs]] | The HTTP API |
+| [[crates/kessl-server/src/passkey.rs]] | What a browser sees of the security key |
+| [[crates/kessl-server/src/session.rs]] | The link between the passkey logic and the vault |
+| [[crates/kessl-server/src/main.rs]] | The startup on a Linux machine |
+| [[crates/kessl-server/src/cloudflare.rs]] | The startup on Cloudflare Workers, built only for `wasm32-unknown-unknown` |
+| [[crates/kessl-core/src/client.rs]] | Where a client finds a server, and how it reaches it |
+| [[crates/kessl-cli/src/bridge.rs]] | The bridge |
+| [[crates/kessl-cli/src/main.rs]] | The client |
 
-## Module Boundaries
+## Module boundaries
 
-- `kessl-core` → no other crate of the workspace. Cargo does not check the boundaries between its modules: their `use` lines keep them. See [ADR-0023](adr/0023-one-core-crate-holds-the-vault-the-settings-and-the-client.md).
+Each crate and each module depends only on the ones named below. The vault and the server library touch no machine, so the same code runs in the Linux binary and in the Worker.
+
+- `kessl-core` → no other crate of the workspace. Cargo does not check the boundaries between its modules: their `use` lines keep them. See [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client]].
 - The module `vault` of `kessl-core` → no other module of the crate. It has no HTTP, starts no process, and takes the current time from its caller.
-- `kessl-server` → `kessl-core`. Its library uses only the module `vault`. Outside the module `cloudflare.rs`, the library opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN and the keys to the library as values. The module `cloudflare.rs` is the startup of the Worker inside the library. It builds only for `wasm32-unknown-unknown`, it reads the clock of JavaScript and the secrets of the Worker, and no other module uses it.
+- The module `settings` of `kessl-core` → no other module of the crate. Its names and its order read no file and no variable of a process. Only its file `machine.rs` does that, and it builds only for Unix.
+- The module `client` of `kessl-core` → the module `settings`, for the address of the server. It builds only for Unix. It has the `ureq` agent for that address, and it knows one route of the HTTP API: `POST /v1/pair`. It reads and writes only the pairing file of a client.
+- `kessl-server` → `kessl-core`. Its library uses only the module `vault`. Outside the module `cloudflare`, the library opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN and the keys to the library as values.
+- The module `cloudflare` of `kessl-server` is the startup of the Worker inside the library. It builds only for `wasm32-unknown-unknown`, it reads the clock of JavaScript and the secrets of the Worker, and no other module uses it. See [[0022-the-worker-is-the-server-crate-built-for-webassembly]].
 - The binary of `kessl-server` → the module `settings` of `kessl-core`, for its settings. The library does not use that module.
 - The tests of `kessl-server` → the library of `kessl-cli`, with its cargo feature `bridge`, and the module `client` of `kessl-core`. The test of the whole chain in `tests/chain.rs` runs the loop of the bridge, and the tests reach the binary over the socket of its vault. No code in `src/` uses the bridge or the module `client`.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.
-- The module `settings` of `kessl-core` → no other module of the crate. Its names and its order read no file and no variable of a process. Only its file `machine.rs` does that, and it builds only for Unix.
-- The module `client` of `kessl-core` → the module `settings`, for the address of the server. It builds only for Unix. It has the `ureq` agent for that address, and it knows one route of the HTTP API: `POST /v1/pair`. It reads and writes only the pairing file of a client.
 - `kessl-cli` → `kessl-core`: the module `settings` for its settings, and the module `client` for the address of the server. The client talks to the server only over the HTTP API, and the bridge only over `POST /v1/pair` and `POST /v1/ctap`. The tests of the client run the binary `kessl-server`.
-- The cargo feature `bridge` of `kessl-cli` is on by default. On Linux, it gives the module `bridge` of the library, the module `bridge_command` of the binary, and the command `kessl bridge`, with `soft-fido2-transport`. A build with `--no-default-features`, or for another system, has none of them.
+- The cargo feature `bridge` of `kessl-cli` is on by default. On Linux, it gives the module `bridge` of the library, the module `bridge_command` of the binary, and the command `kessl bridge`, with `soft-fido2-transport`. A build with `--no-default-features`, or for another system, has none of them. See [[0021-the-bridge-is-a-command-of-the-binary-kessl]].

@@ -85,6 +85,7 @@ pub struct Replaced {
     pub sealed_server_key: Vec<u8>,
 }
 
+// @lat: [[architecture#Key abstractions#The bearer of a request]]
 /// What a request sent to say who asks: the client token of a paired client, or a service key.
 #[derive(Clone)]
 pub(crate) enum Bearer {
@@ -128,6 +129,7 @@ impl Deref for OpenVault<'_> {
     }
 }
 
+// @lat: [[architecture#Key abstractions#The locked and unlocked state]]
 /// What an unlocked server holds in memory. A lock drops all of it.
 pub(crate) struct Unlocked {
     pub(crate) vault: Vault,
@@ -170,14 +172,10 @@ pub fn check_pin(pin: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// @lat: [[architecture#The server on a machine#Making a vault]]
 /// Makes a vault in the storage: the server key and the recovery key. A new vault has no client,
-/// and [`Clients::pairing_code`] gives the pairing code of its first one.
-///
-/// The host decides if the vault has a PIN, and the PIN seals the server key as
-/// [`seal_server_key`] says. A PIN is any text of 4 characters or more.
-///
-/// The server key is sealed before the vault is made, so a protection that fails leaves no vault
-/// that no server can open.
+/// and [`Clients::pairing_code`] gives the pairing code of its first one. The host decides if the
+/// vault has a PIN.
 pub async fn init(
     storage: Storage,
     protection: &dyn KeyProtection,
@@ -233,15 +231,9 @@ pub enum Opener {
     },
 }
 
-/// Gives this server a new server key. The paired clients stay, because the storage keeps them.
-///
-/// Every file of the vault is written again with the new server key in the slot of the old one,
-/// so the old server key opens nothing. The slots of the recovery key and of the other servers
-/// stay. The host decides if the new server key has a PIN, as for [`init`].
-///
-/// The new server key is sealed before a file changes, so a short PIN or a protection that fails
-/// leaves the vault as it was. A run that stops later leaves a vault that the recovery key still
-/// opens, and a second run with the recovery key finishes the work.
+// @lat: [[architecture#Several servers#A new server key]]
+/// Gives this server a new server key, in the slot of the old one in every file. The paired
+/// clients stay, because the storage keeps them.
 pub async fn replace_server_key(
     storage: Storage,
     protection: &dyn KeyProtection,
@@ -353,6 +345,7 @@ impl Server {
         Ok(())
     }
 
+    // @lat: [[architecture#Key abstractions#The prompt]]
     /// Asks the owner for the PIN and unlocks the server with it, for a request that needs an
     /// entry while the server is locked.
     ///
@@ -438,6 +431,7 @@ impl Server {
         *self.inner.unlocked.lock().await = None;
     }
 
+    // @lat: [[architecture#Key abstractions#The idle lock]]
     /// Locks the server when its idle time is over, and says if it did.
     ///
     /// The library starts no timer. The router calls this before it answers each request. A host

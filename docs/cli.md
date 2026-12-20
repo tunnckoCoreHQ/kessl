@@ -2,7 +2,7 @@
 
 The binary `kessl` is the command-line client, in `crates/kessl-cli`. It pairs with a server once, and then it asks the server over the [HTTP API](api.md) with its client token, or with the service key of an agent. It opens no entry. It is made for agents first: every command works in a pipe.
 
-The command `kessl bridge` runs the bridge, which is a client of its own, with its own settings and its own pairing. The cargo feature `bridge` gives it on Linux, and the feature is on by default. The section [The server on a machine](architecture.md#the-server-on-a-machine) gives its settings, and [ADR-0021](adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md) says why it is in this binary. The rest of this page is about the other commands.
+The command `kessl bridge` runs the bridge, which is a client of its own, with its own settings and its own pairing. The cargo feature `bridge` gives it on Linux, and the feature is on by default. The section [The bridge on a machine](../lat.md/architecture.md#the-bridge-on-a-machine) gives its settings, and [ADR-0021](../lat.md/adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md) says why it is in this binary. The rest of this page is about the other commands.
 
 ## Rules of every command
 
@@ -102,7 +102,7 @@ The first command of the client on the machine of its server pairs it over the s
 - `kessl clients add <name> --access <full|sign>` asks the server for a pairing code, and prints the pairing URL of the new client. The address of the URL is `--address`, else the TCP address that this client uses. A client that reaches the server over the socket needs `--address`, because a client of the same machine pairs itself and a client of another machine cannot open the socket. On a standard error that is a terminal, a QR code of the URL comes too, for a phone.
 - `kessl clients rm <client>` takes the id or the name of a client, as `find_client` in `crates/kessl-cli/src/main.rs` finds it, and its client token stops working at once.
 
-The page [architecture.md](architecture.md#the-pairing-of-a-client) gives the contract of the pairing.
+The page [architecture.md](../lat.md/architecture.md#the-pairing-of-a-client) gives the contract of the pairing.
 
 ## Service keys
 
@@ -137,7 +137,7 @@ The client takes four settings: `vault`, `dir`, `server`, and `client-token-file
 
 The file `.kessl` holds the vault name on its first line. The folder of the vault is the setting `dir`, and `$XDG_CONFIG_HOME/kessl/<name>` or `$HOME/.config/kessl/<name>` by default: it holds the config file. The client keeps its pairing under the vault name, in `$XDG_CONFIG_HOME/kessl-client/<name>/kessl.json`, or the same under `$HOME/.config`. The command `kessl-server run` listens on the socket of the vault, and the first command of the client pairs itself there, so a vault name alone finds the server and the client token. A client on another machine needs no file of a server: `kessl pair <url>` keeps the address of the server and the client token, and every later command takes them from the pairing.
 
-The client and the server are on one machine and run as one user by default, because no other user can open the socket. That is also why a client on the machine pairs itself with no code. A URL in the setting `server` is the TCP address of a server that runs with `--listen`, such as `http://192.0.2.7:7377`, for a server on another machine. TCP has no TLS yet, so the pairing code, the client token, the PIN, and every secret cross the network in plain text. Without `XDG_RUNTIME_DIR` and without a URL, a command fails with the exit code `7`. The module `client` of `kessl-core` owns the address, and the page [architecture.md](architecture.md) gives its contract.
+The client and the server are on one machine and run as one user by default, because no other user can open the socket. That is also why a client on the machine pairs itself with no code. A URL in the setting `server` is the TCP address of a server that runs with `--listen`, such as `http://192.0.2.7:7377`, for a server on another machine. TCP has no TLS yet, so the pairing code, the client token, the PIN, and every secret cross the network in plain text. Without `XDG_RUNTIME_DIR` and without a URL, a command fails with the exit code `7`. The module `client` of `kessl-core` owns the address, and the page [architecture.md](../lat.md/architecture.md) gives its contract.
 
 The client uses no HTTP proxy. The function `Server::new` in `crates/kessl-cli/src/server.rs` turns off the proxy of `ureq`. So the client ignores the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms, because an HTTP proxy would get the pairing code, the client token, the PIN, and every secret in plain text.
 

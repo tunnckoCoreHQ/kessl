@@ -12,6 +12,7 @@ use crate::vault::Error;
 /// a tag or a version for each file.
 pub type Storage = Arc<dyn ObjectStore>;
 
+// @lat: [[architecture#Storage]]
 /// Makes a storage from a URL: `file:///folder` is a local folder, `memory:///` is the memory
 /// of the process, and `s3://bucket/folder` is a storage with the S3 API, which needs the cargo
 /// feature `s3`.
@@ -54,12 +55,8 @@ mod folder {
         PutResult, Result,
     };
 
+    // @lat: [[architecture#Storage#Two writers]]
     /// A local folder that writes a file only when it is still the one that the writer read.
-    ///
-    /// `object_store` gives a local folder no `PutMode::Update`. So each write takes a lock on
-    /// the folder, compares the tag of the stored file, and then writes. The lock is of the
-    /// operating system, so it also holds between two processes, such as a server and a command
-    /// on the same folder.
     #[derive(Debug)]
     pub(super) struct Folder {
         pub(super) files: PrefixStore<Box<dyn ObjectStore>>,

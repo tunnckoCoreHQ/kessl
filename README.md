@@ -47,7 +47,7 @@ A passkey login goes this way:
 
 Creating a passkey goes the same way. The server stores the new passkey as an entry before it answers. While the server works on a request, the bridge keeps the browser waiting with keepalive packets. When the server does not answer in two minutes, the bridge gives the browser a CTAP error.
 
-The page [docs/architecture.md](docs/architecture.md) gives the storage layout, the contract of the bridge, and what a browser sees. The folder [docs/adr](docs/adr) holds the decisions.
+The page [lat.md/architecture.md](lat.md/architecture.md) gives the storage layout, the contract of the bridge, and what a browser sees. The folder [lat.md/adr](lat.md/adr/adr.md) holds the decisions.
 
 ## Entries
 
@@ -202,7 +202,7 @@ kessl-server add-server "$(cat second.recipient)"
 kessl-server run --store s3://bucket/kessl
 ```
 
-The command `join` asks for a PIN as `init` does, and it makes no vault. The two servers keep the paired clients in the storage that they share, so a client that paired with one of them is a client of the other. The command `add-server` opens the server key of its own server, so it asks for the PIN of that server. The server of the vault can run during the command, and it needs no restart. Whoever changes the recipient on its way gets a slot in every file, so carry it over a channel that you trust. See [ADR-0010](docs/adr/0010-each-server-has-its-own-server-key.md).
+The command `join` asks for a PIN as `init` does, and it makes no vault. The two servers keep the paired clients in the storage that they share, so a client that paired with one of them is a client of the other. The command `add-server` opens the server key of its own server, so it asks for the PIN of that server. The server of the vault can run during the command, and it needs no restart. Whoever changes the recipient on its way gets a slot in every file, so carry it over a channel that you trust. See [ADR-0010](lat.md/adr/0010-each-server-has-its-own-server-key.md).
 
 Each server can also keep the vault in a storage of its own, such as a folder on your machine and a bucket with the S3 API. The command `copy` makes the two storages hold the same files, both ways:
 
@@ -211,7 +211,7 @@ Each server can also keep the vault in a storage of its own, such as a folder on
 kessl-server copy s3://kessl-vault
 ```
 
-A storage with no vault gets the vault, with the recipients of this one. The two storages must list the same recipients: run `add-server` for each storage, or run `join` and `add-server` before the first copy. Of two files of one entry, the one with the later time inside wins, and a delete mark wins over an older entry. The copy moves passkeys too. It runs once: run it again, such as from a timer, to keep the two storages the same. See [ADR-0016](docs/adr/0016-the-later-file-of-an-entry-wins-a-copy.md).
+A storage with no vault gets the vault, with the recipients of this one. The two storages must list the same recipients: run `add-server` for each storage, or run `join` and `add-server` before the first copy. Of two files of one entry, the one with the later time inside wins, and a delete mark wins over an older entry. The copy moves passkeys too. It runs once: run it again, such as from a timer, to keep the two storages the same. See [ADR-0016](lat.md/adr/0016-the-later-file-of-an-entry-wins-a-copy.md).
 
 ### A new server key
 
@@ -232,7 +232,7 @@ kessl-server rotate
 - **A run that stops halfway** leaves every file open to the recovery key and to the other servers. Run `kessl-server recover --replace` with the recipient that the run printed, and it finishes the work. A vault with one server needs no `--replace`.
 - **Service keys.** The file of a service key holds the server key of the server that made it, so the service keys of this server stop working. Make them again after the command.
 
-With no terminal, the recovery key comes from the standard input, the PIN from the variable `KESSL_PIN`, and the new PIN from the variable `KESSL_NEW_PIN`. See [ADR-0015](docs/adr/0015-a-server-gets-a-new-server-key-in-the-slot-of-the-old-one.md).
+With no terminal, the recovery key comes from the standard input, the PIN from the variable `KESSL_PIN`, and the new PIN from the variable `KESSL_NEW_PIN`. See [ADR-0015](lat.md/adr/0015-a-server-gets-a-new-server-key-in-the-slot-of-the-old-one.md).
 
 ### A new PIN
 
@@ -327,7 +327,7 @@ The vault has three layers of keys.
 | A service key | With the agent that you gave it to. No file holds it. | The answers for entries that its access allows, also from a locked server. With a copy of the storage, it gives the server key. |
 | A copy of the storage | Wherever the storage is | No entry, without a service key |
 
-**The server key.** Two things together open it: the PIN and the machine. The PIN encrypts the text of the server key with the `scrypt` recipient of `age`. The command `systemd-creds --user` seals that result, which binds the sealed bytes to the TPM, to the installation, and to the user. So the file `server.key` on another machine opens nothing, and the machine without the PIN opens nothing. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` with the PIN loads it again. See [ADR-0006](docs/adr/0006-the-pin-and-the-machine-open-the-server-key.md).
+**The server key.** Two things together open it: the PIN and the machine. The PIN encrypts the text of the server key with the `scrypt` recipient of `age`. The command `systemd-creds --user` seals that result, which binds the sealed bytes to the TPM, to the installation, and to the user. So the file `server.key` on another machine opens nothing, and the machine without the PIN opens nothing. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` with the PIN loads it again. See [ADR-0006](lat.md/adr/0006-the-pin-and-the-machine-open-the-server-key.md).
 
 The variable `KESSL_PIN` is for a machine that must start with no person there. Then the PIN is on the machine, so the machine alone opens the server key. Such a server locks itself after its idle time too, and then it waits for a person, unless it runs with `--lock-after never`.
 
@@ -337,9 +337,9 @@ The variable `KESSL_PIN` is for a machine that must start with no person there. 
 
 **A client token with the access `sign`.** The bridge holds one. The server takes it for `POST /v1/ctap` and `GET /v1/status` only, and it answers `401` to every other request with it. So whoever holds it and reaches the address of the server gets what a security key gives for a site that the request names: the id of each passkey of that site, a signed login with each one, a new passkey, and a new passkey in place of the one of the same site and user. It gets the secret of no entry, no entry of another kind, and no list of the sites, and it neither locks nor unlocks the server.
 
-Each client has its own client token, so `kessl clients rm` removes one client, and its client token stops working at once. The server keeps only the SHA-256 of each client token and of each pairing code. A client on the machine of the server pairs itself over the socket with no code, because only the user of the server can open it. A client on another machine pairs with a pairing URL, which works once, for ten minutes. See [ADR-0020](docs/adr/0020-every-client-pairs-with-its-server.md).
+Each client has its own client token, so `kessl clients rm` removes one client, and its client token stops working at once. The server keeps only the SHA-256 of each client token and of each pairing code. A client on the machine of the server pairs itself over the socket with no code, because only the user of the server can open it. A client on another machine pairs with a pairing URL, which works once, for ten minutes. See [ADR-0020](lat.md/adr/0020-every-client-pairs-with-its-server.md).
 
-**A service key.** The storage holds one file for each service key, `service-keys/<id>.age`, beside the vault. That file holds the server key, encrypted to the service key. So a request with the service key gives the server what it needs for that one request, and a locked server answers it and stays locked. Whoever holds a service key and reaches the address of the server gets what the access allows: `read` gives the secret of every entry but the credential of a passkey, a code, and a derived key, and `write` also adds, changes, and deletes entries. The access is a rule of the HTTP API: whoever holds a service key and a copy of the storage opens that file with `age` and has the server key. A lock does not stop a service key. Removing it does, and so does a new server key. See [ADR-0013](docs/adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
+**A service key.** The storage holds one file for each service key, `service-keys/<id>.age`, beside the vault. That file holds the server key, encrypted to the service key. So a request with the service key gives the server what it needs for that one request, and a locked server answers it and stays locked. Whoever holds a service key and reaches the address of the server gets what the access allows: `read` gives the secret of every entry but the credential of a passkey, a code, and a derived key, and `write` also adds, changes, and deletes entries. The access is a rule of the HTTP API: whoever holds a service key and a copy of the storage opens that file with `age` and has the server key. A lock does not stop a service key. Removing it does, and so does a new server key. See [ADR-0013](lat.md/adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
 
 The server folder has the mode `0700`, and the file `server.key` in it has the mode `0600`. The pairing file of each client has the mode `0600`. A process that runs as the user of a client can read its client token, and a process that runs as the user of the server can pair over the socket, so the access `sign` limits what a leaked client token of the bridge gives, and not what such a process can do.
 
@@ -372,14 +372,14 @@ Two more tests need a real machine, and `cargo test` skips them too: the command
 **Limits.**
 
 - kessl runs on Linux only. The bridge needs `/dev/uhid`, and the server binary seals the server key with `systemd-creds`.
-- An unlocked server asks for no touch and no security key PIN on a login. See [ADR-0003](docs/adr/0003-an-unlocked-server-answers-without-asking.md).
-- An unlocked server locks itself after its idle time, and on a host with no timer the server key stays in memory until the next request. See [ADR-0009](docs/adr/0009-an-unlocked-server-locks-itself-after-idle-time.md).
-- A server listens on a Unix socket that only its user can open. With `--listen`, it listens on a TCP address too, and TCP has no TLS yet: every secret crosses the network in plain text. See [ADR-0014](docs/adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
-- The list of paired clients is plain JSON in the storage, so whoever can write to the storage can add a client. See [ADR-0020](docs/adr/0020-every-client-pairs-with-its-server.md).
+- An unlocked server asks for no touch and no security key PIN on a login. See [ADR-0003](lat.md/adr/0003-an-unlocked-server-answers-without-asking.md).
+- An unlocked server locks itself after its idle time, and on a host with no timer the server key stays in memory until the next request. See [ADR-0009](lat.md/adr/0009-an-unlocked-server-locks-itself-after-idle-time.md).
+- A server listens on a Unix socket that only its user can open. With `--listen`, it listens on a TCP address too, and TCP has no TLS yet: every secret crosses the network in plain text. See [ADR-0014](lat.md/adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
+- The list of paired clients is plain JSON in the storage, so whoever can write to the storage can add a client. See [ADR-0020](lat.md/adr/0020-every-client-pairs-with-its-server.md).
 - The server answers the requests for entries and the CTAP requests one at a time.
 - The bridge is the only client in this repo. Every other use of an entry is an HTTP request.
 - The security key refuses the reset command, credential management, and every request for a security key PIN, and the bridge refuses U2F messages. The HTTP API deletes a passkey.
-- The use counter of a passkey is always zero. See [ADR-0004](docs/adr/0004-passkey-use-counters-are-always-zero.md).
+- The use counter of a passkey is always zero. See [ADR-0004](lat.md/adr/0004-passkey-use-counters-are-always-zero.md).
 - The ML-DSA passkeys need the feature `experimental-ml-dsa` of soft-fido2.
 - A copy of the storage from before `recover` or `rotate` still opens with the old server key.
 
@@ -398,4 +398,4 @@ kessl wraps existing crates and has no cryptography of its own.
 
 ## License
 
-[AGPL 3.0](LICENSE). kessl links soft-fido2, which is under the AGPL 3.0, for all of its passkey logic, so kessl is under the AGPL 3.0 too. See [ADR-0005](docs/adr/0005-the-license-is-agpl.md).
+[AGPL 3.0](LICENSE). kessl links soft-fido2, which is under the AGPL 3.0, for all of its passkey logic, so kessl is under the AGPL 3.0 too. See [ADR-0005](lat.md/adr/0005-the-license-is-agpl.md).
