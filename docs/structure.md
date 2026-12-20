@@ -79,7 +79,7 @@ kessl/
 ## Module Boundaries
 
 - `kessl-vault` → no other crate of the workspace. It has no HTTP, starts no process, and takes the current time from its caller.
-- `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, reads no clock, and starts no process: the binary in `main.rs` does that.
+- `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN to the library as a value.
 - The tests of `kessl-server` → `kessl-bridge`, for the test of the whole chain in `tests/chain.rs`. No code in `src/` uses the bridge.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.
 - `kessl-bridge` → no other crate of the workspace. It talks to the server only over `POST /v1/ctap`.
@@ -93,3 +93,4 @@ kessl/
 - 2026-12-20: Added the test `proxy` of the bridge.
 - 2026-12-20: The bridge reads the bridge token file.
 - 2026-12-20: Added `clock.rs`: the server library takes the time from its host.
+- 2026-12-20: The library of `kessl-server` takes the PIN as a value.

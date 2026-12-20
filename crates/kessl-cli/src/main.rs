@@ -3,7 +3,7 @@
 //!
 //! A secret comes in on the standard input, a value goes out on the standard output alone, and an
 //! error goes to the standard error with its own exit code. Only `unlock` may prompt: for the
-//! passphrase, when it has no other source.
+//! PIN, when it has no other source.
 
 mod failure;
 mod server;
@@ -22,7 +22,7 @@ use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, USAGE};
 use crate::server::{Send, Server, encoded};
 use crate::settings::{Source, VaultChoice};
 
-const PASSPHRASE_VARIABLE: &str = "KESSL_PASSPHRASE";
+const PIN_VARIABLE: &str = "KESSL_PIN";
 
 /// The client of kessl: it asks a running server, and every command works in a pipe
 #[derive(Parser)]
@@ -54,8 +54,8 @@ enum Commands {
     Status,
     /// Lock the server
     Lock,
-    /// Unlock the server, with the passphrase from $KESSL_PASSPHRASE, else from a piped standard
-    /// input, else from a prompt without echo
+    /// Unlock the server, with the PIN from $KESSL_PIN, else from a piped standard input, else
+    /// from a prompt without echo
     Unlock,
     /// List the entries, of one site or of every site
     Ls { site: Option<String> },
@@ -287,17 +287,15 @@ fn lock(server: &Server) -> Result<Answer, Failure> {
     })
 }
 
-/// Unlocks the server. It reads or asks for a passphrase only when the variable holds none and
-/// the server says that the vault needs one.
+/// Unlocks the server. It reads or asks for a PIN only when the variable holds none and the
+/// server says that the vault needs one.
 fn unlock(server: &Server) -> Result<Answer, Failure> {
-    let from_variable = env::var(PASSPHRASE_VARIABLE)
-        .ok()
-        .filter(|passphrase| !passphrase.is_empty());
+    let from_variable = env::var(PIN_VARIABLE).ok().filter(|pin| !pin.is_empty());
 
     match send_unlock(server, from_variable.as_deref()) {
-        Err(failure) if failure.code == "passphrase_needed" && from_variable.is_none() => {
-            let passphrase = passphrase_from_input()?;
-            send_unlock(server, Some(&passphrase))?;
+        Err(failure) if failure.code == "pin_needed" && from_variable.is_none() => {
+            let pin = pin_from_input()?;
+            send_unlock(server, Some(&pin))?;
         }
         answer => {
             answer?;
@@ -310,28 +308,28 @@ fn unlock(server: &Server) -> Result<Answer, Failure> {
     })
 }
 
-fn send_unlock(server: &Server, passphrase: Option<&str>) -> Result<Value, Failure> {
-    let body = passphrase.map(|passphrase| json!({"passphrase": passphrase}));
+fn send_unlock(server: &Server, pin: Option<&str>) -> Result<Value, Failure> {
+    let body = pin.map(|pin| json!({"pin": pin}));
 
     server.request(Send::Post(body.as_ref()), "/v1/unlock")
 }
 
-/// The passphrase from a standard input that is piped, else from a prompt without echo.
-fn passphrase_from_input() -> Result<String, Failure> {
+/// The PIN from a standard input that is piped, else from a prompt without echo.
+fn pin_from_input() -> Result<String, Failure> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
-        return rpassword::prompt_password("Passphrase: ")
-            .map_err(|error| Failure::usage(format!("cannot read the passphrase: {error}")));
+        return rpassword::prompt_password("PIN: ")
+            .map_err(|error| Failure::usage(format!("cannot read the PIN: {error}")));
     }
 
     let input = io::read_to_string(stdin)
         .map_err(|error| Failure::usage(format!("cannot read the standard input: {error}")))?;
-    let passphrase = input.strip_suffix('\n').unwrap_or(&input);
-    if passphrase.is_empty() {
-        return Err(Failure::usage("the standard input holds no passphrase"));
+    let pin = input.strip_suffix('\n').unwrap_or(&input);
+    if pin.is_empty() {
+        return Err(Failure::usage("the standard input holds no PIN"));
     }
 
-    Ok(passphrase.to_owned())
+    Ok(pin.to_owned())
 }
 
 fn list(server: &Server, site: Option<String>) -> Result<Answer, Failure> {

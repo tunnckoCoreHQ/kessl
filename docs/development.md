@@ -46,6 +46,8 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 | `crates/kessl-bridge/tests/proxy.rs` | A fake server and a listener in the place of an HTTP proxy. The test sets the proxy variables of its own process, so it has a file of its own. |
 | `crates/kessl-cli/tests/cli.rs` | The binary `kessl` against the binary `kessl-server` on a temp folder, with a `systemd-creds` of the test that seals nothing. The server binary is the one beside `kessl` in the target folder: `cargo test` of the workspace builds it, and a test run of this crate alone builds it with `cargo build`. |
 
+The tests that run the binary `kessl-server` give the PIN in the variable `KESSL_PIN`, so no test needs a terminal. No test covers the prompts for the PIN.
+
 Three tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test -- --ignored <name>`.
 
 | Test | What it needs |
@@ -77,3 +79,4 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 - 2026-12-20: The tests of the server and of the whole chain use the bridge token.
 - 2026-12-20: The repo has auto-merge, so a pull request enters the queue by itself.
 - 2026-12-20: Added the check of the library of `kessl-server` for WebAssembly, and the clock of the tests.
+- 2026-12-20: The tests that run `kessl-server` give the PIN in the variable `KESSL_PIN`. Added the tests of a `run` with no vault.

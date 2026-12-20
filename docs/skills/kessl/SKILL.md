@@ -5,7 +5,7 @@ description: Read, store, and generate secrets with the `kessl` command-line cli
 
 # kessl
 
-`kessl` asks a running kessl server for secrets. Only `kessl unlock` may prompt, for the passphrase. A secret comes in on the standard input, and a value goes out on the standard output alone.
+`kessl` asks a running kessl server for secrets. Only `kessl unlock` may prompt, for the PIN. A secret comes in on the standard input, and a value goes out on the standard output alone.
 
 ## Rules
 

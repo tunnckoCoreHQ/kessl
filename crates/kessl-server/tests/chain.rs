@@ -124,7 +124,8 @@ static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
     folder
 });
 
-/// One command of the binary on the vault in this folder, with no key protection.
+/// One command of the binary on the vault in this folder, with no key protection, and with the PIN
+/// in the variable, so `init` makes the vault and `run` starts unlocked.
 fn command(name: &str, folder: &Path) -> Command {
     let path = env::var_os("PATH").unwrap();
     let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
@@ -136,17 +137,15 @@ fn command(name: &str, folder: &Path) -> Command {
         .arg(folder.join("config"))
         .arg("--store")
         .arg(format!("file://{}", folder.join("data").display()))
-        .env("PATH", env::join_paths(folders).unwrap());
+        .env("PATH", env::join_paths(folders).unwrap())
+        .env("KESSL_PIN", "1234");
 
     command
 }
 
 /// Makes the vault in this folder, and returns its bridge token.
 fn init(folder: &Path) -> String {
-    let init = command("init", folder)
-        .arg("--no-passphrase")
-        .output()
-        .unwrap();
+    let init = command("init", folder).output().unwrap();
     assert!(
         init.status.success(),
         "{}",

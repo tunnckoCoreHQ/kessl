@@ -16,6 +16,9 @@ use tempfile::TempDir;
 
 const KESSL: &str = env!("CARGO_BIN_EXE_kessl");
 
+/// The PIN of every vault of these tests.
+const PIN: &str = "1234";
+
 /// The key of the test values of RFC 4226, in base32.
 const RFC_4226_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
@@ -119,6 +122,8 @@ impl Home {
         text.trim().to_owned()
     }
 
+    /// One command of `kessl-server` with the PIN in the variable, so `init` makes the vault and
+    /// `run` starts unlocked.
     fn server_command(&self, name: &str, vault: &str) -> Command {
         let path = env::var_os("PATH").unwrap();
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
@@ -129,19 +134,15 @@ impl Home {
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.folder.path().join("data"))
             .env("PATH", env::join_paths(folders).unwrap())
-            .env_remove("KESSL_PASSPHRASE")
+            .env("KESSL_PIN", PIN)
             .stderr(Stdio::null());
 
         command
     }
 
-    /// Makes the vault with no passphrase, and runs its server.
+    /// Makes the vault, and runs its server unlocked.
     fn serve(&mut self, vault: &str) {
-        let init = self
-            .server_command("init", vault)
-            .arg("--no-passphrase")
-            .output()
-            .unwrap();
+        let init = self.server_command("init", vault).output().unwrap();
         assert!(init.status.success(), "init of {vault}");
 
         let server = self.server_command("run", vault);
@@ -171,7 +172,7 @@ impl Home {
             .env_remove("KESSL_VAULT")
             .env_remove("KESSL_SERVER")
             .env_remove("KESSL_TOKEN")
-            .env_remove("KESSL_PASSPHRASE");
+            .env_remove("KESSL_PIN");
 
         command
     }
@@ -535,7 +536,7 @@ fn each_kind_of_failure_has_its_own_exit_code() {
     assert_eq!(home.run(&["ls"]).exit, 5);
     assert_eq!(home.value(&["gen", "--recipe", "uuid"]).len(), 37);
     assert_eq!(
-        home.run(&["unlock", "--json"]).json(),
+        run(&mut home.kessl(&["unlock", "--json"]), PIN).json(),
         json!({"locked": false})
     );
     assert_eq!(home.value(&["status"]), "unlocked\n");
@@ -664,42 +665,39 @@ fn the_flags_win_over_the_variables_and_the_variables_over_the_files_of_the_vaul
 }
 
 #[test]
-fn a_vault_with_a_passphrase_starts_locked_until_an_unlock_gives_the_passphrase() {
+fn a_server_starts_locked_until_an_unlock_gives_the_pin() {
     let mut home = Home::new();
-    let with_passphrase = |home: &Home, name: &str, vault: &str| {
-        let mut command = home.server_command(name, vault);
-        command.env("KESSL_PASSPHRASE", "correct horse");
-
-        command
-    };
-
-    let no_passphrase = home.server_command("init", "default").output().unwrap();
-    assert!(!no_passphrase.status.success(), "init with an empty input");
     for vault in ["default", "work"] {
-        let init = with_passphrase(&home, "init", vault).output().unwrap();
+        let init = home.server_command("init", vault).output().unwrap();
         assert!(init.status.success(), "init of {vault}");
     }
-    let server = home.server_command("run", "default");
+    let mut server = home.server_command("run", "default");
+    server.env_remove("KESSL_PIN");
     home.run_server("default", server);
-    let server = with_passphrase(&home, "run", "work");
+    let server = home.server_command("run", "work");
     home.run_server("work", server);
 
     assert_eq!(home.value(&["status"]), "locked\n");
     assert_eq!(home.value(&["--vault", "work", "status"]), "unlocked\n");
     let none = home.run(&["unlock", "--json"]);
     assert_eq!((none.exit, &none.error()["error"]), (2, &json!("usage")));
-    let wrong = run(&mut home.kessl(&["unlock", "--json"]), "wrong\n");
+    let wrong = run(&mut home.kessl(&["unlock", "--json"]), "4321\n");
     assert_eq!(
         (wrong.exit, &wrong.error()["error"]),
-        (1, &json!("wrong_passphrase"))
+        (1, &json!("wrong_pin"))
     );
     assert_eq!(home.value(&["status"]), "locked\n");
-    assert_eq!(home.value_with(&["unlock"], "correct horse\n"), "");
+    assert_eq!(home.value_with(&["unlock"], PIN), "");
     assert_eq!(home.value(&["status"]), "unlocked\n");
+    assert_eq!(
+        home.run(&["unlock", "--json"]).json(),
+        json!({"locked": false}),
+        "an unlock of an unlocked server needs no PIN"
+    );
 
     assert_eq!(home.value(&["lock"]), "");
     let mut by_variable = home.kessl(&["unlock", "--json"]);
-    by_variable.env("KESSL_PASSPHRASE", "correct horse");
+    by_variable.env("KESSL_PIN", PIN);
     assert_eq!(run(&mut by_variable, "").json(), json!({"locked": false}));
     assert_eq!(home.value(&["status"]), "unlocked\n");
 }

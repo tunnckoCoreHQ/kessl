@@ -31,17 +31,17 @@ fn text_that_is_no_key_pair_is_refused() {
 }
 
 #[test]
-fn a_passphrase_file_opens_only_with_its_passphrase() {
+fn a_pin_file_opens_only_with_its_pin() {
     let key_pair = KeyPair::generate();
 
-    let file = key_pair.to_passphrase_file("correct horse").unwrap();
-    let same = KeyPair::from_passphrase_file(&file, "correct horse").unwrap();
+    let file = key_pair.to_pin_file("1234").unwrap();
+    let same = KeyPair::from_pin_file(&file, "1234").unwrap();
 
-    assert!(KeyPair::is_passphrase_file(&file));
-    assert!(!KeyPair::is_passphrase_file(key_pair.to_text().as_bytes()));
+    assert!(KeyPair::is_pin_file(&file));
+    assert!(!KeyPair::is_pin_file(key_pair.to_text().as_bytes()));
     assert_eq!(same.to_text(), key_pair.to_text());
     assert!(matches!(
-        KeyPair::from_passphrase_file(&file, "wrong"),
-        Err(Error::WrongPassphrase)
+        KeyPair::from_pin_file(&file, "4321"),
+        Err(Error::WrongPin)
     ));
 }

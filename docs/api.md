@@ -25,7 +25,7 @@ The middleware `require_token` runs before every route, and before the answer fo
 |---------|---------|--------|
 | `GET /v1/status` | `status` | `200` with `{"locked": false}` |
 | `POST /v1/lock` | `lock` | `204`. The server drops its server key and its security key from memory. |
-| `POST /v1/unlock` | `unlock` | Body `{"passphrase": "..."}`, or no body for a vault with no passphrase. `204`. The server loads its server key again. An unlocked server stays as it is. A vault with a passphrase gets `400` with `passphrase_needed` for no passphrase, and `403` with `wrong_passphrase` for a wrong one. A vault with no passphrase ignores the passphrase. |
+| `POST /v1/unlock` | `unlock` | Body `{"pin": "..."}`, or no body for a vault with no PIN. `204`. The server loads its server key again. An unlocked server stays as it is. A vault with a PIN gets `400` with `pin_needed` for no PIN, and `403` with `wrong_pin` for a wrong one. A vault with no PIN ignores the PIN. |
 | `GET /v1/entries` | `list_entries` | `200` with a list of every entry without its secret. With `?site=<site>`, only the entries of that site. |
 | `POST /v1/entries` | `add_entry` | Body `{"site", "name", "secret"}`. `201` with the new entry without its secret. |
 | `GET /v1/entries/{site}/{id}` | `get_entry` | `200` with the entry with its secret |
@@ -79,7 +79,7 @@ Every entry request and every CTAP request holds the one mutex of the unlocked s
 
 An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiError` makes it. The codes of the vault come from `kessl_vault::Error` in `crates/kessl-vault/src/error.rs`.
 
-The message of `bad_request` quotes no value of the body, because a body can hold a secret or the passphrase. The function `read_json` gives the line and the column of a value that the route does not take, and it names a field that is missing.
+The message of `bad_request` quotes no value of the body, because a body can hold a secret or the PIN. The function `read_json` gives the line and the column of a value that the route does not take, and it names a field that is missing.
 
 | Status | Code | When |
 |--------|------|------|
@@ -89,9 +89,9 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 | `400` | `invalid_secret` | The secret cannot be used, or the credential is no passkey of this site and id |
 | `400` | `invalid_length` | A derived key has more than 8160 bytes |
 | `400` | `invalid_recipe` | The generator cannot make the recipe |
-| `400` | `passphrase_needed` | The vault has a passphrase, and the unlock gave none |
+| `400` | `pin_needed` | The vault has a PIN, and the unlock gave none |
 | `401` | `unauthorized` | The request has no token that is good for it: no token, a wrong token, or the bridge token on a request that needs the client token |
-| `403` | `wrong_passphrase` | The passphrase of the unlock is wrong |
+| `403` | `wrong_pin` | The PIN of the unlock is wrong |
 | `404` | `not_found` | The vault holds no such entry, or the API has no such route |
 | `405` | `method_not_allowed` | The route does not take this method |
 | `423` | `locked` | The server is locked |
@@ -101,7 +101,7 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 ## Changes Log
 
 - 2026-12-20: First version, from `crates/kessl-server/src/api.rs`. It takes the HTTP API from `architecture.md`.
-- 2026-12-20: `POST /v1/unlock` takes the passphrase, with the codes `passphrase_needed` and `wrong_passphrase`.
+- 2026-12-20: `POST /v1/unlock` takes the PIN, with the codes `pin_needed` and `wrong_pin`.
 - 2026-12-20: `POST /v1/ctap` answers `202` with no body when the security key stays silent.
 - 2026-12-20: The message of `bad_request` quotes no value of the body.
 - 2026-12-20: A server has two tokens. The bridge token is good for `POST /v1/ctap` and `GET /v1/status` only.

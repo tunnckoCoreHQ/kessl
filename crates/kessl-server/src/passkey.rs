@@ -250,8 +250,8 @@ pub fn site_of(request: &[u8]) -> Option<String> {
 /// Whether the security key runs a request.
 ///
 /// It runs what a browser needs to make and use a passkey. It refuses every other request with
-/// the CTAP status `OPERATION_DENIED`: the reset command, credential management, and every PIN
-/// request.
+/// the CTAP status `OPERATION_DENIED`: the reset command, credential management, and every
+/// request for a security key PIN but the key agreement.
 fn runs(request: &[u8]) -> bool {
     let Some((command, parameters)) = request.split_first() else {
         return false;

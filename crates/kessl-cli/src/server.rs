@@ -27,7 +27,7 @@ pub struct Server {
 impl Server {
     pub fn new(address: String, client_token: &str) -> Self {
         // Without `proxy(None)`, `ureq` takes a proxy from the environment, and that proxy gets
-        // the client token, the passphrase, and every secret in plain text.
+        // the client token, the PIN, and every secret in plain text.
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)

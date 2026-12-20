@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Clock, KeyProtection, Server, Tokens};
+use kessl_server::{Clock, Error, KeyProtection, Server, Tokens};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -842,8 +842,8 @@ async fn an_error_for_a_body_quotes_no_value_of_the_body() {
             entry(json!({"kind": "note", "text": 271828})),
             "271828",
         ),
-        ("/v1/unlock", json!("correct horse"), "correct horse"),
-        ("/v1/unlock", json!({"passphrase": 271828}), "271828"),
+        ("/v1/unlock", json!("the pin"), "the pin"),
+        ("/v1/unlock", json!({"pin": 271828}), "271828"),
     ] {
         let (status, answer) = client.post(path, body).await;
         let message = answer["message"].as_str().unwrap();
@@ -915,12 +915,12 @@ async fn the_generator_makes_a_value_from_every_recipe_and_stores_nothing() {
 }
 
 #[tokio::test]
-async fn a_vault_with_a_passphrase_unlocks_only_with_the_passphrase() {
+async fn a_vault_with_a_pin_unlocks_only_with_the_pin() {
     let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
-    let made = kessl_server::init(storage.clone(), &Plain, Some("correct horse"))
+    let made = kessl_server::init(storage.clone(), &Plain, Some("1234"))
         .await
         .unwrap();
-    assert!(KeyPair::is_passphrase_file(&made.sealed_server_key));
+    assert!(KeyPair::is_pin_file(&made.sealed_server_key));
     let server = Server::new(
         storage,
         Arc::new(Plain),
@@ -936,24 +936,35 @@ async fn a_vault_with_a_passphrase_unlocks_only_with_the_passphrase() {
     let (status, body) = client.json(Method::POST, "/v1/unlock", None).await;
     assert_eq!(
         (status, &body["error"]),
-        (StatusCode::BAD_REQUEST, &json!("passphrase_needed"))
+        (StatusCode::BAD_REQUEST, &json!("pin_needed"))
     );
-    let wrong = json!({"passphrase": "wrong"});
+    let wrong = json!({"pin": "4321"});
     let (status, body) = client.json(Method::POST, "/v1/unlock", Some(wrong)).await;
     assert_eq!(
         (status, &body["error"]),
-        (StatusCode::FORBIDDEN, &json!("wrong_passphrase"))
+        (StatusCode::FORBIDDEN, &json!("wrong_pin"))
     );
     assert_eq!(
         client.get("/v1/status").await,
         (StatusCode::OK, json!({"locked": true}))
     );
 
-    let right = json!({"passphrase": "correct horse"});
+    let right = json!({"pin": "1234"});
     let (status, _) = client.json(Method::POST, "/v1/unlock", Some(right)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(
         client.get("/v1/status").await,
         (StatusCode::OK, json!({"locked": false}))
     );
+}
+
+#[tokio::test]
+async fn a_pin_under_4_characters_makes_no_vault() {
+    let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+
+    let short = kessl_server::init(storage.clone(), &Plain, Some("äöü")).await;
+    assert!(matches!(short, Err(Error::ShortPin)));
+
+    let of_4_characters = kessl_server::init(storage, &Plain, Some("äöü1")).await;
+    assert!(of_4_characters.is_ok(), "the first init made no vault");
 }

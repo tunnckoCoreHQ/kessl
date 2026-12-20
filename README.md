@@ -18,14 +18,15 @@ kessl is at version 0.1.0 and has no release yet. The section [Status and limits
 - **Post-quantum passkeys.** The security key offers ML-DSA-65, ML-DSA-44, EdDSA, and ES256, in this order. The website picks by its own order.
 - **A recovery key that needs no kessl.** It has a slot in every entry, so it opens each file with `age` alone.
 - **A storage that shows no site name.** The folder of a site has a keyed hash as its name. The storage is a local folder, or a storage with the S3 API.
-- **A server key that needs the machine and a passphrase.** A passphrase encrypts it, and the command `systemd-creds --user` seals the result to the TPM. The server holds it in memory only while it is unlocked.
-- **No PIN and no touch.** An unlocked server signs each login at once and reports the user as present and verified. Unlocking the server is the one act of consent.
+- **A server key that needs the machine and a PIN.** A PIN encrypts it, and the command `systemd-creds --user` seals the result to the TPM. The server holds it in memory only while it is unlocked.
+- **A server that starts locked.** The first start makes the vault and asks for a new PIN. Every later start is locked until you give the PIN.
+- **No prompt on a login.** An unlocked server signs each login at once and reports the user as present and verified. Unlocking the server with the PIN is the one act of consent.
 - **A stable PRF output.** A passkey gives a PRF output for an input of a website. The same passkey and the same input give the same value, also after a restart of the server.
 - **Seven kinds of entries, stored the same way.** The server returns a note, an API key, or a password, computes a TOTP or HOTP code, signs with a passkey, and derives a key from a seed. A generator makes new secrets from six recipes.
 
 ## How it works
 
-The server holds the vault and the server key. While it is unlocked, it opens entries with the server key and answers without asking the owner. While it is locked, it refuses every request for an entry.
+The server holds the vault and the server key. It starts locked, and the PIN unlocks it. While it is unlocked, it opens entries with the server key and answers without asking the owner. While it is locked, it refuses every request for an entry.
 
 A client holds no key and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client, and it has a token of its own: the bridge token, which is good only for the requests of a security key and for the state of the server.
 
@@ -69,25 +70,70 @@ cargo build --release
 
 The binaries are `target/release/kessl-server`, `target/release/kessl-bridge`, and the client `target/release/kessl`. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
 
+### The first start
+
 ```sh
-kessl-server init
 kessl-server run
+```
+
+The first start makes the vault. The command asks for a new PIN twice, prints the recovery key, and then listens on `127.0.0.1:7377`, unlocked. It stops on Ctrl-C.
+
+```text
+$ kessl-server run
+New PIN:
+New PIN again:
+AGE-SECRET-KEY-PQ-1...
+This is the recovery key. Keep it offline: kessl does not show it again.
+kessl-server: listening on 127.0.0.1:7377
+```
+
+- **The PIN** is any text of 4 characters or more. You give it each time you unlock the server.
+- **The recovery key** is the text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline, because kessl does not show it again. It goes to the standard output, and every other line goes to the standard error.
+
+Then start the bridge in a second terminal. It makes the security key `kessl`. It opens `/dev/uhid`, so the user that runs it needs read and write access to `/dev/uhid`.
+
+```sh
 kessl-bridge
 ```
 
-1. The command `kessl-server init` asks for a passphrase twice, makes the vault, seals the server key, and writes the client token and the bridge token. It takes the passphrase from the variable `KESSL_PASSPHRASE`, or from the standard input when that is no terminal. It prints the recovery key, a text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline, because kessl does not show it again.
-2. The command `kessl-server run` listens on `127.0.0.1:7377` and stops on Ctrl-C. It starts locked, and `kessl unlock` asks for the passphrase and unlocks it. When the variable `KESSL_PASSPHRASE` holds the passphrase, the server unlocks at its start.
-3. The command `kessl-bridge` makes the security key `kessl`. It opens `/dev/uhid`, so the user that runs it needs read and write access to `/dev/uhid`.
+### Every later start
 
-This is what `init` prints. The recovery key goes to the standard output, and the line after it goes to the standard error.
+A server with a vault starts locked.
 
 ```text
-$ kessl-server init
-AGE-SECRET-KEY-PQ-1...
-This is the recovery key. Keep it offline: kessl does not show it again.
+$ kessl-server run
+kessl-server: the server starts locked, and `kessl unlock` unlocks it
+kessl-server: listening on 127.0.0.1:7377
 ```
 
-The command `init` stops with an error when the folder already holds `server.key`, `client.token`, or `bridge.token`.
+The client asks for the PIN and unlocks the server.
+
+```text
+$ kessl unlock
+PIN:
+```
+
+The command `kessl lock` locks the server again. A locked server refuses every request for an entry.
+
+### A server with no terminal
+
+A service has no terminal to ask for a PIN, so make the vault by hand first.
+
+```sh
+kessl-server init
+```
+
+The command `kessl-server init` does what the first start does, and it does not listen: it asks for a new PIN twice and prints the recovery key. It stops with an error when the folder already holds `server.key`, `client.token`, or `bridge.token`. After it, the service runs `kessl-server run`, which starts locked, and `kessl unlock` unlocks it.
+
+When `kessl-server run` finds no vault and no way to get a PIN, it stops with one line that says to run `kessl-server init`.
+
+### A start with no person there
+
+The variable `KESSL_PIN` gives the PIN to a machine that must start with no person there. With it, `kessl-server run` unlocks at its start.
+
+A new vault takes its PIN from the variable too, with no prompt. Then `kessl-server run` prints the recovery key to its standard output, and for a service that is the log.
+
+### The flags
 
 | Flag | Command | What it sets | Default |
 | --- | --- | --- | --- |
@@ -105,16 +151,15 @@ An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/k
 Every vault has a name, and one server serves one vault. A second vault needs its own name and its own address:
 
 ```sh
-kessl-server init --vault work
 kessl-server run --vault work --listen 127.0.0.1:7378
 kessl-bridge --vault work
 ```
 
-The command `kessl-server run` writes its address to the file `server.address` in its own folder, so the bridge and the client need only the name of the vault. Each vault has its own folders, server key, recovery key, client token, and bridge token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
+The command `kessl-server run` writes its address to the file `server.address` in its own folder, so the bridge and the client need only the name of the vault. Each vault has its own folders, server key, recovery key, PIN, client token, and bridge token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
 
 ### The client
 
-The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` may prompt: it takes the passphrase from the variable `KESSL_PASSPHRASE`, else from a piped standard input, else from a prompt without echo. Every command takes `--json`.
+The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` may prompt: it takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo. Every command takes `--json`.
 
 ```sh
 kessl status                                    # unlocked
@@ -163,24 +208,24 @@ The vault has three layers of keys.
 
 1. **The entry key.** Each entry file has its own entry key, which `age` makes new for that file. It encrypts that one entry.
 2. **The server key and the recovery key.** Each entry file has two slots: one for the server key and one for the recovery key. A slot is a copy of the entry key that one of the two keys opens. Any one slot opens the entry.
-3. **The passphrase and the machine.** The two together open the server key. Nothing opens the recovery key: you keep it offline.
+3. **The PIN and the machine.** The two together open the server key. Nothing opens the recovery key: you keep it offline.
 
 | What | Where it is | What it gives |
 | --- | --- | --- |
-| The server key | In the file `server.key`, encrypted with the passphrase and then sealed to the machine. In the memory of an unlocked server. | Every entry |
-| The passphrase | With you | The server key, on this machine only |
+| The server key | In the file `server.key`, encrypted with the PIN and then sealed to the machine. In the memory of an unlocked server. | Every entry |
+| The PIN | With you | The server key, on this machine only |
 | The recovery key | With you, offline | Every entry, with `age` alone |
 | The client token | In the file `client.token`, and in each client but the bridge | The answers of an unlocked server. It opens no file. |
 | The bridge token | In the file `bridge.token`, and in the bridge | The answers of the security key of an unlocked server, and whether the server is locked. It gives the secret of no entry. |
 | A copy of the storage | Wherever the storage is | No entry |
 
-**The server key.** Two things together open it: the passphrase and the machine. The passphrase encrypts the text of the server key with the passphrase recipient of `age`. The command `systemd-creds --user` seals that result, which binds the sealed bytes to the TPM, to the installation, and to the user. So the file `server.key` on another machine opens nothing, and the machine without the passphrase opens nothing. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` with the passphrase loads it again. See [ADR-0006](docs/adr/0006-the-passphrase-and-the-machine-open-the-server-key.md).
+**The server key.** Two things together open it: the PIN and the machine. The PIN encrypts the text of the server key with the `scrypt` recipient of `age`. The command `systemd-creds --user` seals that result, which binds the sealed bytes to the TPM, to the installation, and to the user. So the file `server.key` on another machine opens nothing, and the machine without the PIN opens nothing. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` with the PIN loads it again. See [ADR-0006](docs/adr/0006-the-pin-and-the-machine-open-the-server-key.md).
 
-The command `kessl-server init --no-passphrase` makes a vault with no passphrase, for a machine that must start with no person there. Then the machine alone opens the server key: whoever starts the machine as that user opens the vault, and the server unlocks at its start.
+The variable `KESSL_PIN` is for a machine that must start with no person there. Then the PIN is on the machine, so the machine alone opens the server key.
 
-**The recovery key.** The command `init` prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault.
+**The recovery key.** The first start, or the command `init`, prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault.
 
-**The client token.** Every request of a client but the bridge carries it. Whoever holds the token and reaches the address of the server gets what the HTTP API gives: the secret of every entry but the credential of a passkey, a signed login with each passkey, a change or a delete of each entry, and a lock or an unlock of the server.
+**The client token.** Every request of a client but the bridge carries it. Whoever holds the token and reaches the address of the server gets what the HTTP API gives: the secret of every entry but the credential of a passkey, a signed login with each passkey, a change or a delete of each entry, and a lock of the server. An unlock needs the PIN too.
 
 **The bridge token.** The bridge holds it in place of the client token. The server takes it for `POST /v1/ctap` and `GET /v1/status` only, and it answers `401` to every other request with it. So whoever holds the bridge token and reaches the address of the server gets what a security key gives for a site that the request names: the id of each passkey of that site, a signed login with each one, a new passkey, and a new passkey in place of the one of the same site and user. It gets the secret of no entry, no entry of another kind, and no list of the sites, and it neither locks nor unlocks the server. See [ADR-0008](docs/adr/0008-the-bridge-has-a-token-of-its-own.md).
 
@@ -194,25 +239,27 @@ The server folder has the mode `0700`, and the three files in it have the mode `
 
 - The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site.
 - The codes, the derived keys, and every recipe of the generator.
-- The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server refuses every request for an entry. Every kind goes through every route for an entry.
+- The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server refuses every request for an entry, and a vault with a PIN unlocks only with the PIN. Every kind goes through every route for an entry.
 - The passkey logic, with CTAP requests that the tests build as a browser does. An independent verifier accepts the signatures of ML-DSA-65, EdDSA, and ES256 passkeys. A passkey gives the same PRF output after a restart, and it signs nothing for another site.
 - The bridge, on a device in memory and against a fake server. A request of several packets reaches the server as one body. An answer of 92 packets comes back complete and in order. A server that is down or does not answer gives the browser an error.
+- The server binary and the client, with a `systemd-creds` of the test that seals nothing. The first start makes the vault and listens unlocked. A later start is locked until `kessl unlock` gives the PIN.
 
 **Not proven yet.**
 
 - A login in a real browser. No test runs a browser.
 - The bridge on a real `/dev/uhid`. One test covers it, and `cargo test` skips it because it needs the device.
+- The prompts for the PIN. No test runs a terminal.
 
 Two more tests need a real machine, and `cargo test` skips them too: the commands `init` and `run` with `systemd-creds` and a TPM, and a storage with the S3 API.
 
 **Limits.**
 
 - kessl runs on Linux only. The bridge needs `/dev/uhid`, and the server binary seals the server key with `systemd-creds`.
-- An unlocked server asks for no PIN and no touch. See [ADR-0003](docs/adr/0003-an-unlocked-server-answers-without-asking.md).
+- An unlocked server asks for no touch and no security key PIN on a login. See [ADR-0003](docs/adr/0003-an-unlocked-server-answers-without-asking.md).
 - The HTTP of the server has no TLS, and a server has one client token and one bridge token. The server listens on `127.0.0.1` by default.
 - The server answers the requests for entries and the CTAP requests one at a time.
 - The bridge is the only client in this repo. Every other use of an entry is an HTTP request.
-- The security key refuses the reset command, credential management, and every PIN request, and the bridge refuses U2F messages. The HTTP API deletes a passkey.
+- The security key refuses the reset command, credential management, and every request for a security key PIN, and the bridge refuses U2F messages. The HTTP API deletes a passkey.
 - The use counter of a passkey is always zero. See [ADR-0004](docs/adr/0004-passkey-use-counters-are-always-zero.md).
 - The ML-DSA passkeys need the feature `experimental-ml-dsa` of soft-fido2.
 - kessl has no command that uses the recovery key. You open the files with `age`.

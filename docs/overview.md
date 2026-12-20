@@ -33,6 +33,7 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - **Slot**: the copy of the key of an entry for one key holder. See [GLOSSARY.md](../GLOSSARY.md).
 - **Server key** and **recovery key**: the two key pairs with a slot in every entry. See [GLOSSARY.md](../GLOSSARY.md).
 - **Locked** and **unlocked**: the two states of a server. See [GLOSSARY.md](../GLOSSARY.md).
+- **PIN**: the secret that the owner gives to unlock a server. See [GLOSSARY.md](../GLOSSARY.md).
 - **Bridge**: the client that the computer sees as a security key. See [GLOSSARY.md](../GLOSSARY.md).
 - **Client token** and **bridge token**: the two secrets that a server takes with a request. The bridge token is good only for the requests of a security key and for the state of the server. See [GLOSSARY.md](../GLOSSARY.md).
 
@@ -41,11 +42,11 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 | Entry Point | File | Purpose |
 |------------|------|---------|
 | `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, writes the two tokens, and prints the recovery key once |
-| `kessl-server run` | `crates/kessl-server/src/main.rs` | Opens the vault and listens. A vault with a passphrase starts locked. |
+| `kessl-server run` | `crates/kessl-server/src/main.rs` | Listens. With no vault, it makes one first and starts unlocked. With a vault, it starts locked. |
 | `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
-| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `Tokens`, `KeyProtection`, `Clock`, and the module `passkey` |
+| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `check_pin`, `Tokens`, `KeyProtection`, `Clock`, and the module `passkey` |
 | `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `Storage`, `Recipe`, and `generate` |
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 
@@ -55,6 +56,7 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - 2026-12-20: Added the vault name and `device_name`.
 - 2026-12-20: Added the client `kessl`.
 - 2026-12-20: The opening says what kessl is: a post-quantum vault in the line of `pass` and passless.
-- 2026-12-20: `kessl-server run` starts locked for a vault with a passphrase.
+- 2026-12-20: `kessl-server run` starts locked for a vault with a PIN.
 - 2026-12-20: Added the bridge token.
 - 2026-12-20: Added `Clock` to the names of `kessl_server`.
+- 2026-12-20: The server binary gives every vault a PIN, and `kessl-server run` makes a vault when there is none.

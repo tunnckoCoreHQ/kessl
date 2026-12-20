@@ -22,7 +22,7 @@ const CLIENT_TOKEN_FILE: &str = "client.token";
 const BRIDGE_TOKEN_FILE: &str = "bridge.token";
 const SERVER_ADDRESS_FILE: &str = "server.address";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
-const PASSPHRASE_VARIABLE: &str = "KESSL_PASSPHRASE";
+const PIN_VARIABLE: &str = "KESSL_PIN";
 
 #[derive(Parser)]
 #[command(name = "kessl-server", version, about)]
@@ -35,18 +35,12 @@ struct Cli {
 enum Commands {
     /// Make a vault, seal the server key, and print the recovery key once
     ///
-    /// The passphrase comes from $KESSL_PASSPHRASE, else from a standard input that is no
-    /// terminal, else from a prompt without echo.
-    Init {
-        #[command(flatten)]
-        settings: Settings,
-
-        /// Make a vault that the machine alone unlocks, with no passphrase
-        #[arg(long)]
-        no_passphrase: bool,
-    },
-    /// Open the vault and listen. A vault with a passphrase starts locked unless
-    /// $KESSL_PASSPHRASE holds it
+    /// The PIN comes from $KESSL_PIN, else from a prompt without echo that asks twice.
+    Init(Settings),
+    /// Listen, and make the vault first when there is none yet
+    ///
+    /// A new vault takes its PIN as `init` does, and the server starts unlocked. A server with a
+    /// vault starts locked, unless $KESSL_PIN holds the PIN.
     Run(Settings),
 }
 
@@ -96,10 +90,7 @@ impl Clock for SystemClock {
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Commands::Init {
-            settings,
-            no_passphrase,
-        } => init(settings, no_passphrase).await,
+        Commands::Init(settings) => init(settings).await,
         Commands::Run(settings) => run(settings).await,
     };
 
@@ -111,34 +102,11 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn init(settings: Settings, no_passphrase: bool) -> Result<(), Box<dyn Error>> {
+async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
     let dir = server_dir(settings.dir, &settings.vault)?;
     let storage = open_storage(settings.store, &settings.vault)?;
 
-    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-    for file in [SERVER_KEY_FILE, CLIENT_TOKEN_FILE, BRIDGE_TOKEN_FILE] {
-        if dir.join(file).exists() {
-            return Err(format!("{} already exists", dir.join(file).display()).into());
-        }
-    }
-
-    let passphrase = match no_passphrase {
-        true => None,
-        false => Some(new_passphrase()?),
-    };
-
-    let made = kessl_server::init(
-        storage,
-        &SystemdCreds,
-        passphrase.as_ref().map(|p| p.as_str()),
-    )
-    .await?;
-    write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
-    write_private(&dir.join(CLIENT_TOKEN_FILE), made.tokens.client.as_bytes())?;
-    write_private(&dir.join(BRIDGE_TOKEN_FILE), made.tokens.bridge.as_bytes())?;
-
-    println!("{}", made.recovery_key);
-    eprintln!("This is the recovery key. Keep it offline: kessl does not show it again.");
+    make_vault(&dir, storage).await?;
 
     Ok(())
 }
@@ -146,6 +114,12 @@ async fn init(settings: Settings, no_passphrase: bool) -> Result<(), Box<dyn Err
 async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
     let dir = server_dir(settings.dir, &settings.vault)?;
     let storage = open_storage(settings.store, &settings.vault)?;
+
+    let pin = match dir.join(SERVER_KEY_FILE).exists() {
+        true => pin_variable(),
+        false => Some(make_vault(&dir, storage.clone()).await?),
+    };
+
     let sealed_server_key = fs::read(dir.join(SERVER_KEY_FILE))?;
     let client_token = fs::read_to_string(dir.join(CLIENT_TOKEN_FILE))?;
     let bridge_token = fs::read_to_string(dir.join(BRIDGE_TOKEN_FILE))?;
@@ -161,14 +135,9 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
         sealed_server_key,
         tokens,
     );
-    match passphrase_variable() {
-        Some(passphrase) => server.unlock(Some(&passphrase)).await?,
-        None => match server.unlock(None).await {
-            Err(kessl_server::Error::PassphraseNeeded) => {
-                eprintln!("kessl-server: the vault has a passphrase, so the server starts locked");
-            }
-            unlocked => unlocked?,
-        },
+    match pin {
+        Some(pin) => server.unlock(Some(&pin)).await?,
+        None => eprintln!("kessl-server: the server starts locked, and `kessl unlock` unlocks it"),
     }
 
     let listener = tokio::net::TcpListener::bind(settings.listen).await?;
@@ -184,44 +153,61 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The passphrase in the variable `KESSL_PASSPHRASE`. An empty variable counts as not set.
-fn passphrase_variable() -> Option<Zeroizing<String>> {
-    std::env::var(PASSPHRASE_VARIABLE)
+/// Makes the vault of `init`, and of a `run` that finds none: it writes the sealed server key and
+/// the two tokens, and prints the recovery key once. It gives the PIN of the new vault.
+///
+/// The server on a Linux machine makes no vault without a PIN.
+async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, Box<dyn Error>> {
+    for file in [SERVER_KEY_FILE, CLIENT_TOKEN_FILE, BRIDGE_TOKEN_FILE] {
+        if dir.join(file).exists() {
+            return Err(format!("{} already exists", dir.join(file).display()).into());
+        }
+    }
+
+    let pin = new_pin()?;
+
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let made = kessl_server::init(storage, &SystemdCreds, Some(&pin)).await?;
+    write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
+    write_private(&dir.join(CLIENT_TOKEN_FILE), made.tokens.client.as_bytes())?;
+    write_private(&dir.join(BRIDGE_TOKEN_FILE), made.tokens.bridge.as_bytes())?;
+
+    println!("{}", made.recovery_key);
+    eprintln!("This is the recovery key. Keep it offline: kessl does not show it again.");
+
+    Ok(pin)
+}
+
+/// The PIN in the variable `KESSL_PIN`. An empty variable counts as not set.
+fn pin_variable() -> Option<Zeroizing<String>> {
+    std::env::var(PIN_VARIABLE)
         .ok()
-        .filter(|passphrase| !passphrase.is_empty())
+        .filter(|pin| !pin.is_empty())
         .map(Zeroizing::new)
 }
 
-/// The passphrase of a new vault: from the variable, else from a standard input that is no
-/// terminal, else from a prompt without echo that asks twice.
-fn new_passphrase() -> Result<Zeroizing<String>, Box<dyn Error>> {
-    if let Some(passphrase) = passphrase_variable() {
-        return Ok(passphrase);
+/// The PIN of a new vault: from the variable, else from a prompt without echo that asks twice.
+/// It refuses a PIN that the server library does not take, before the command makes a file.
+fn new_pin() -> Result<Zeroizing<String>, Box<dyn Error>> {
+    if let Some(pin) = pin_variable() {
+        kessl_server::check_pin(&pin)?;
+
+        return Ok(pin);
+    }
+    if !io::stdin().is_terminal() {
+        let reason =
+            "no vault yet, and no terminal to ask for a PIN: run `kessl-server init` in a terminal";
+        return Err(reason.into());
     }
 
-    let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        let input = Zeroizing::new(io::read_to_string(stdin)?);
-        let passphrase = input.strip_suffix('\n').unwrap_or(&input);
-        if passphrase.is_empty() {
-            return Err(
-                "the standard input holds no passphrase: give one, or use --no-passphrase".into(),
-            );
-        }
-
-        return Ok(Zeroizing::new(passphrase.to_owned()));
+    let pin = Zeroizing::new(rpassword::prompt_password("New PIN: ")?);
+    kessl_server::check_pin(&pin)?;
+    let again = Zeroizing::new(rpassword::prompt_password("New PIN again: ")?);
+    if *pin != *again {
+        return Err("the two PINs are not the same".into());
     }
 
-    let passphrase = Zeroizing::new(rpassword::prompt_password("Passphrase: ")?);
-    let again = Zeroizing::new(rpassword::prompt_password("Passphrase again: ")?);
-    if passphrase.is_empty() {
-        return Err("the passphrase is empty: give one, or use --no-passphrase".into());
-    }
-    if *passphrase != *again {
-        return Err("the two passphrases are not the same".into());
-    }
-
-    Ok(passphrase)
+    Ok(pin)
 }
 
 /// The name of a vault has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters.
