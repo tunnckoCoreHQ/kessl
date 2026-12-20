@@ -1,4 +1,5 @@
-//! The state of the server: the storage, the key protection, and the locked and unlocked state.
+//! The state of the server: the storage, the key protection, the clock, and the locked and unlocked
+//! state.
 
 use std::io;
 use std::sync::Arc;
@@ -9,8 +10,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
-use crate::KeyProtection;
 use crate::passkey::SecurityKey;
+use crate::{Clock, KeyProtection};
 
 /// What can go wrong when a server makes or opens its vault.
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +75,7 @@ pub struct Server {
 struct Inner {
     storage: Storage,
     protection: Arc<dyn KeyProtection>,
+    clock: Arc<dyn Clock>,
     sealed_server_key: Vec<u8>,
     tokens: Tokens,
     unlocked: Mutex<Option<Unlocked>>,
@@ -119,12 +121,14 @@ impl Server {
     pub fn new(
         storage: Storage,
         protection: Arc<dyn KeyProtection>,
+        clock: Arc<dyn Clock>,
         sealed_server_key: Vec<u8>,
         tokens: Tokens,
     ) -> Self {
         let inner = Inner {
             storage,
             protection,
+            clock,
             sealed_server_key,
             tokens,
             unlocked: Mutex::new(None),
@@ -170,6 +174,11 @@ impl Server {
 
     pub async fn is_locked(&self) -> bool {
         self.inner.unlocked.lock().await.is_none()
+    }
+
+    /// The time that the clock of the host gives: the seconds since the Unix epoch.
+    pub(crate) fn now(&self) -> u64 {
+        self.inner.clock.now()
     }
 
     /// Which of the two tokens a request sent, when it sent one of them.

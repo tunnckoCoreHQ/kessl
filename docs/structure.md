@@ -33,11 +33,12 @@ kessl/
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
 │   │   │   ├── server.rs       # Server, init, the locked and unlocked state
+│   │   │   ├── clock.rs        # The trait Clock
 │   │   │   ├── api.rs          # The router, the handlers, the error codes
 │   │   │   ├── passkey.rs      # SecurityKey, Passkey: the passkey logic
 │   │   │   ├── session.rs      # One CTAP request against the vault
 │   │   │   ├── protection.rs   # The trait KeyProtection
-│   │   │   └── main.rs         # The commands init and run, and SystemdCreds
+│   │   │   └── main.rs         # The commands init and run, SystemdCreds, and SystemClock
 │   │   └── tests/              # api, passkey, chain, and machine (needs a TPM)
 │   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
 │   │   ├── src/
@@ -78,9 +79,9 @@ kessl/
 ## Module Boundaries
 
 - `kessl-vault` → no other crate of the workspace. It has no HTTP, starts no process, and takes the current time from its caller.
-- `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, and starts no process: the binary in `main.rs` does that.
+- `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, reads no clock, and starts no process: the binary in `main.rs` does that.
 - The tests of `kessl-server` → `kessl-bridge`, for the test of the whole chain in `tests/chain.rs`. No code in `src/` uses the bridge.
-- `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`. The module `session.rs` joins it to the vault.
+- `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.
 - `kessl-bridge` → no other crate of the workspace. It talks to the server only over `POST /v1/ctap`.
 - `kessl-cli` → no other crate of the workspace. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
 
@@ -91,3 +92,4 @@ kessl/
 - 2026-12-20: Added the test of the whole chain, `chain`, and the test dependency of `kessl-server` on `kessl-bridge`.
 - 2026-12-20: Added the test `proxy` of the bridge.
 - 2026-12-20: The bridge reads the bridge token file.
+- 2026-12-20: Added `clock.rs`: the server library takes the time from its host.

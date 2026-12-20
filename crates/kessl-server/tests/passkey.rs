@@ -23,6 +23,7 @@ const CTAP_SUCCESS: u8 = 0x00;
 const CREDENTIAL_EXCLUDED: u8 = 0x19;
 const OPERATION_DENIED: u8 = 0x27;
 const NO_CREDENTIALS: u8 = 0x2e;
+const NOT_ALLOWED: u8 = 0x30;
 
 const ML_DSA_65: i128 = -49;
 const ML_DSA_44: i128 = -48;
@@ -40,6 +41,8 @@ const CTAPHID_MESSAGE: usize = 57 + 128 * 59;
 
 const SITE: &str = "example.com";
 const CLIENT_DATA_HASH: [u8; 32] = [0x11; 32];
+/// The time of a request, in seconds since the Unix epoch, when a test sets no other.
+const NOW: u64 = 1_766_188_800;
 
 fn int(value: i128) -> Value {
     Value::Integer(value)
@@ -382,10 +385,12 @@ struct Entry {
 }
 
 /// The server around the passkey logic: it loads the session of each request from the stored
-/// bytes, and it stores what the request changed.
+/// bytes, gives the request its time, and stores what the request changed.
 struct Server {
     key: SecurityKey,
     vault: Vec<Entry>,
+    /// The time of the next request.
+    now: u64,
 }
 
 impl Server {
@@ -393,6 +398,7 @@ impl Server {
         Self {
             key: SecurityKey::new(),
             vault: Vec::new(),
+            now: NOW,
         }
     }
 
@@ -411,7 +417,7 @@ impl Server {
             .filter(|entry| Some(&entry.site) == site.as_ref())
             .map(|entry| Passkey::from_bytes(entry.credential.clone()).unwrap())
             .collect();
-        let answer = self.key.answer(&request, session);
+        let answer = self.key.answer(&request, session, self.now);
 
         for passkey in &answer.delete {
             self.vault.retain(|entry| entry.id != passkey.id());
@@ -471,7 +477,7 @@ impl Server {
 fn get_info_shows_what_a_browser_sees() {
     let mut key = SecurityKey::new();
 
-    let answer = key.answer(&[GET_INFO], Vec::new());
+    let answer = key.answer(&[GET_INFO], Vec::new(), NOW);
     let info = data_of(&answer.response.unwrap());
 
     let versions = field(&info, &int(1)).unwrap();
@@ -636,6 +642,34 @@ fn two_passkeys_of_one_site_come_one_after_the_other() {
 }
 
 #[test]
+fn a_login_answers_with_the_newest_passkey_by_the_time_of_each_request() {
+    let mut server = Server::new();
+    let mut made = Vec::new();
+    for (user_id, now) in [(b"user-1", 2_000), (b"user-2", 3_000), (b"user-3", 1_000)] {
+        server.now = now;
+        made.push(server.create_passkey(user_id, &[ES256]).id);
+    }
+
+    server.now = 4_000;
+    let login = server.log_in(get_assertion());
+
+    assert_eq!(login.id, made[1]);
+}
+
+#[test]
+fn the_next_passkey_of_a_login_is_refused_30_seconds_after_the_request_before_it() {
+    let mut server = Server::new();
+    server.create_passkey(b"user-1", &[ES256]);
+    server.create_passkey(b"user-2", &[ES256]);
+
+    server.log_in(get_assertion());
+    server.now += 31;
+    let response = server.ctap(GET_NEXT_ASSERTION, None);
+
+    assert_eq!(response, [NOT_ALLOWED]);
+}
+
+#[test]
 fn site_of_reads_the_site_of_a_request() {
     let creation = request(MAKE_CREDENTIAL, Some(make_credential(b"user-1", &[ES256])));
     let login = request(GET_ASSERTION, Some(get_assertion()));
@@ -718,9 +752,11 @@ fn a_second_passkey_for_the_same_user_replaces_the_first() {
 fn a_touch_request_of_chromium_gets_no_answer_and_stores_nothing() {
     let mut server = Server::new();
 
-    let answer = server
-        .key
-        .answer(&request(MAKE_CREDENTIAL, Some(touch_request())), Vec::new());
+    let answer = server.key.answer(
+        &request(MAKE_CREDENTIAL, Some(touch_request())),
+        Vec::new(),
+        NOW,
+    );
 
     assert_eq!(answer.response, None);
     assert!(answer.store.is_empty());
@@ -754,7 +790,7 @@ fn a_passkey_signs_nothing_for_another_site() {
 
     let answer = server
         .key
-        .answer(&request(GET_ASSERTION, Some(login)), session);
+        .answer(&request(GET_ASSERTION, Some(login)), session, NOW);
 
     assert_eq!(answer.response, None);
 }
@@ -768,7 +804,7 @@ fn a_login_that_asks_for_user_presence_and_finds_no_passkey_gets_no_answer() {
     for login in [get_assertion(), of_a_phone, presence_named] {
         let answer = server
             .key
-            .answer(&request(GET_ASSERTION, Some(login)), Vec::new());
+            .answer(&request(GET_ASSERTION, Some(login)), Vec::new(), NOW);
 
         assert_eq!(answer.response, None);
     }

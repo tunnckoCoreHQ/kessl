@@ -20,7 +20,7 @@ pub(crate) async fn answer(
         None => Vec::new(),
     };
 
-    let answer = security_key.answer(request, passkeys);
+    let answer = security_key.answer(request, passkeys, now);
     for passkey in &answer.store {
         vault.put(&entry_of(passkey, now)).await?;
     }

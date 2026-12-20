@@ -1,4 +1,5 @@
-//! The startup of the server on a Linux machine: the flags, the storage, and the key protection.
+//! The startup of the server on a Linux machine: the flags, the storage, the key protection, and
+//! the clock.
 
 use std::error::Error;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -8,9 +9,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
-use kessl_server::{KeyProtection, Server, Tokens};
+use kessl_server::{Clock, KeyProtection, Server, Tokens};
 use kessl_vault::Storage;
 use url::Url;
 use zeroize::Zeroizing;
@@ -80,6 +82,17 @@ impl KeyProtection for SystemdCreds {
     }
 }
 
+/// The clock of a Linux machine: the system clock.
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
@@ -141,7 +154,13 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
         bridge: bridge_token.trim().to_owned(),
     };
 
-    let server = Server::new(storage, Arc::new(SystemdCreds), sealed_server_key, tokens);
+    let server = Server::new(
+        storage,
+        Arc::new(SystemdCreds),
+        Arc::new(SystemClock),
+        sealed_server_key,
+        tokens,
+    );
     match passphrase_variable() {
         Some(passphrase) => server.unlock(Some(&passphrase)).await?,
         None => match server.unlock(None).await {

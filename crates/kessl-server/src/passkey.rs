@@ -2,12 +2,11 @@
 //!
 //! This module has no vault, no HTTP, and no `async`. A caller reads the site of a CTAP request
 //! with [`site_of`], loads the passkeys of that site from the vault, and gives them to
-//! [`SecurityKey::answer`] with the request. It stores what the [`Answer`] names before it sends
-//! the CTAP response.
+//! [`SecurityKey::answer`] with the request and the current time. It stores what the [`Answer`]
+//! names before it sends the CTAP response.
 
 use std::mem;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use soft_fido2_ctap::algorithms::{EDDSA, ES256, ML_DSA_44, ML_DSA_65};
 use soft_fido2_ctap::authenticator::AuthenticatorOptions;
@@ -106,10 +105,13 @@ impl Answer {
     }
 }
 
-/// The session of a CTAP request: the passkeys of one site, and what the request changed.
+/// The session of a CTAP request: the passkeys of one site, the time of the request, and what the
+/// request changed.
 #[derive(Default)]
 struct Session {
     passkeys: Vec<Passkey>,
+    /// The seconds since the Unix epoch.
+    now: u64,
     store: Vec<Passkey>,
     delete: Vec<Passkey>,
 }
@@ -146,8 +148,15 @@ impl UserInteractionCallbacks for Callbacks {
 
 impl CredentialStorageCallbacks for Callbacks {
     fn write_credential(&self, credential: &Credential) -> Result<(), StatusCode> {
-        let passkey = Passkey::new(credential)?;
         let mut session = self.session();
+
+        // `soft-fido2-ctap` reads the system clock for the creation time only with its feature
+        // `std`, and a login answers with the newest passkey first.
+        let credential = &Credential {
+            created: session.now as i64,
+            ..credential.clone()
+        };
+        let passkey = Passkey::new(credential)?;
 
         // A second passkey for the same site and the same user id replaces the first.
         let (replaced, kept): (Vec<_>, Vec<_>) = mem::take(&mut session.passkeys)
@@ -216,9 +225,7 @@ impl CredentialStorageCallbacks for Callbacks {
 
 impl PlatformCallbacks for Callbacks {
     fn get_timestamp_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64)
+        self.session().now * 1000
     }
 }
 
@@ -337,8 +344,9 @@ impl SecurityKey {
 
     /// Runs one CTAP request: the command byte, then the CBOR parameters.
     ///
-    /// The session is the passkeys of the site of the request, which [`site_of`] reads.
-    pub fn answer(&mut self, request: &[u8], session: Vec<Passkey>) -> Answer {
+    /// The session is the passkeys of the site of the request, which [`site_of`] reads. `now` is
+    /// the seconds since the Unix epoch.
+    pub fn answer(&mut self, request: &[u8], session: Vec<Passkey>, now: u64) -> Answer {
         if !runs(request) {
             return Answer::without_change(Some(vec![StatusCode::OperationDenied.to_u8()]));
         }
@@ -348,6 +356,7 @@ impl SecurityKey {
 
         *self.callbacks().session() = Session {
             passkeys: session,
+            now,
             ..Session::default()
         };
         let result = self.dispatcher.dispatch(request);

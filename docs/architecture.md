@@ -26,12 +26,13 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Passkey logic | `crates/kessl-server/src/passkey.rs` | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
 | Session | `crates/kessl-server/src/session.rs` | One CTAP request: load the passkeys of the site, run the request, store, answer |
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
-| Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, and `SystemdCreds` |
+| Clock | `crates/kessl-server/src/clock.rs` | The trait `Clock` |
+| Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, `SystemdCreds`, and `SystemClock` |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
 | Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the address file, the bridge token file, and the device on `/dev/uhid` |
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
 
-The server library takes its storage, its key protection, and its two tokens as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, opens no socket, and reads no file, so the same router can run on another host later with a different startup. The vault crate takes the current time from its caller.
+The server library takes its storage, its key protection, its clock, and its two tokens as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, opens no socket, reads no file, and reads no clock, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller.
 
 ## Storage
 
@@ -149,7 +150,7 @@ These facts hold for every request, and Chromium needs each one. The function `c
 - The use counter of a passkey is always zero. See `docs/adr/0004-passkey-use-counters-are-always-zero.md`.
 - A new passkey is marked as able to be backed up, because a recovery key and later a second server can open it.
 - The security key runs five requests: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`, and the `clientPIN` subcommand that gives the key agreement. The function `runs` refuses every other request with the one status byte `OperationDenied`: the reset command, credential management, and every other PIN request. The HTTP API deletes entries.
-- A login with several passkeys of one site answers with the first one. The browser reads the others with `getNextAssertion` and shows its own list.
+- A login with several passkeys of one site answers with the newest one. The function `write_credential` in `crates/kessl-server/src/passkey.rs` gives a new passkey the time of its request as its creation time. The browser reads the others with `getNextAssertion` and shows its own list. A `getNextAssertion` is refused when it comes more than 30 seconds after the request before it.
 - An answer for an ML-DSA-65 passkey has up to 92 CTAPHID packets. The bridge waits one millisecond after each packet that it writes, because the kernel keeps at most 63 unread packets of the bridge for a browser and drops the rest.
 - The bridge looks for a packet of the browser every millisecond, because the kernel keeps at most 31 unread packets of a browser for the bridge and drops the rest.
 
@@ -185,6 +186,12 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - **What**: Two operations, `seal` and `unseal`, on the bytes of the server key: its text, or its text encrypted with the passphrase.
 - **Where**: The trait `KeyProtection` in `crates/kessl-server/src/protection.rs`. The binary gives `SystemdCreds` in `crates/kessl-server/src/main.rs`.
 - **Why it matters**: On a Linux machine the protection is `systemd-creds --user` with the credential name `kessl-server-key`, which binds the sealed bytes to the TPM, to the installation, and to the user. Another host gives another protection, and the router does not change.
+
+### The clock
+
+- **What**: One operation, `now`, which gives the seconds since the Unix epoch.
+- **Where**: The trait `Clock` in `crates/kessl-server/src/clock.rs`. The binary gives `SystemClock` in `crates/kessl-server/src/main.rs`, which reads the system clock.
+- **Why it matters**: The library reads no clock of its own, because the system clock of Rust panics on `wasm32-unknown-unknown`. A handler reads the clock with `Server::now`, and `SecurityKey::answer` takes the time of each request from its caller. So the times of an entry, a TOTP code, the creation time of a passkey, and the 30 seconds of a `getNextAssertion` all come from the host.
 
 ### The locked and unlocked state
 
@@ -245,3 +252,4 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: A login that asks for user presence and finds no passkey, and the touch request of Chromium, get no answer: the server answers `202`, and the bridge sends keepalive packets until the browser cancels.
 - 2026-12-20: The bridge and the client use no HTTP proxy, and the default storage is its folder also with a `#`, a `?`, or a `%` in the name.
 - 2026-12-20: Added the bridge token: `init` makes it, the server takes it for `POST /v1/ctap` and `GET /v1/status` only, and the bridge reads `bridge.token`.
+- 2026-12-20: Added the clock: the server library takes the time from its host, and a new passkey takes its creation time from the time of its request.
