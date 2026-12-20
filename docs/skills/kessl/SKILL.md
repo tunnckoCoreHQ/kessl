@@ -1,80 +1,28 @@
 ---
 name: kessl
-description: Get a service key of your own for the owner's kessl vault, then read and store secrets with it through pipes. Use when a task needs a secret from the owner's kessl vault, such as a password, an API key, or a login code, or must store a secret there.
+description: Read, add, and update secrets in the user's kessl vault with the CLI. Use when a task needs a password, an API key, a login code, or another secret from kessl, or must store one there.
 ---
 
 # kessl
 
-The owner keeps secrets in a kessl vault, and the client `kessl` asks the owner's server for them. You use the vault with a **service key** of your own: a key that the server gives to one agent, with the access `read`, or `write`, which includes `read`. `kessl --help` lists the commands, and `kessl <command> --help` gives the arguments and flags of one.
+kessl is a vault for passkeys and secrets that the user hosts on their own server. The server holds the vault and answers requests. The CLI asks the server for entries and opens none itself. Each entry has a site, a name, and a secret of one kind, such as a password with a username, an API key, a note, a TOTP key, a passkey, or a seed. An entry is named `<site>/<name>`. The server also makes the next code of a TOTP entry, a key derived from a seed, and new random secrets. It signs with a passkey and never gives out the private key of the passkey.
 
-Every secret stays in the pipe: it goes from the standard output of one command into the standard input of the next, or into a file of mode 600. A secret never reaches the conversation, a log, or the arguments of a command. Your service key is a secret too.
+You reach the vault with a service key. The user makes each service key for one agent and one vault, with the access read only, or read and write. The CLI takes the key only from the variable `KESSL_SERVICE_KEY`. Run `kessl --help` for the commands. When a command fails, read the reason that the CLI prints.
 
-Do the steps in order. Each step ends at its **Done** line, and its list says what to do for each exit code of `kessl` that can come. `kessl` writes the reason of a failure on the standard error, with no secret in it.
+Every secret stays in a pipe. It goes from the output of the CLI into the command that needs it, or from the command that makes it into the CLI. A secret never goes into the conversation, a log, or a command argument, and the service key is a secret too. A pipe is done when every command in it succeeds and no secret shows in your output.
 
-## 1. Find your service key
+## Take the branch that fits
 
-A service key opens one vault. Your key file for a vault is:
+**You have a service key.** It is in `KESSL_SERVICE_KEY`, or in the place where you stored it. Set the variable from that place for each command of the CLI.
 
-```sh
-key_file="${XDG_CONFIG_HOME:-$HOME/.config}/kessl-agents/<agent>/<vault>.key"
-```
+**You have no service key.** Ask the user to make one for you, and guide them. Start with one or two lines that say a key has one of two accesses, read only or read and write, and that the user picks. A user who sets up an agent most likely wants read and write. Pick the place where you will store the key, such as a file that only you read. Then give the user the command for a new service key from `kessl --help`, with the access they picked, a name such as your own name and the machine, and its output sent into your place. The command makes a read-only key unless it asks for write. When the vault has a PIN, kessl asks the user for it to confirm the key. The CLI prints the key once, into your place, so the key never passes through the conversation.
 
-`<agent>` is your own short name, the same on each run, such as `claude-code` or `codex`. `<vault>` is the vault name for the folder you work in: the first field of the command that prints which vault the client uses.
+**The CLI refuses your key.** The user removed the key, the key opens another vault, or the key is read only and the command writes. Tell the user, and ask for a new key as in the branch above.
 
-Your service key is in the variable `KESSL_SERVICE_KEY` when the owner set it for you, or in your key file from an earlier run. When neither one exists, go to step 2. Else check each one that exists, the variable first, with the command that prints the status of the server. Give a key from the file in the same command line, so it is only in the environment of that one command:
+**The CLI cannot reach the server.** The server runs on another machine, or it does not run. Ask the user to start the server, or to give you its address. Then give the address to the CLI as `kessl --help` says.
 
-```sh
-KESSL_SERVICE_KEY="$(cat "$key_file")" kessl <command>
-```
+**You read a secret.** Pipe it from the CLI into the command that needs it. The CLI ends a secret that it prints with one line end, so strip it when the command takes the exact bytes. An answer as JSON holds the secret too, so keep only the field you need, such as the username, in the pipe.
 
-**Done**: the exit code is `0`, whatever the command prints. The key that passed is your key for step 3.
+**You add an entry.** Pipe the secret into the CLI from the command that makes it. The CLI can also get a random secret from the server for that. The CLI drops one line end from a secret that it reads.
 
-- `6`: the server refuses the key. The owner removed it, or it is the key of another vault. Check the other one, else go to step 2.
-- `7`: no server answers. Tell the owner that the kessl server of the vault does not answer, and stop.
-
-## 2. Get a service key
-
-Pick the name and the access of the key:
-
-- The access is `read`. It is `write` only when the task adds, changes, or removes an entry.
-- The name is your short name and the name of the machine from `uname -n`, such as `claude-code@laptop`, so the owner knows the key in the list of service keys.
-
-Before you ask, tell the owner in one line what comes:
-
-> kessl asks you for the PIN of the vault `<vault>` now: type it to give me the service key `claude-code@laptop` with the access `read`, or cancel to refuse.
-
-Then make the key with the command for service keys. Unset `KESSL_SERVICE_KEY` for it, because a service key cannot make another one. Give it `/dev/null` as its standard input, so it never waits for a PIN in your terminal. The command prints the key once, on its standard output. Send that output into a new file under `umask 077`, and keep the file only when the command succeeds:
-
-```sh
-umask 077; mkdir -p "${key_file%/*}"
-env -u KESSL_SERVICE_KEY kessl <command> < /dev/null > "$key_file.new"; code=$?
-if [ "$code" = 0 ]; then mv "$key_file.new" "$key_file"; else rm -f "$key_file.new"; fi; echo "exit $code"
-```
-
-The server asks the owner for the PIN of each new key in its prompt, on the machine of the server, also while the server is unlocked. The prompt names the key and its access, and the command waits up to two minutes for the owner. The PIN unlocks nothing. A vault with no PIN, such as the vault of a Worker, gives the key at once.
-
-**Done**: the exit code is `0`, and step 1 passes with the new key file. From now on, your key is in the key file. A new key replaces the old one there, and a key with the access `write` also reads.
-
-- `5`: no PIN came. The owner canceled, typed a wrong PIN three times, or the prompt did not show. Take it as a no. Tell the owner that the task needs the key, and do the part of the task that needs a secret only after the owner says to try again. The server shows no prompt for 30 seconds after a no, and a command in that time gets `5` too.
-- `2` with "the standard input holds no PIN": the server has no prompt, so `kessl` asks for the PIN in its own terminal, and you cannot type it. Tell the owner, and ask them to run the same command in their terminal, with its output into your key file under `umask 077`. Then go to step 1.
-- `7`: no server answers, or the owner typed no PIN in two minutes. Tell the owner, and stop.
-- `6`: this client is not paired with the server, as on a machine other than the server's, or the owner removed this client. Tell the owner, and stop.
-- `1` with "a service key already has this name": add `-2` to the name, or the next number that is free. Tell the owner that kessl asks for the PIN again, and run the command again.
-
-## 3. Read or store a secret
-
-Run each `kessl` command of a pipe with your key, as in step 1: with the key file, set the variable from the file in the command line; with the owner's variable, run `kessl` as it is. An entry is named `<site>/<name>`.
-
-- To read a secret, pipe the standard output of `kessl` into the standard input of the command that needs it. `kessl` ends the value with one line end. Strip it when the command takes the exact bytes.
-- To store a secret, pipe it into `kessl` from the command that makes it. `kessl` drops one line end from a secret that it reads, and it has a command that makes a random secret. A new entry with a name that the site already has is a second entry with that name: to change a secret, replace it.
-- To get another field of an entry, such as the username in `secret.username`, read the entry with `--json`, and pipe the answer through a filter that keeps that one field. The answer holds the secret too.
-- Run each pipe with `set -o pipefail`. When a pipe fails, the line that starts with `kessl:` on the standard error gives the reason. For the exit code of a `kessl` that reads, run the same command again with its standard output sent to `/dev/null`.
-
-**Done**: every command of the pipe exits with `0`, and no secret is in your output.
-
-- `3`: the vault holds no such entry. List the entries of the site, which shows no secret, and take the right name.
-- `4`: more than one entry of the site has the name. The error lists their ids. Name the entry `<site>/<id>`.
-- `6`: the server refuses your key. When step 1 still passes, the key has the access `read`, and the command needs `write`: go to step 2 for a key with the access `write` and a new name. Else go to step 2.
-- `2`: the arguments are wrong, or the standard input held no secret. Fix the command.
-- `7`: no server answers. Tell the owner, and stop.
-- `1`: another failure, such as an entry of another kind. Read the reason, and fix the command.
+**You update an entry.** Replace its secret in place. A new entry with a name that its site already has is a second entry, not an update.
