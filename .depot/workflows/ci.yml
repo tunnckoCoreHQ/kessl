@@ -7,9 +7,29 @@ name: CI
 #   wasm     the vault crate and the library of the server compile for
 #            WebAssembly. See docs/webassembly.md.
 #
-# Two caches keep the jobs fast. sccache keeps every compiled crate in
+# A push to master runs four more jobs. They never run for a pull request or
+# for the merge queue. The last two wait for the three above. See the section
+# "Release" of docs/development.md.
+#
+#   plan      finds what the push publishes: the stable release when the
+#             version of the workspace has a changelog and no tag, else a
+#             nightly when the push adds a changeset, else nothing.
+#   binaries  only when the push publishes: `kessl`, `kessl-server`, and
+#             `kessl-bridge` for Linux x86_64 and Linux arm64, each built on
+#             its own architecture.
+#   release   for a stable release, Sampo tags `v<version>` and creates the
+#             GitHub release with the binaries. While a changeset waits,
+#             Sampo opens or updates the release PR.
+#   nightly   builds the version of the release PR as
+#             `<version>-nightly.<UTC date>.<commit count>` and replaces the
+#             GitHub prerelease on the tag `nightly`.
+#
+# No job publishes a crate: every crate has `publish = false`.
+#
+# Three caches keep the jobs fast. sccache keeps every compiled crate in
 # Depot Cache, shared by all jobs and branches. rust-cache keeps the registry
-# and the dependencies in `target`, saved by runs outside pull requests.
+# and the dependencies in `target`, saved by runs outside pull requests. The
+# tools have a cache keyed by their versions.
 
 on:
   push:
@@ -39,6 +59,30 @@ jobs:
           cache: check
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      # Sampo refuses a release when a crate is outside the fixed group, and
+      # the notes of a release come from the changelog of `kessl-cli`, which
+      # gets the line of a changeset only when the changeset names it.
+      - name: Every crate and every changeset fits the release setup
+        run: |
+          status=0
+          metadata=$(cargo metadata --no-deps --format-version 1)
+          for crate in $(jq -r '.packages[] | select(.publish != []) | .name' <<< "$metadata"); do
+            echo "::error::The crate $crate has no \`publish = false\` in its Cargo.toml."
+            status=1
+          done
+          for crate in $(jq -r '.packages[].name' <<< "$metadata"); do
+            if ! grep -q "^fixed = .*\"cargo/$crate\"" .sampo/config.toml; then
+              echo "::error::The crate $crate is not in the fixed group of .sampo/config.toml."
+              status=1
+            fi
+            for changeset in .sampo/changesets/*.md; do
+              if [ -e "$changeset" ] && ! grep -q "^cargo/$crate: " "$changeset"; then
+                echo "::error::The changeset $changeset does not name cargo/$crate."
+                status=1
+              fi
+            done
+          done
+          exit $status
 
   test:
     runs-on: depot-ubuntu-24.04-8
@@ -60,3 +104,183 @@ jobs:
       - run: cargo check -p kessl-vault --target wasm32-unknown-unknown
       - run: cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
       - run: cargo check -p kessl-server --lib --target wasm32-unknown-unknown
+
+  plan:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: depot-ubuntu-24.04
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      pending: ${{ steps.plan.outputs.pending }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # A merged release PR leaves a version with a changelog and no tag. The
+      # tag tells that the release is done, so a release that failed runs
+      # again on the next push.
+      - name: Find what the push publishes
+        id: plan
+        run: |
+          base='${{ github.event.before }}'
+          git cat-file -e "$base^{commit}" 2> /dev/null || base=HEAD~1
+          added=$(git diff --name-only --diff-filter=A "$base" HEAD -- .sampo/changesets)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+
+          channel=none
+          if awk -v version="$version" '$1 == "##" && $2 == version { found = 1 } END { exit !found }' crates/kessl-cli/CHANGELOG.md 2> /dev/null \
+            && ! git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+            channel=stable
+          elif [ -n "$added" ]; then
+            channel=nightly
+          fi
+          pending=false
+          if [ -n "$(git ls-files '.sampo/changesets/*.md')" ]; then
+            pending=true
+          fi
+          echo "channel=$channel" | tee -a "$GITHUB_OUTPUT"
+          echo "pending=$pending" | tee -a "$GITHUB_OUTPUT"
+
+  binaries:
+    needs: plan
+    if: needs.plan.outputs.channel == 'nightly' || needs.plan.outputs.channel == 'stable'
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: depot-ubuntu-24.04-4
+          - target: aarch64-unknown-linux-gnu
+            runner: depot-ubuntu-24.04-arm-4
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.depot/actions/setup
+        with:
+          cache: binaries
+          tools: sampo@0.26.0
+      - if: needs.plan.outputs.channel == 'nightly'
+        uses: ./.depot/actions/nightly-version
+      # The server of a release has the storage with the S3 API.
+      - run: cargo build --release -p kessl-cli -p kessl-server -p kessl-bridge --features kessl-server/s3
+      - name: Pack the binaries
+        run: tar -czf "kessl-${{ matrix.target }}.tar.gz" LICENSE -C target/release kessl kessl-server kessl-bridge
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kessl-${{ matrix.target }}
+          path: kessl-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [check, test, wasm, plan, binaries]
+    # The binaries job is skipped on a push that publishes nothing, and this
+    # job runs then too.
+    if: ${{ !cancelled() && !failure() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: depot-ubuntu-24.04-4
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.depot/actions/setup
+        with:
+          cache: release
+      - if: needs.plan.outputs.channel == 'stable'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: kessl-*
+          path: ${{ runner.temp }}/assets
+          merge-multiple: true
+      # No crate is publishable, so `publish` only tags `v<version>` and
+      # creates the GitHub release of that tag.
+      - if: needs.plan.outputs.channel == 'stable'
+        name: Tag the version and create the GitHub release
+        uses: bruits/sampo/crates/sampo-github-action@cargo-sampo-github-action-v0.23.1
+        with:
+          command: publish
+          create-github-release: kessl-cli
+          release-assets: ${{ runner.temp }}/assets/*
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      # Sampo has no input for the title of a GitHub release. The asset
+      # `badge.json` feeds the stable badge of the README through badgen.
+      - if: needs.plan.outputs.channel == 'stable'
+        name: Title the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          gh release edit "v$version" --title "kessl v$version" --latest
+          printf '{"subject":"stable","status":"v%s","color":"cyan"}\n' "$version" > "$RUNNER_TEMP/badge.json"
+          gh release upload "v$version" "$RUNNER_TEMP/badge.json" --clobber
+      # Sampo makes the release branch again from master on every run, with
+      # one commit, and pushes it with force.
+      - if: needs.plan.outputs.pending == 'true'
+        name: Open or update the release PR
+        uses: bruits/sampo/crates/sampo-github-action@cargo-sampo-github-action-v0.23.1
+        with:
+          pr-branch: release/master
+          pr-title: "chore: release kessl"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  nightly:
+    needs: [check, test, wasm, plan, binaries]
+    if: needs.plan.outputs.channel == 'nightly'
+    runs-on: depot-ubuntu-24.04-4
+    concurrency:
+      group: nightly
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.depot/actions/setup
+        with:
+          cache: nightly
+          tools: sampo@0.26.0
+      - id: version
+        uses: ./.depot/actions/nightly-version
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kessl-*
+          path: ${{ runner.temp }}/assets
+          merge-multiple: true
+      # The tag `nightly` moves to a commit that holds the nightly version
+      # and its changelog. That commit is on no branch.
+      - name: Replace the nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "chore: nightly $VERSION"
+
+          notes="$RUNNER_TEMP/notes.md"
+          download="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/nightly"
+          {
+            printf 'Version `%s`, from the commit [`%s`](%s).\n\n' "$VERSION" "${GITHUB_SHA::7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+            printf 'Put the three binaries in `~/.local/bin`:\n\n```sh\ncurl -fsSL "%s/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \\\n  | tar -xz -C ~/.local/bin kessl kessl-server kessl-bridge\n```\n\n' "$download"
+            printf '## Changes\n\n'
+            awk '/^## /{n++; next} n==1 && (seen || NF) {seen = 1; print}' crates/kessl-cli/CHANGELOG.md
+          } > "$notes"
+          # The asset `badge.json` feeds the nightly badge of the README through badgen.
+          printf '{"subject":"nightly","status":"v%s","color":"orange"}\n' "$VERSION" > "$RUNNER_TEMP/badge.json"
+
+          if gh release view nightly > /dev/null 2>&1; then
+            gh release delete nightly --yes
+          fi
+          git tag --force nightly
+          git push --force origin refs/tags/nightly
+          gh release create nightly --prerelease --verify-tag --title "Nightly" --notes-file "$notes" \
+            "$RUNNER_TEMP"/assets/* \
+            "$RUNNER_TEMP/badge.json"

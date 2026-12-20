@@ -1,0 +1,8 @@
+---
+cargo/kessl-bridge: minor
+cargo/kessl-cli: minor
+cargo/kessl-server: minor
+cargo/kessl-vault: minor
+---
+
+First release. It has the binaries `kessl`, `kessl-server`, and `kessl-bridge` for Linux x86_64 and Linux arm64.

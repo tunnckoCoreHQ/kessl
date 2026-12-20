@@ -1,0 +1,13 @@
+[git]
+default_branch = "master"
+# A release has one tag, `v<version>`, on the crate of the client.
+short_tags = "kessl-cli"
+# No crate goes to a registry. Sampo tags the crates of this list only.
+tag_unpublished = ["cargo/kessl-cli"]
+
+[github]
+repository = "tunnckoCoreHQ/kessl"
+
+[packages]
+# Every crate takes its version from the workspace, so they are one group.
+fixed = [["cargo/kessl-bridge", "cargo/kessl-cli", "cargo/kessl-server", "cargo/kessl-vault"]]

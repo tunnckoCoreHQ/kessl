@@ -1610,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "kessl-bridge"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "clap",
  "soft-fido2-transport",
@@ -1620,7 +1620,7 @@ dependencies = [
 
 [[package]]
 name = "kessl-cli"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "clap",
  "humantime",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "kessl-server"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "kessl-vault"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "age",
  "base64",
