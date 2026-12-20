@@ -29,7 +29,7 @@ kessl/
 │   │   │   ├── storage.rs      # Storage and storage_from_url
 │   │   │   ├── error.rs        # Error
 │   │   │   └── utils.rs        # Bytes as base64 text in JSON
-│   │   └── tests/              # entries, generator, keys, recipients, service_keys, storage, uses, vault, writers, and common/
+│   │   └── tests/              # deletes, entries, generator, keys, recipients, service_keys, storage, uses, vault, writers, and common/
 │   ├── kessl-server/           # The server: a library and the binary kessl-server
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate

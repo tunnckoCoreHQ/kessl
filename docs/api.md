@@ -61,7 +61,7 @@ The function `service_key_access` names the requests of a service key by method 
 - `POST /v1/entries` sets the id and the two times. The id is 32 lowercase hex characters. A passkey gets the lowercase hex of its credential id as its id. The `credential` of a passkey must be a `soft-fido2-ctap` credential of the `site` in the body, or the request gets `400` with `invalid_secret`. A passkey that the vault holds already gets `409` with `exists`.
 - `GET /v1/entries/{site}/{id}` gives the secret of every kind but one. For a passkey the secret is `{"kind": "passkey"}`, without the `credential`, because the credential holds the private key.
 - `PUT /v1/entries/{site}/{id}` replaces the name and the secret and sets `updated`. It keeps the id, the site, and `created`. A passkey in the body must be a credential of this site and this id, or the request gets `400` with `invalid_secret`. An entry that the vault does not hold gets `404`. When another server changes the entry at the same moment, the server reads the entry again and replaces it then.
-- `DELETE` of an entry that the vault does not hold gets `404`.
+- `DELETE` puts a delete mark in place of the entry, so a copy from another storage does not bring it back. `DELETE` of an entry that the vault does not hold, or that it deleted, gets `404`.
 - An id that is not lowercase hex gets `400` with `invalid_id`.
 
 ### Codes and derived keys
