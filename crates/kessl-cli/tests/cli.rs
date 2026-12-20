@@ -46,15 +46,36 @@ static SERVER_BINARY: LazyLock<PathBuf> = LazyLock::new(|| {
     binary
 });
 
+/// A pinentry program of a test that shows nothing on the screen of this machine. It types the PIN
+/// to confirm a new service key, and it cancels every other prompt, such as for an unlock.
+const PINENTRY_THAT_CONFIRMS: &str = r#"#!/bin/sh
+echo "OK Pleased to meet you"
+pin=""
+while read -r command; do
+    case "$command" in
+        "SETDESC "*" new service key "*) pin="1234"; echo OK ;;
+        GETPIN)
+            if [ -n "$pin" ]; then echo "D $pin"; echo OK
+            else echo "ERR 83886179 Operation cancelled <Pinentry>"; fi
+            ;;
+        BYE) echo OK; exit 0 ;;
+        *) echo OK ;;
+    esac
+done
+"#;
+
 /// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM, and with a
-/// `pinentry` that shows no prompt, so a test shows none on the screen of this machine.
+/// `pinentry` that confirms each new service key and cancels every other prompt, so a test shows
+/// none on the screen of this machine. The program `pinentry-cancels` cancels every prompt. The
+/// tests of the server binary have a folder of their own, because they write other programs.
 static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-key-protection");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-no-key-protection");
     fs::create_dir_all(&folder).unwrap();
 
     let programs = [
         ("systemd-creds", "#!/bin/sh\nexec cat\n"),
-        ("pinentry", "#!/bin/sh\nexit 1\n"),
+        ("pinentry", PINENTRY_THAT_CONFIRMS),
+        ("pinentry-cancels", "#!/bin/sh\nexit 1\n"),
     ];
     for (program, script) in programs {
         let file = folder.join(program);
@@ -158,6 +179,16 @@ impl Home {
         self.init(vault);
 
         let server = self.server_command("run", vault);
+        self.run_server(vault, server);
+    }
+
+    /// Makes the vault, and runs its server unlocked with this pinentry program: a name in the
+    /// folder of the fake programs or of `PATH`, or a program that is not there.
+    fn serve_with_pinentry(&mut self, vault: &str, pinentry: &str) {
+        self.init(vault);
+
+        let mut server = self.server_command("run", vault);
+        server.env("KESSL_PINENTRY", pinentry);
         self.run_server(vault, server);
     }
 
@@ -788,6 +819,51 @@ fn the_owner_makes_lists_and_removes_a_service_key() {
         (none.exit, &none.error()["error"]),
         (3, &json!("not_found"))
     );
+}
+
+#[test]
+fn a_new_service_key_that_the_owner_cancels_gives_exit_code_5_and_no_key() {
+    let mut home = Home::new();
+    home.serve_with_pinentry("default", "pinentry-cancels");
+
+    let refused = home.run(&["service-key", "add", "ci", "--json"]);
+
+    assert_eq!(
+        (
+            refused.exit,
+            refused.out.as_str(),
+            &refused.error()["error"]
+        ),
+        (5, "", &json!("not_confirmed"))
+    );
+    assert_eq!(home.value(&["status"]), "unlocked\n");
+    assert_eq!(home.value(&["service-key", "ls"]), "");
+}
+
+#[test]
+fn with_a_server_that_has_no_prompt_service_key_add_reads_the_pin_from_the_standard_input() {
+    let mut home = Home::new();
+    home.serve_with_pinentry("default", "no-such-pinentry");
+
+    let no_pin = home.run(&["service-key", "add", "ci"]);
+    assert_eq!((no_pin.exit, no_pin.out.as_str()), (2, ""), "{no_pin:?}");
+    assert!(no_pin.err.contains("holds no PIN"), "{no_pin:?}");
+    let mut wrong_pin = home.kessl(&["service-key", "add", "ci", "--json"]);
+    let wrong_pin = run(&mut wrong_pin, "4321\n");
+    assert_eq!(
+        (wrong_pin.exit, &wrong_pin.error()["error"]),
+        (1, &json!("wrong_pin"))
+    );
+    // A PIN in the variable confirms nothing: the owner types it for each key.
+    let mut from_variable = home.kessl(&["service-key", "add", "ci"]);
+    from_variable.env("KESSL_PIN", PIN);
+    assert_eq!(run(&mut from_variable, "").exit, 2);
+
+    let key = home.value_with(&["service-key", "add", "ci"], &format!("{PIN}\n"));
+
+    assert!(key.starts_with("AGE-SECRET-KEY-PQ-1"), "{key}");
+    let listed = home.value(&["service-key", "ls"]);
+    assert!(listed.starts_with("ci\tread\t"), "{listed}");
 }
 
 #[test]

@@ -1,4 +1,5 @@
-//! The prompt of a locked server, driven through the router in process with a prompt of the test.
+//! The prompt of the server, for the PIN of a locked server and for each new service key, driven
+//! through the router in process with a prompt of the test.
 
 use std::future::Future;
 use std::io;
@@ -10,7 +11,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Answer, ClientAccess, Clock, KeyProtection, Prompt, Server, Via};
+use kessl_server::{Answer, ClientAccess, Clock, KeyProtection, Prompt, Reason, Server, Via};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -54,6 +55,9 @@ struct TestPrompt {
     /// One value for each time that the prompt showed: whether it said that the PIN before was
     /// wrong.
     shown: Mutex<Vec<bool>>,
+    /// The reason of each time that the prompt showed, as `unlock`, or as `new service key`
+    /// with the name and the access.
+    reasons: Mutex<Vec<String>>,
     showing: AtomicUsize,
 }
 
@@ -74,6 +78,7 @@ impl TestPrompt {
             answers: tokio::sync::Mutex::new(answers),
             next_answer,
             shown: Mutex::new(Vec::new()),
+            reasons: Mutex::new(Vec::new()),
             showing: AtomicUsize::new(0),
         }
     }
@@ -92,18 +97,33 @@ impl TestPrompt {
         self.shown.lock().unwrap().clone()
     }
 
+    fn reasons(&self) -> Vec<String> {
+        self.reasons.lock().unwrap().clone()
+    }
+
     fn is_showing(&self) -> bool {
         self.showing.load(Ordering::SeqCst) == 1
     }
 }
 
 impl Prompt for TestPrompt {
-    fn ask(&self, wrong_pin: bool) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
+    fn ask<'a>(
+        &'a self,
+        reason: Reason<'a>,
+        wrong_pin: bool,
+    ) -> Pin<Box<dyn Future<Output = Answer> + Send + 'a>> {
         Box::pin(async move {
             let before = self.showing.fetch_add(1, Ordering::SeqCst);
             let _showing = Showing(&self.showing);
             assert_eq!(before, 0, "two prompts show at the same time");
             self.shown.lock().unwrap().push(wrong_pin);
+            let reason = match reason {
+                Reason::Unlock => "unlock".to_owned(),
+                Reason::NewServiceKey { name, access } => {
+                    format!("new service key {name} {}", json!(access).as_str().unwrap())
+                }
+            };
+            self.reasons.lock().unwrap().push(reason);
 
             let answer = self.answers.lock().await.recv().await;
 
@@ -166,6 +186,41 @@ impl Client {
         let client = self.clone();
 
         tokio::spawn(async move { client.entries().await })
+    }
+
+    /// The same server, asked with another token or with a service key.
+    fn with(&self, token: &str) -> Self {
+        Self {
+            router: self.router.clone(),
+            token: token.to_owned(),
+        }
+    }
+
+    async fn unlock(&self) {
+        let pin = json!({"pin": PIN});
+        let (status, _) = self.json(Method::POST, "/v1/unlock", Some(pin)).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    /// Asks for a new service key with this name and access.
+    async fn new_service_key(&self, name: &str, access: &str) -> (StatusCode, Value) {
+        let new = json!({"name": name, "access": access});
+
+        self.json(Method::POST, "/v1/service-keys", Some(new)).await
+    }
+
+    /// Sends the request for a new service key on a task of its own, so the test goes on while
+    /// the request waits.
+    fn asks_for_a_new_service_key(&self, name: &str) -> JoinHandle<(StatusCode, Value)> {
+        let client = self.clone();
+        let name = name.to_owned();
+
+        tokio::spawn(async move { client.new_service_key(&name, "read").await })
+    }
+
+    async fn service_keys(&self) -> (StatusCode, Value) {
+        self.json(Method::GET, "/v1/service-keys", None).await
     }
 }
 
@@ -472,5 +527,193 @@ async fn a_locked_server_of_a_vault_with_no_pin_asks_nobody() {
 
     assert_eq!(status, StatusCode::LOCKED);
     assert_eq!(body["error"], "locked");
+    assert!(machine.prompt.shown().is_empty());
+}
+
+#[tokio::test]
+async fn an_unlocked_server_asks_its_owner_to_confirm_each_new_service_key() {
+    let machine = Machine::locked().await;
+    machine.client.unlock().await;
+    assert!(machine.prompt.shown().is_empty());
+
+    machine.prompt.gives_the_pin(PIN);
+    let (status, made) = machine.client.new_service_key("agent", "read").await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(made["name"], "agent");
+    machine.prompt.gives_the_pin(PIN);
+    let (status, _) = machine.client.new_service_key("deploy", "write").await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    assert_eq!(
+        machine.prompt.reasons(),
+        ["new service key agent read", "new service key deploy write"]
+    );
+    assert_eq!(machine.prompt.shown(), [false, false]);
+    assert!(!machine.client.is_locked().await);
+    let agent = machine.client.with(made["key"].as_str().unwrap());
+    assert_eq!(agent.entries().await, (StatusCode::OK, json!([])));
+
+    // The list and the removal of a service key ask nobody on an unlocked server.
+    let (status, listed) = machine.client.service_keys().await;
+    assert_eq!(
+        (status, listed.as_array().unwrap().len()),
+        (StatusCode::OK, 2)
+    );
+    let of_key = format!("/v1/service-keys/{}", made["id"].as_str().unwrap());
+    let (status, _) = machine.client.json(Method::DELETE, &of_key, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(machine.prompt.shown().len(), 2);
+}
+
+#[tokio::test]
+async fn a_locked_server_asks_its_owner_to_confirm_a_new_service_key_and_stays_locked() {
+    let machine = Machine::locked().await;
+
+    machine.prompt.gives_the_pin(PIN);
+    let (status, made) = machine.client.new_service_key("agent", "read").await;
+
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(machine.prompt.reasons(), ["new service key agent read"]);
+    assert!(machine.client.is_locked().await, "the PIN unlocked nothing");
+    let agent = machine.client.with(made["key"].as_str().unwrap());
+    assert_eq!(agent.entries().await, (StatusCode::OK, json!([])));
+    assert_eq!(machine.prompt.shown().len(), 1);
+
+    // The list of the service keys still needs an unlocked server, so it asks for the unlock.
+    machine.prompt.gives_the_pin(PIN);
+    let (status, listed) = machine.client.service_keys().await;
+    assert_eq!(listed[0]["name"], "agent");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        machine.prompt.reasons(),
+        ["new service key agent read", "unlock"]
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_pin_shows_the_confirmation_again_and_the_third_wrong_pin_makes_no_key() {
+    let machine = Machine::locked().await;
+    machine.client.unlock().await;
+
+    for _ in 0..3 {
+        machine.prompt.gives_the_pin(WRONG_PIN);
+    }
+    let (status, body) = machine.client.new_service_key("agent", "read").await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "not_confirmed");
+    assert_eq!(machine.prompt.shown(), [false, true, true]);
+    assert_eq!(
+        machine.client.service_keys().await,
+        (StatusCode::OK, json!([]))
+    );
+
+    let (status, body) = machine.client.new_service_key("agent", "read").await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::FORBIDDEN, &json!("not_confirmed"))
+    );
+    assert_eq!(machine.prompt.shown().len(), 3, "no prompt for 30 seconds");
+
+    machine.clock.0.store(NOW + 30, Ordering::Relaxed);
+    machine.prompt.gives_the_pin(WRONG_PIN);
+    machine.prompt.gives_the_pin(PIN);
+    let (status, _) = machine.client.new_service_key("agent", "read").await;
+
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(machine.prompt.shown(), [false, true, true, false, true]);
+}
+
+#[tokio::test]
+async fn a_cancel_makes_no_key_and_the_server_asks_again_only_after_30_seconds() {
+    for unlocked in [false, true] {
+        let machine = Machine::locked().await;
+        if unlocked {
+            machine.client.unlock().await;
+        }
+
+        machine.prompt.gives_nothing();
+        let (status, body) = machine.client.new_service_key("agent", "read").await;
+        assert_eq!(
+            (status, &body["error"]),
+            (StatusCode::FORBIDDEN, &json!("not_confirmed"))
+        );
+        assert_eq!(machine.client.is_locked().await, !unlocked);
+
+        machine.clock.0.store(NOW + 29, Ordering::Relaxed);
+        let (status, _) = machine.client.new_service_key("agent", "read").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(machine.prompt.shown(), [false], "no prompt for 30 seconds");
+
+        machine.clock.0.store(NOW + 30, Ordering::Relaxed);
+        machine.prompt.gives_the_pin(PIN);
+        let (status, _) = machine.client.new_service_key("agent", "read").await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(machine.prompt.shown(), [false, false]);
+        assert_eq!(machine.client.is_locked().await, !unlocked);
+    }
+}
+
+#[tokio::test]
+async fn a_confirmation_waits_for_the_prompt_that_shows_and_shows_after_it() {
+    let machine = Machine::locked().await;
+
+    let entries = machine.client.asks_for_the_entries();
+    machine.until_the_prompt_shows().await;
+    let new_key = machine.client.asks_for_a_new_service_key("agent");
+    let_the_requests_run().await;
+    assert!(!new_key.is_finished());
+    assert_eq!(machine.prompt.reasons(), ["unlock"]);
+
+    machine.prompt.gives_the_pin(PIN);
+    assert_eq!(entries.await.unwrap(), (StatusCode::OK, json!([])));
+    machine.until_the_prompt_shows().await;
+    machine.prompt.gives_the_pin(PIN);
+
+    let (status, _) = new_key.await.unwrap();
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        machine.prompt.reasons(),
+        ["unlock", "new service key agent read"],
+        "the unlock confirms no service key"
+    );
+}
+
+#[tokio::test]
+async fn a_server_with_a_prompt_takes_no_pin_in_the_request_for_a_new_service_key() {
+    let machine = Machine::locked().await;
+    machine.client.unlock().await;
+
+    let new = json!({"name": "agent", "access": "read", "pin": PIN});
+    let (status, body) = machine
+        .client
+        .json(Method::POST, "/v1/service-keys", Some(new))
+        .await;
+
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::BAD_REQUEST, &json!("bad_request"))
+    );
+    assert!(machine.prompt.shown().is_empty());
+    assert_eq!(
+        machine.client.service_keys().await,
+        (StatusCode::OK, json!([]))
+    );
+}
+
+#[tokio::test]
+async fn a_vault_with_no_pin_makes_a_service_key_with_no_prompt() {
+    let machine = Machine::with_a_vault(None).await;
+    let (status, body) = machine.client.new_service_key("agent", "read").await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::LOCKED, &json!("locked"))
+    );
+
+    let (status, _) = machine.client.json(Method::POST, "/v1/unlock", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = machine.client.new_service_key("agent", "read").await;
+
+    assert_eq!(status, StatusCode::CREATED);
     assert!(machine.prompt.shown().is_empty());
 }

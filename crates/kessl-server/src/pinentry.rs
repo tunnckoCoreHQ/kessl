@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 
-use kessl_server::{Answer, Prompt};
+use kessl_core::vault::Access;
+use kessl_server::{Answer, Prompt, Reason};
 use percent_encoding::percent_decode_str;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -70,11 +71,11 @@ impl Pinentry {
         })
     }
 
-    /// Runs the program for one prompt, and gives the PIN that the owner typed.
+    /// Runs the program for one prompt with its reason, and gives the PIN that the owner typed.
     ///
     /// The program stops with the future, so the window goes away when the server drops the
     /// prompt.
-    async fn pin(&self, wrong_pin: bool) -> io::Result<Zeroizing<String>> {
+    async fn pin(&self, reason: Reason<'_>, wrong_pin: bool) -> io::Result<Zeroizing<String>> {
         let mut program = Command::new(&self.program)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -92,10 +93,7 @@ impl Pinentry {
 
         // The program speaks first.
         pipes.answer().await?;
-        let description = format!(
-            "SETDESC Type the PIN of the vault \"{}\" to unlock the server of kessl.",
-            self.vault
-        );
+        let description = format!("SETDESC {}", for_assuan(&self.description(reason)));
         pipes.send("SETTITLE kessl").await?;
         pipes.send(&description).await?;
         pipes.send("SETPROMPT PIN:").await?;
@@ -113,6 +111,43 @@ impl Pinentry {
 
         Ok(Zeroizing::new(pin.into_owned()))
     }
+
+    /// What the prompt says to the owner for a reason. For a new service key, the access comes
+    /// before the name, so the name that a client chose cannot change how the access reads.
+    fn description(&self, reason: Reason<'_>) -> String {
+        let vault = &self.vault;
+
+        match reason {
+            Reason::Unlock => {
+                format!("Type the PIN of the vault \"{vault}\" to unlock the server of kessl.")
+            }
+            Reason::NewServiceKey { name, access } => {
+                let access = match access {
+                    Access::Read => "read",
+                    Access::Write => "write",
+                };
+
+                format!(
+                    "Type the PIN of the vault \"{vault}\" to give an agent a new service key \
+                     with the access {access}, named \"{name}\"."
+                )
+            }
+        }
+    }
+}
+
+/// A text as a command of the Assuan protocol takes it: each control character as U+FFFD, so a
+/// name cannot add a line to the prompt, and each `%` as `%25`.
+fn for_assuan(text: &str) -> String {
+    let shown: String = text
+        .chars()
+        .map(|character| match character.is_control() {
+            true => char::REPLACEMENT_CHARACTER,
+            false => character,
+        })
+        .collect();
+
+    shown.replace('%', "%25")
 }
 
 impl Pipes {
@@ -151,9 +186,13 @@ impl Pipes {
 }
 
 impl Prompt for Pinentry {
-    fn ask(&self, wrong_pin: bool) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
+    fn ask<'a>(
+        &'a self,
+        reason: Reason<'a>,
+        wrong_pin: bool,
+    ) -> Pin<Box<dyn Future<Output = Answer> + Send + 'a>> {
         Box::pin(async move {
-            match self.pin(wrong_pin).await {
+            match self.pin(reason, wrong_pin).await {
                 Ok(pin) => Answer::Pin(pin),
                 Err(error) => {
                     eprintln!("kessl-server: the prompt gave no PIN: {error}");

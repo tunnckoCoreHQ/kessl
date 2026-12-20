@@ -52,7 +52,8 @@ enum Commands {
     ///
     /// A new vault takes its PIN as `init` does, and the server starts unlocked. A server with a
     /// vault starts locked, unless $KESSL_PIN holds the PIN. A locked server asks for the PIN
-    /// with the pinentry program when a request needs an entry.
+    /// with the pinentry program when a request needs an entry, and every server asks for it there
+    /// for each new service key.
     #[command(after_help = kessl_core::settings::HELP)]
     Run {
         #[command(flatten)]
@@ -63,7 +64,8 @@ enum Commands {
         #[arg(long, value_name = "TIME")]
         lock_after: Option<String>,
 
-        /// The pinentry program that asks for the PIN of a locked server [default: pinentry]
+        /// The pinentry program that asks for the PIN of a locked server and of each new service
+        /// key [default: pinentry]
         #[arg(long, value_name = "PROGRAM")]
         pinentry: Option<String>,
     },
@@ -318,7 +320,8 @@ async fn run(
     };
     if prompt.is_none() {
         eprintln!(
-            "kessl-server: no pinentry program {}, so a locked server asks for no PIN",
+            "kessl-server: no pinentry program {}, so a locked server asks for no PIN, and a new \
+             service key takes the PIN from the client",
             pinentry.display()
         );
     }

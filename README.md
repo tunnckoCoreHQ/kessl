@@ -29,7 +29,7 @@ The section [Install](#install) gives the binaries of a release. The section [St
 - **A stable PRF output.** A passkey gives a PRF output for an input of a website. The same passkey and the same input give the same value, also after a restart of the server.
 - **Seven kinds of entries, stored the same way.** The server returns a note, an API key, or a password, computes a TOTP or HOTP code, signs with a passkey, and derives a key from a seed. A generator makes new secrets from six recipes.
 - **Clients that pair once.** Each client pairs with the server and gets a client token of its own. On the machine of the server it pairs itself, and from another machine or a phone it pairs with a pairing URL or its QR code. You list the clients and remove one, and its client token stops working at once.
-- **Service keys for agents.** You make a service key for an agent, with the access `read` or `write`. The agent then uses the vault with no owner there, also while the server is locked.
+- **Service keys for agents.** An agent asks for a service key, with the access `read` or `write`, and you confirm it with the PIN. The agent then uses the vault with no owner there, also while the server is locked.
 
 ## How it works
 
@@ -169,7 +169,7 @@ Every setting comes from one of four places, in this order: its flag, its variab
 | `--store` | `KESSL_STORE` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
 | `--listen` | `KESSL_LISTEN` | `kessl-server` | A TCP address to listen on too, for a client on another machine. TCP has no TLS yet. | None: only the socket `$XDG_RUNTIME_DIR/kessl/<name>.sock` |
 | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server run` | The idle time: the server locks itself after this long with no use of an entry, such as `30m` or `8h`. The value `never` turns the idle lock off. | `10m` |
-| `--pinentry` | `KESSL_PINENTRY` | `kessl-server run` | The pinentry program that asks for the PIN of a locked server | `pinentry` |
+| `--pinentry` | `KESSL_PINENTRY` | `kessl-server run` | The pinentry program that asks for the PIN of a locked server and of each new service key | `pinentry` |
 | `--server` | `KESSL_SERVER` | `kessl bridge`, `kessl` | The TCP address of the server, as a URL. TCP has no TLS yet. | The address of the pairing, else the socket of the vault |
 | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | A file that holds the client token, in place of the pairing | None: the pairing |
 | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl bridge` | A file that holds the client token of the bridge, in place of the pairing | None: the pairing |
@@ -240,7 +240,7 @@ The command `kessl-server pin` asks for the PIN and for a new PIN twice, and it 
 
 ### The client
 
-The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` may prompt: it takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo. Every command but `kessl bridge` takes `--json`.
+The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` and `kessl service-key add` may prompt. The command `kessl unlock` takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo. Every command but `kessl bridge` takes `--json`.
 
 ```sh
 kessl status                                    # unlocked  locks in 9m 58s
@@ -271,7 +271,7 @@ An entry is named `<site>/<name>`. When a site has several entries with that nam
 | `2` | The arguments or the standard input are not what the command takes |
 | `3` | The vault holds no such entry |
 | `4` | More than one entry of the site has the name |
-| `5` | The server is locked |
+| `5` | No PIN came: the server is locked, or you confirmed no new service key |
 | `6` | The server refuses the client token or the service key for this request, or a client that reaches the server over the network is not paired |
 | `7` | No server answers at the address, or the client has no runtime folder for the socket |
 
@@ -279,14 +279,16 @@ The client picks its vault from `--vault`, then the variable `KESSL_VAULT`, then
 
 ### Service keys for agents
 
-An agent that works alone cannot unlock the server. A service key lets it use the vault with no owner there: a request with a service key gets its answer while the server is locked, and the server stays locked for every other client. You make the key once, on an unlocked server:
+An agent that works alone cannot unlock the server. A service key lets it use the vault with no owner there: a request with a service key gets its answer while the server is locked, and the server stays locked for every other client. The agent asks for the key once, or you make it, and you confirm each new key with the PIN:
 
 ```sh
-kessl service-key add ci                        # prints the service key, once
+kessl service-key add ci                        # asks for the PIN, then prints the service key, once
 kessl service-key add deploy --access write
 kessl service-key ls                            # ci  read  <id>
 kessl service-key rm ci
 ```
+
+The server asks for the PIN in the window of its pinentry program, also while it is unlocked, and the prompt names the key and its access. The PIN unlocks nothing: a locked server stays locked. A cancel or three wrong PINs make no key, and then the server shows no prompt for 30 seconds. A server with no pinentry program takes the PIN from the client, which asks for it in its terminal.
 
 The access `read` gives `status`, `ls`, `show`, `code`, `derive`, and `gen`. The access `write` adds `add`, `set`, and `rm`. A service key never gives `lock`, `unlock`, the service keys themselves, or the work of the security key.
 
@@ -356,7 +358,7 @@ The server folder has the mode `0700`, and the file `server.key` in it has the m
 - The codes, the derived keys, and every recipe of the generator.
 - The HTTP API. A request without a client token gets `401`, and so does a client with the access `sign` for anything but a CTAP request or the state of the server. A pairing code works once, for ten minutes, a pairing with no code works only over the socket, and the storage keeps no client token and no pairing code. A removed client stops working at once. A locked server with no prompt refuses every request for an entry with a client token, and a vault with a PIN unlocks only with the PIN. A locked server with a prompt asks for the PIN, shows one prompt at a time, and goes on with the same request. Every kind goes through every route for an entry.
 - The idle lock, with a clock that the tests move. A server locks itself after its idle time, only a use of an entry starts that time again, and the timer of the binary locks an idle server when no request comes.
-- The service keys. A server that never held the server key answers a request with a service key, and it stays locked for a client token. The access `read` adds, replaces, and deletes no entry. A service key gets `401` for a lock, an unlock, a CTAP request, and the service keys themselves, and for every request after it is removed. A use with a service key does not start the idle time again.
+- The service keys. Each new service key needs the PIN of the owner, while the server is locked and while it is unlocked, and the PIN unlocks nothing. A cancel or the third wrong PIN makes no key. A server with no prompt takes the PIN in the request. A server that never held the server key answers a request with a service key, and it stays locked for a client token. The access `read` adds, replaces, and deletes no entry. A service key gets `401` for a lock, an unlock, a CTAP request, and the service keys themselves, and for every request after it is removed. A use with a service key does not start the idle time again.
 - The passkey logic, with CTAP requests that the tests build as a browser does. An independent verifier accepts the signatures of ML-DSA-65, EdDSA, and ES256 passkeys. A passkey gives the same PRF output after a restart, and it signs nothing for another site.
 - The bridge, on a device in memory and against a fake server. A request of several packets reaches the server as one body. An answer of 92 packets comes back complete and in order. A server that is down or does not answer gives the browser an error. While the server works, the bridge sends keepalive packets, and a cancel of the browser ends the call.
 - The server binary and the client, with a `systemd-creds` of the test that seals nothing. The first start makes the vault and listens unlocked. A later start is locked until `kessl unlock` gives the PIN, or until a pinentry program of the test gives it for a request. The first command of the client pairs it over the socket, and a client in a second config folder pairs with a pairing URL alone. The commands `recover` and `rotate` give a server a new server key, and then its old server key opens nothing, its clients stay paired, and a second server goes on. The command `pin` changes the PIN and keeps the server key.

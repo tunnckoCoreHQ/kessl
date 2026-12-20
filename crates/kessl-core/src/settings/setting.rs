@@ -38,7 +38,7 @@ pub enum Setting {
     Listen,
     /// The idle time after which the server locks itself, or `never`.
     LockAfter,
-    /// The pinentry program that asks for the PIN of a locked server.
+    /// The pinentry program that asks for the PIN of a locked server and of each new service key.
     Pinentry,
     /// The address of the server, for a client.
     Server,

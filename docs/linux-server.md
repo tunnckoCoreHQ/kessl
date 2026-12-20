@@ -7,7 +7,7 @@ The server `kessl-server` holds the vault, and the client `kessl` asks it from t
 - Linux x86_64 or arm64, with glibc 2.39 or newer.
 - systemd 256 or newer, for `systemd-creds --user`, which seals the server key.
 - A TPM 2.0, and the libraries `libtss2-esys.so.0`, `libtss2-rc.so.0`, `libtss2-mu.so.0`, and `libtss2-tcti-device.so.0`.
-- A pinentry program, for the prompt of a locked server. With none, `kessl unlock` unlocks the server.
+- A pinentry program, for the prompt of a locked server and of each new service key. With none, `kessl unlock` unlocks the server, and `kessl service-key add` asks for the PIN in its terminal.
 
 ```sh
 ldd --version | head -1                  # 2.39 or newer

@@ -84,7 +84,7 @@ impl Server {
             None => format!("the server answered with the status {status}"),
         };
 
-        Err(Failure::new(exit_of(status), code, message))
+        Err(Failure::new(exit_of(status, code), code, message))
     }
 
     fn with_token<Body>(&self, request: ureq::RequestBuilder<Body>) -> ureq::RequestBuilder<Body> {

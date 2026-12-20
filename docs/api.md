@@ -14,7 +14,7 @@ curl --unix-socket "$XDG_RUNTIME_DIR/kessl/default.sock" -H "Authorization: Bear
 
 ## Authentication
 
-Every request but the one that pairs has the header `Authorization: Bearer <client token>`. Each client pairs with the server once and gets a client token of its own, with an access that says what the client token is good for. The list of paired clients is in the storage beside the vault, and `Clients` in `crates/kessl-server/src/clients.rs` keeps it. An agent sends a service key in the same header, in place of a client token. The owner makes each service key through this API. See [ADR-0020](../lat.md/adr/0020-every-client-pairs-with-its-server.md).
+Every request but the one that pairs has the header `Authorization: Bearer <client token>`. Each client pairs with the server once and gets a client token of its own, with an access that says what the client token is good for. The list of paired clients is in the storage beside the vault, and `Clients` in `crates/kessl-server/src/clients.rs` keeps it. An agent sends a service key in the same header, in place of a client token. A client asks for each service key through this API, and the owner confirms it with the PIN. See [ADR-0020](../lat.md/adr/0020-every-client-pairs-with-its-server.md).
 
 | Client token or key | Good for |
 |---------------------|----------|
@@ -49,7 +49,7 @@ The function `service_key_access` names the requests of a service key by method 
 | `POST /v1/entries/{site}/{id}/derive` | `derive_key` | Body `{"context": "<text>", "length": 32}`. `200` with `{"key": "<hex>"}` for a `seed` entry. |
 | `POST /v1/generate` | `generate` | Body: a recipe. `200` with `{"value": "<text>"}` |
 | `GET /v1/service-keys` | `list_service_keys` | `200` with a list of every service key, without the key itself |
-| `POST /v1/service-keys` | `add_service_key` | Body `{"name", "access"}`. `201` with the new service key and, once, the key itself. |
+| `POST /v1/service-keys` | `add_service_key` | Body `{"name", "access"}`, and `"pin"` on a server with no prompt. The owner confirms the key with the PIN. `201` with the new service key and, once, the key itself. |
 | `DELETE /v1/service-keys/{id}` | `remove_service_key` | `204` |
 | `POST /v1/ctap` | `ctap` | Body: one CTAP request. `200` with the CTAP response, or `202` with no body when the security key stays silent. |
 
@@ -95,11 +95,19 @@ The function `service_key_access` names the requests of a service key by method 
 
 ### Service keys
 
-The owner makes a service key for an agent, so the agent uses the vault with no owner there. The three routes take a client with the access `full` only, and they need an unlocked server.
+An agent asks for a service key of its own, and the owner confirms it with the PIN, so the agent then uses the vault with no owner there. The three routes take a client with the access `full` only. The list and the removal need an unlocked server, as the section [Locked server](#locked-server) says. A new service key needs the PIN instead, while the server is locked and while it is unlocked.
 
 - `POST /v1/service-keys` takes a name and an access: `read`, or `write`, which includes `read`. It answers with `{"id", "name", "access", "created", "key"}`. The `key` is the service key: a text that starts with `AGE-SECRET-KEY-PQ-1`. The server shows it in this one answer and keeps it in no file. A name that a service key already has gets `409` with `name_taken`. An access that is not `read` or `write` gets `400` with `bad_request`.
 - `GET /v1/service-keys` gives `{"id", "name", "access", "created"}` for each service key, the oldest first. The id is 32 lowercase hex characters.
 - `DELETE /v1/service-keys/{id}` removes a service key. After that, every request with the key gets `401`. An id that names no service key gets `404`.
+
+The function `Server::vault_for_new_service_key` in `crates/kessl-server/src/server.rs` gets the PIN for a new service key. The PIN opens the server key, and the server makes the key with it for this one request. So a locked server stays locked, and an unlocked server stays unlocked. The handler reads the body before it asks, because the prompt names the key and its access, and a body that the route does not take causes no prompt.
+
+- A host with a prompt asks its owner through it. The owner has three tries for the PIN. A cancel, a prompt that did not show, and the third wrong PIN make no key, and the request gets `403` with `not_confirmed`. After that the server shows no prompt for 30 seconds, and a request for a key in that time gets `403` with `not_confirmed` too. A body with `pin` gets `400` with `bad_request`, because the PIN comes from the owner at the prompt.
+- A host with no prompt takes the PIN from the field `pin` of the body, as `POST /v1/unlock` does. No PIN gets `400` with `pin_needed`, and a wrong PIN gets `403` with `wrong_pin`.
+- A vault with no PIN has no PIN to confirm with, so it makes the key with no prompt and ignores `pin`. It needs an unlocked server, and a locked one answers `423`.
+
+See [ADR-0024](../lat.md/adr/0024-every-new-service-key-needs-the-pin-of-the-owner.md).
 
 A request with a service key does not use the unlocked state of the server:
 
@@ -115,7 +123,7 @@ A request with a service key does not use the unlocked state of the server:
 
 ## Locked server
 
-A request for an entry with a client token, a request for the clients or for the service keys, and a CTAP request need an unlocked server. While the server is locked, such a request makes the server ask its owner for the PIN with the prompt of its host. With the right PIN the server unlocks and answers the same request, so the client sees only a slower answer. The request gets `423` with the code `locked` in these cases:
+A request for an entry with a client token, a request for the clients, the list and the removal of the service keys, and a CTAP request need an unlocked server. While the server is locked, such a request makes the server ask its owner for the PIN with the prompt of its host. With the right PIN the server unlocks and answers the same request, so the client sees only a slower answer. The request gets `423` with the code `locked` in these cases:
 
 - The host gives no prompt, or the vault has no PIN.
 - The owner canceled the prompt, or the prompt did not show.
@@ -123,9 +131,9 @@ A request for an entry with a client token, a request for the clients or for the
 - The unlock failed for another reason, such as a key protection that fails. Then `POST /v1/unlock` gives the reason.
 - One of the last three cases was less than 30 seconds ago. In that time the server shows no prompt.
 
-One prompt shows at a time, and the requests that arrive while it shows wait for its answer. The server drops a request that its client ended, and the prompt of that request goes away. A request that still waits then shows a new prompt. So a client waits as long as a person needs to type the PIN: the bridge and the client `kessl` wait two minutes.
+One prompt shows at a time, also with the prompt for a new service key, and the requests that arrive while it shows wait for its answer. The server drops a request that its client ended, and the prompt of that request goes away. A request that still waits then shows a new prompt. So a client waits as long as a person needs to type the PIN: the bridge and the client `kessl` wait two minutes. A refusal of the prompt for a new service key also starts the 30 seconds with no prompt.
 
-The server asks its owner before it reads the body. The routes `status`, `lock`, `unlock`, and `generate` answer while the server is locked, and they cause no prompt. A request with no token that is good for it causes none too. A request with a service key causes none either: it gets its answer while the server is locked, as the section [Service keys](#service-keys) says. See [ADR-0011](../lat.md/adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
+The server asks its owner for the unlock before it reads the body. The routes `status`, `lock`, `unlock`, and `generate` answer while the server is locked, and they cause no prompt. A request with no token that is good for it causes none too. A request with a service key causes none either: it gets its answer while the server is locked, as the section [Service keys](#service-keys) says. See [ADR-0011](../lat.md/adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
 
 Every entry request and every CTAP request holds the one mutex of the unlocked state, so the server answers them one at a time. A request with a service key holds it too.
 
@@ -150,16 +158,17 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 
 | Status | Code | When |
 |--------|------|------|
-| `400` | `bad_request` | The body is not the JSON that the route takes |
+| `400` | `bad_request` | The body is not the JSON that the route takes, or it gives a PIN for a new service key to a server with a prompt |
 | `400` | `invalid_id` | The id of the entry is not lowercase hex |
 | `400` | `wrong_kind` | The entry has another kind than the route needs |
 | `400` | `invalid_secret` | The secret cannot be used, or the credential is no passkey of this site and id |
 | `400` | `invalid_length` | A derived key has more than 8160 bytes |
 | `400` | `invalid_recipe` | The generator cannot make the recipe |
-| `400` | `pin_needed` | The vault has a PIN, and the unlock gave none |
+| `400` | `pin_needed` | The vault has a PIN, and the unlock, or the request for a new service key on a server with no prompt, gave none |
 | `400` | `invalid_name` | The name of a new client is empty, has more than 64 characters, or has a control character |
 | `401` | `unauthorized` | The request has no client token or service key that is good for it: none, a client token of no paired client, the access `sign` on a request that needs `full`, a service key on a request that its access does not give, or a service key that the vault no longer has |
-| `403` | `wrong_pin` | The PIN of the unlock is wrong |
+| `403` | `wrong_pin` | The PIN of the unlock, or of a new service key on a server with no prompt, is wrong |
+| `403` | `not_confirmed` | The owner confirmed no new service key: the owner canceled the prompt, the prompt did not show, the owner gave three wrong PINs, or such a refusal was less than 30 seconds ago |
 | `403` | `wrong_code` | The pairing code is wrong, was used, or ended, or a request over the network pairs with no code |
 | `404` | `not_found` | The vault holds no such entry, the storage holds no such service key or client, or the API has no such route |
 | `405` | `method_not_allowed` | The route does not take this method |

@@ -6,7 +6,7 @@ A decision that changed stays in the folder. Its page names the decision that re
 
 - [[0001-one-encrypted-file-for-each-entry-with-slots]]: each entry is one `age` file, with a slot for each key holder.
 - [[0002-the-server-runs-the-passkey-logic]]: the bridge passes each CTAP request on, and the server signs.
-- [[0003-an-unlocked-server-answers-without-asking]]: the unlock is the one act of consent.
+- [[0003-an-unlocked-server-answers-without-asking]]: the unlock is the one act of consent for a login.
 - [[0004-passkey-use-counters-are-always-zero]]: two servers that sign for one passkey cannot count together.
 - [[0005-the-license-is-agpl]]: kessl links `soft-fido2`, which is under the AGPL 3.0.
 - [[0006-the-pin-and-the-machine-open-the-server-key]]: the PIN encrypts the server key, and the key protection seals the result.
@@ -24,3 +24,4 @@ A decision that changed stays in the folder. Its page names the decision that re
 - [[0021-the-bridge-is-a-command-of-the-binary-kessl]]: the binary `kessl` runs the bridge as `kessl bridge`.
 - [[0022-the-worker-is-the-server-crate-built-for-webassembly]]: the target picks the startup of the crate `kessl-server`.
 - [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client]]: one crate, `kessl-core`, holds the modules `vault`, `settings`, and `client`.
+- [[0024-every-new-service-key-needs-the-pin-of-the-owner]]: each new service key shows the prompt of the host, also on an unlocked server.

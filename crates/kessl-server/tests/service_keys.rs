@@ -12,7 +12,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use kessl_core::vault::{KeyPair, Storage};
-use kessl_server::{Answer, ClientAccess, Clients, Clock, KeyProtection, Prompt, Server, Via};
+use kessl_server::{
+    Answer, ClientAccess, Clients, Clock, KeyProtection, Prompt, Reason, Server, Via,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -289,7 +291,7 @@ async fn the_owner_adds_lists_and_removes_a_service_key_with_the_client_token() 
 }
 
 #[tokio::test]
-async fn the_owner_manages_the_service_keys_only_on_an_unlocked_server() {
+async fn a_vault_with_no_pin_manages_its_service_keys_only_on_an_unlocked_server() {
     let machine = Machine::init().await;
     let owner = machine.unlocked().await;
     let (_, id) = owner.add_service_key("ci", "read").await;
@@ -575,8 +577,11 @@ async fn a_use_with_a_service_key_does_not_start_the_idle_time_again() {
         bearer: paired(server.clients(), ClientAccess::Full).await,
     };
     let of_note = owner.add_entry("todo", note("a note")).await;
-    let (key, _) = owner.add_service_key("ci", "read").await;
-    let agent = owner.with(&key);
+    // This host gives no prompt, so the request for the key gives the PIN.
+    let new = json!({"name": "ci", "access": "read", "pin": "1234"});
+    let (status, made) = owner.post("/v1/service-keys", new).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let agent = owner.with(made["key"].as_str().unwrap());
 
     // A use with the client token starts the idle time again.
     clock.pass(50);
@@ -604,7 +609,11 @@ async fn a_use_with_a_service_key_does_not_start_the_idle_time_again() {
 struct CountingPrompt(AtomicU32);
 
 impl Prompt for CountingPrompt {
-    fn ask(&self, _wrong_pin: bool) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
+    fn ask<'a>(
+        &'a self,
+        _reason: Reason<'a>,
+        _wrong_pin: bool,
+    ) -> Pin<Box<dyn Future<Output = Answer> + Send + 'a>> {
         self.0.fetch_add(1, Ordering::Relaxed);
 
         Box::pin(async { Answer::Pin("1234".to_owned().into()) })
@@ -634,6 +643,11 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
     let of_note = owner.add_entry("todo", note("a note")).await;
     let (read_key, _) = owner.add_service_key("reader", "read").await;
     let (write_key, _) = owner.add_service_key("writer", "write").await;
+    assert_eq!(
+        prompt.0.load(Ordering::Relaxed),
+        2,
+        "the owner confirmed each key"
+    );
     server.lock().await;
 
     let reader = owner.with(&read_key);
@@ -653,7 +667,7 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
     }
 
-    assert_eq!(prompt.0.load(Ordering::Relaxed), 0, "no prompt showed");
+    assert_eq!(prompt.0.load(Ordering::Relaxed), 2, "no prompt showed");
     assert!(server.is_locked().await);
 
     // The prompt works: a request for an entry with the client token shows it once.
@@ -662,7 +676,7 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
         (status, entries.as_array().unwrap().len()),
         (StatusCode::OK, 1)
     );
-    assert_eq!(prompt.0.load(Ordering::Relaxed), 1);
+    assert_eq!(prompt.0.load(Ordering::Relaxed), 3);
 }
 
 /// Pairs a new client with this access, and gives its client token.
@@ -670,4 +684,73 @@ async fn paired(clients: &Clients, access: ClientAccess) -> String {
     let made = clients.pairing_code("test", access).await.unwrap();
 
     clients.pair(&made.code).await.unwrap().token
+}
+
+#[tokio::test]
+async fn a_server_with_no_prompt_takes_the_pin_in_the_request_for_a_new_service_key() {
+    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
+    let made = kessl_server::init(storage.clone(), &Plain, Some("1234"))
+        .await
+        .unwrap();
+    let server = Server::new(
+        storage,
+        Arc::new(Plain),
+        Arc::new(TestClock(AtomicU64::new(1_766_188_800))),
+        None,
+        made.sealed_server_key,
+        None,
+    );
+    let owner = Client {
+        router: server.router(Via::Socket),
+        bearer: paired(server.clients(), ClientAccess::Full).await,
+    };
+
+    for unlocked in [false, true] {
+        if unlocked {
+            server.unlock(Some("1234")).await.unwrap();
+        }
+        let name = format!("unlocked-{unlocked}");
+        let new = |pin: Option<&str>| {
+            let mut new = json!({"name": name, "access": "read"});
+            if let Some(pin) = pin {
+                new["pin"] = json!(pin);
+            }
+            new
+        };
+
+        let (status, body) = owner.post("/v1/service-keys", new(None)).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (StatusCode::BAD_REQUEST, &json!("pin_needed"))
+        );
+        let (status, body) = owner.post("/v1/service-keys", new(Some("4321"))).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (StatusCode::FORBIDDEN, &json!("wrong_pin"))
+        );
+
+        let (status, made) = owner.post("/v1/service-keys", new(Some("1234"))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(made["name"], name.as_str());
+        assert_eq!(
+            server.is_locked().await,
+            !unlocked,
+            "the PIN unlocked nothing"
+        );
+        let agent = owner.with(made["key"].as_str().unwrap());
+        assert_eq!(agent.get("/v1/entries").await, (StatusCode::OK, json!([])));
+    }
+
+    let (_, listed) = owner.get("/v1/service-keys").await;
+    let names: Vec<&Value> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| &key["name"])
+        .collect();
+    assert_eq!(
+        names,
+        ["unlocked-false", "unlocked-true"],
+        "a refused request made no key"
+    );
 }
