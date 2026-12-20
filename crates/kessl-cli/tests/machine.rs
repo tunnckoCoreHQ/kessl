@@ -24,6 +24,9 @@ use ureq::typestate::{WithBody, WithoutBody};
 
 const KESSL: &str = env!("CARGO_BIN_EXE_kessl");
 
+/// The PIN of every vault of these tests.
+const PIN: &str = "1234";
+
 /// The command `kessl server`, with no command of its own yet.
 fn kessl_server() -> Command {
     let mut command = Command::new(KESSL);
@@ -31,9 +34,6 @@ fn kessl_server() -> Command {
 
     command
 }
-
-/// The PIN of every vault of these tests.
-const PIN: &str = "1234";
 
 /// A running server that stops when the test ends, and the socket of its vault.
 struct Running {

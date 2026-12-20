@@ -24,7 +24,7 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(120);
 const PROGRAM: &str = "kessl-bridge";
 
 /// The flags of `kessl bridge`. A flag here takes the place of the global flag of `kessl` with
-/// the same name, so `kessl bridge` takes the settings of the bridge and no setting of the client.
+/// the same name, so `kessl bridge` takes the settings of the bridge and no setting of the CLI.
 #[derive(Args)]
 #[command(version, after_help = kessl_core::settings::HELP)]
 pub struct Flags {
@@ -44,11 +44,11 @@ pub struct Flags {
     #[arg(long)]
     bridge_token_file: Option<String>,
 
-    /// The global flag `--json` of the client, which the bridge refuses.
+    /// The global flag `--json` of the CLI, which the bridge refuses.
     #[arg(long, hide = true)]
     json: bool,
 
-    /// The global flag `--client-token-file` of the client, which the bridge refuses.
+    /// The global flag `--client-token-file` of the CLI, which the bridge refuses.
     #[arg(long, hide = true)]
     client_token_file: Option<String>,
 

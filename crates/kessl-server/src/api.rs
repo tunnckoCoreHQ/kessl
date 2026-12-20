@@ -393,8 +393,8 @@ async fn replace_entry(
 ) -> Result<Json<Value>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let replacement: Replacement = read_json(&body)?;
-    let of_passkey = passkey_id(&site, &replacement.secret)?;
-    if of_passkey.is_some_and(|of_passkey| of_passkey != id) {
+    let id_of_passkey = passkey_id(&site, &replacement.secret)?;
+    if id_of_passkey.is_some_and(|id_of_passkey| id_of_passkey != id) {
         return Err(invalid_passkey());
     }
 

@@ -15,9 +15,10 @@ impl Program {
     /// The three programs, in the order that `kessl settings` prints them.
     pub const ALL: [Self; 3] = [Self::Server, Self::Bridge, Self::Client];
 
+    // @lat: [[0025-the-server-crate-is-a-library-and-kessl-server-runs-it]]
     /// The name of the program, as `kessl settings` prints it and as the pairings know it. The
     /// server and the bridge are commands of the binary `kessl`, and they keep the names of the
-    /// binaries that they were. See ADR-0021 and ADR-0025.
+    /// binaries that they were.
     pub fn name(self) -> &'static str {
         match self {
             Self::Server => "kessl-server",

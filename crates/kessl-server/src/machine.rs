@@ -48,7 +48,7 @@ impl Clock for SystemClock {
 /// The second value is the lock of the socket, in the file beside it that ends in `.lock`. One
 /// server of a vault holds it until its process ends. So a socket file with no holder of the lock
 /// is the one of a server that stopped, and the next server removes it.
-pub fn listen_on_socket(socket: &Path) -> Result<(UnixListener, File), Box<dyn std::error::Error>> {
+pub fn listen_on_socket(socket: &Path) -> io::Result<(UnixListener, File)> {
     let folder = socket.parent().expect("the socket is in a folder");
     DirBuilder::new()
         .recursive(true)
@@ -67,22 +67,26 @@ pub fn listen_on_socket(socket: &Path) -> Result<(UnixListener, File), Box<dyn s
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            return Err(format!("another server listens on {}", socket.display()).into());
+            let reason = format!("another server listens on {}", socket.display());
+            return Err(io::Error::other(reason));
         }
-        Err(TryLockError::Error(error)) => return Err(error.into()),
+        Err(TryLockError::Error(error)) => return Err(error),
     }
 
     match fs::remove_file(socket) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let listener = UnixListener::bind(socket)
-        .map_err(|error| format!("cannot listen on {}: {error}", socket.display()))?;
+    let listener = UnixListener::bind(socket).map_err(|error| {
+        let reason = format!("cannot listen on {}: {error}", socket.display());
+        io::Error::new(error.kind(), reason)
+    })?;
     eprintln!("kessl server: listening on {}", socket.display());
 
     Ok((listener, lock))
 }
 
+/// Listens on a TCP address too, for a client on another machine. TCP has no TLS yet.
 pub async fn listen_on_tcp(address: SocketAddr) -> io::Result<TcpListener> {
     let listener = TcpListener::bind(address).await?;
     eprintln!(

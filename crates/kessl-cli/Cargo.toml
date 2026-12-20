@@ -1,6 +1,6 @@
 [package]
 name = "kessl-cli"
-description = "The CLI of kessl: it asks a running server and works in a pipe, and runs the bridge and a local server behind cargo features"
+description = "The CLI of kessl: it asks a running server and works in a pipe"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
