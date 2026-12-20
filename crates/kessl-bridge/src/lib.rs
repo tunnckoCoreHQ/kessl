@@ -73,7 +73,7 @@ pub fn make_device(vault: &str) -> Result<UhidDevice> {
     UhidDevice::create_fido_device_with_ids(Some(&device_name(vault)), None, None, None)
 }
 
-/// The server as the bridge holds it: its address and the client token, and whether its last
+/// The server as the bridge holds it: its address and the bridge token, and whether its last
 /// answer told the bridge to stay silent.
 pub struct Server {
     agent: ureq::Agent,
@@ -84,9 +84,9 @@ pub struct Server {
 
 impl Server {
     /// A request that takes longer than `timeout` counts as no answer.
-    pub fn new(address: &str, client_token: &str, timeout: Duration) -> Self {
+    pub fn new(address: &str, bridge_token: &str, timeout: Duration) -> Self {
         // Without `proxy(None)`, `ureq` takes a proxy from the environment, and that proxy gets
-        // the client token and every CTAP request in plain text.
+        // the bridge token and every CTAP request in plain text.
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .proxy(None)
@@ -95,7 +95,7 @@ impl Server {
         Self {
             agent: config.into(),
             url: format!("{address}/v1/ctap"),
-            authorization: format!("Bearer {client_token}"),
+            authorization: format!("Bearer {bridge_token}"),
             stay_silent: false,
         }
     }

@@ -50,13 +50,13 @@ The output `nixosModules.default` is the file `nix/module.nix`. Add the flake as
 | The udev rule `KERNEL=="uhid", GROUP="fido", MODE="0660"` | The bridge needs read and write access to `/dev/uhid` |
 | The kernel module `uhid` | It makes `/dev/uhid` |
 | The systemd user service `kessl-server` | It runs `kessl-server run`, with the `systemd-creds` of the system on its path |
-| The systemd user service `kessl-bridge` | It runs `kessl-bridge`, after the server |
+| The systemd user service `kessl-bridge` | It runs `kessl-bridge`, after the server. With no flags, the bridge reads the file `bridge.token`, so it holds no client token. |
 | The three binaries on the path of every user of `programs.kessl.users` | For `kessl-server init`, and for the client `kessl` |
 
 The module makes no vault. After the first switch to the new configuration:
 
 1. Log out and log in again, so the user is in the group `fido`.
-2. Run `kessl-server init`, give a passphrase, and keep the recovery key offline. With `--no-passphrase`, the service unlocks at each start with no person there.
+2. Run `kessl-server init`, give a passphrase, and keep the recovery key offline. With `--no-passphrase`, the service unlocks at each start with no person there. The command writes the file `client.token` for the client `kessl` and the file `bridge.token` for the bridge.
 3. Run `kessl unlock` and give the passphrase after each start of the service, because a vault with a passphrase starts locked.
 4. Look at the two services with `systemctl --user status kessl-server kessl-bridge`. A service that fails starts again after 5 seconds, so the two services need no start by hand after the `init`.
 
@@ -70,3 +70,4 @@ The group and the udev rule are the same as in the module `programs.passless` of
 
 - 2026-12-20: First version.
 - 2026-12-20: Added the passphrase to the steps after the first switch.
+- 2026-12-20: The bridge service reads `bridge.token`, which `kessl-server init` writes.

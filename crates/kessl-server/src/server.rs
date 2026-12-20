@@ -34,11 +34,26 @@ pub enum Error {
     Vault(#[from] kessl_vault::Error),
 }
 
-/// What `init` makes for the folder of the server and for the owner.
+/// What `init` makes for the host of the server and for the owner.
 pub struct Init {
     pub sealed_server_key: Vec<u8>,
-    pub client_token: String,
+    pub tokens: Tokens,
     pub recovery_key: String,
+}
+
+/// The two tokens of a server. Each one has a name, so a host cannot give one for the other.
+#[derive(Clone)]
+pub struct Tokens {
+    /// The client token. It is good for every request.
+    pub client: String,
+    /// The bridge token. It is good only for the requests of the bridge, which the HTTP API names.
+    pub bridge: String,
+}
+
+/// Which of the two tokens a request sent.
+pub(crate) enum Token {
+    Client,
+    Bridge,
 }
 
 /// The server is locked: it holds no server key in memory.
@@ -60,11 +75,12 @@ struct Inner {
     storage: Storage,
     protection: Arc<dyn KeyProtection>,
     sealed_server_key: Vec<u8>,
-    client_token: String,
+    tokens: Tokens,
     unlocked: Mutex<Option<Unlocked>>,
 }
 
-/// Makes a vault in the storage: the server key, the recovery key, and the client token.
+/// Makes a vault in the storage: the server key, the recovery key, the client token, and the
+/// bridge token.
 ///
 /// With a passphrase, the text of the server key is encrypted with the passphrase first, and the
 /// key protection seals that file. Then an unlock needs the machine and the passphrase. With no
@@ -79,8 +95,10 @@ pub async fn init(
 ) -> Result<Init, Error> {
     let server_key = KeyPair::generate();
     let recovery_key = KeyPair::generate();
-    let mut client_token = [0u8; 32];
-    getrandom::fill(&mut client_token)?;
+    let tokens = Tokens {
+        client: new_token()?,
+        bridge: new_token()?,
+    };
 
     let sealed_server_key = match passphrase {
         Some(passphrase) => protection.seal(&server_key.to_passphrase_file(passphrase)?)?,
@@ -90,24 +108,25 @@ pub async fn init(
 
     Ok(Init {
         sealed_server_key,
-        client_token: hex::encode(client_token),
+        tokens,
         recovery_key: recovery_key.to_text(),
     })
 }
 
 impl Server {
-    /// A locked server on a storage, with the two values that `init` left on the machine.
+    /// A locked server on a storage, with the sealed server key and the tokens that `init` left
+    /// for it.
     pub fn new(
         storage: Storage,
         protection: Arc<dyn KeyProtection>,
         sealed_server_key: Vec<u8>,
-        client_token: String,
+        tokens: Tokens,
     ) -> Self {
         let inner = Inner {
             storage,
             protection,
             sealed_server_key,
-            client_token,
+            tokens,
             unlocked: Mutex::new(None),
         };
 
@@ -153,10 +172,18 @@ impl Server {
         self.inner.unlocked.lock().await.is_none()
     }
 
-    pub(crate) fn knows_client(&self, token: &str) -> bool {
-        let known = self.inner.client_token.as_bytes();
+    /// Which of the two tokens a request sent, when it sent one of them.
+    pub(crate) fn which_token(&self, sent: &str) -> Option<Token> {
+        let sent_is = |token: &str| bool::from(sent.as_bytes().ct_eq(token.as_bytes()));
 
-        token.as_bytes().ct_eq(known).into()
+        if sent_is(&self.inner.tokens.client) {
+            return Some(Token::Client);
+        }
+        if sent_is(&self.inner.tokens.bridge) {
+            return Some(Token::Bridge);
+        }
+
+        None
     }
 
     /// The opened vault, for one request at a time.
@@ -188,4 +215,12 @@ fn server_key_in(unsealed: &[u8], passphrase: Option<&str>) -> Result<KeyPair, E
         kessl_vault::Error::WrongPassphrase => Error::WrongPassphrase,
         _ => Error::ServerKey,
     })
+}
+
+/// A new token: the lowercase hex of 32 random bytes.
+fn new_token() -> Result<String, getrandom::Error> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)?;
+
+    Ok(hex::encode(bytes))
 }

@@ -52,8 +52,12 @@ A key pair that the owner keeps offline. It has a slot in every entry, so it ope
 _Avoid_: Backup key, master key
 
 **Client token**:
-The secret that a client sends with each request, so the server knows the client.
+The secret that a client sends with each request, so the server knows the client. It is good for every request.
 _Avoid_: API key, password
+
+**Bridge token**:
+The secret that the bridge sends with each request in place of the client token. It is good only for the requests of a security key and for the state of the server, so it gives the secret of no entry.
+_Avoid_: Bridge key, scoped token
 
 **Key protection**:
 What seals the server key to the machine for a locked server and unseals it for an unlock. Each host gives its own.

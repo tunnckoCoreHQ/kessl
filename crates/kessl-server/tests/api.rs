@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{KeyProtection, Server};
+use kessl_server::{KeyProtection, Server, Tokens};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -24,11 +24,11 @@ impl KeyProtection for Plain {
     }
 }
 
-/// One machine: a storage, and the two files that `init` leaves in the folder of the server.
+/// One machine: a storage, and what `init` leaves for the server.
 struct Machine {
     storage: Storage,
     sealed_server_key: Vec<u8>,
-    client_token: String,
+    tokens: Tokens,
 }
 
 impl Machine {
@@ -41,7 +41,7 @@ impl Machine {
         Self {
             storage,
             sealed_server_key: made.sealed_server_key,
-            client_token: made.client_token,
+            tokens: made.tokens,
         }
     }
 
@@ -51,13 +51,13 @@ impl Machine {
             self.storage.clone(),
             Arc::new(Plain),
             self.sealed_server_key.clone(),
-            self.client_token.clone(),
+            self.tokens.clone(),
         );
         server.unlock(None).await.unwrap();
 
         Client {
             router: server.router(),
-            token: Some(self.client_token.clone()),
+            token: Some(self.tokens.client.clone()),
         }
     }
 
@@ -163,6 +163,71 @@ async fn a_request_without_the_client_token_gets_401() {
 }
 
 #[tokio::test]
+async fn the_bridge_token_is_good_for_a_ctap_request_and_a_status_request_only() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+    let secret = json!({"kind": "note", "text": "a note"});
+    let note = json!({"site": "example.com", "name": "todo", "secret": secret});
+    let (_, entry) = client.post("/v1/entries", note).await;
+    let of_entry = format!("/v1/entries/example.com/{}", entry["id"].as_str().unwrap());
+    let code = format!("{of_entry}/code");
+    let derive = format!("{of_entry}/derive");
+
+    assert_ne!(machine.tokens.bridge, machine.tokens.client);
+    let bridge = Client {
+        router: client.router.clone(),
+        token: Some(machine.tokens.bridge.clone()),
+    };
+
+    assert_eq!(
+        bridge.get("/v1/status").await,
+        (StatusCode::OK, json!({"locked": false}))
+    );
+    let (status, answer) = bridge
+        .send(
+            Method::POST,
+            "/v1/ctap",
+            "application/octet-stream",
+            Body::from(vec![browser::GET_INFO]),
+        )
+        .await;
+    assert_eq!((status, answer[0]), (StatusCode::OK, 0x00));
+
+    for (method, path) in [
+        (Method::POST, "/v1/lock"),
+        (Method::POST, "/v1/unlock"),
+        (Method::GET, "/v1/entries"),
+        (Method::GET, "/v1/entries?site=example.com"),
+        (Method::POST, "/v1/entries"),
+        (Method::GET, of_entry.as_str()),
+        (Method::PUT, of_entry.as_str()),
+        (Method::DELETE, of_entry.as_str()),
+        (Method::POST, code.as_str()),
+        (Method::POST, derive.as_str()),
+        (Method::POST, "/v1/generate"),
+        (Method::GET, "/v1/ctap"),
+        (Method::POST, "/v1/status"),
+        (Method::GET, "/v1/nothing"),
+    ] {
+        let (status, body) = bridge.json(method.clone(), path, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(body["error"], "unauthorized", "{method} {path}");
+    }
+
+    assert_eq!(
+        client.get("/v1/status").await,
+        (StatusCode::OK, json!({"locked": false})),
+        "the bridge token locks no server"
+    );
+    let (status, kept) = client.get(&of_entry).await;
+    assert_eq!(
+        (status, &kept["secret"]["text"]),
+        (StatusCode::OK, &json!("a note")),
+        "a refused request changes no entry"
+    );
+}
+
+#[tokio::test]
 async fn a_locked_server_refuses_every_request_for_an_entry_until_it_is_unlocked() {
     let machine = Machine::init().await;
     let client = machine.run().await;
@@ -218,7 +283,7 @@ mod browser {
 
     const MAKE_CREDENTIAL: u8 = 0x01;
     const GET_ASSERTION: u8 = 0x02;
-    const GET_INFO: u8 = 0x04;
+    pub const GET_INFO: u8 = 0x04;
     const CLIENT_PIN: u8 = 0x06;
     const GET_KEY_AGREEMENT: i128 = 2;
     const CTAP_SUCCESS: u8 = 0x00;
@@ -806,11 +871,11 @@ async fn a_vault_with_a_passphrase_unlocks_only_with_the_passphrase() {
         storage,
         Arc::new(Plain),
         made.sealed_server_key,
-        made.client_token.clone(),
+        made.tokens.clone(),
     );
     let client = Client {
         router: server.router(),
-        token: Some(made.client_token),
+        token: Some(made.tokens.client),
     };
 
     let (status, body) = client.json(Method::POST, "/v1/unlock", None).await;

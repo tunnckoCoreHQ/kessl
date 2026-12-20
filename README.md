@@ -13,7 +13,7 @@ kessl is at version 0.1.0 and has no release yet. The section [Status and limits
 ## Highlights
 
 - **A security key with no hardware.** The bridge makes a device with the name `kessl` on `/dev/uhid`, and the computer sees it as a security key. kessl has no browser extension.
-- **Passkeys that stay in the server.** The server signs each login. The bridge holds no key, and the HTTP API returns a passkey entry without its credential.
+- **Passkeys that stay in the server.** The server signs each login. The bridge holds no key, and its token gives the secret of no entry. The HTTP API returns a passkey entry without its credential.
 - **Post-quantum encryption.** Each entry is one `age` file, sealed to post-quantum recipients.
 - **Post-quantum passkeys.** The security key offers ML-DSA-65, ML-DSA-44, EdDSA, and ES256, in this order. The website picks by its own order.
 - **A recovery key that needs no kessl.** It has a slot in every entry, so it opens each file with `age` alone.
@@ -27,13 +27,13 @@ kessl is at version 0.1.0 and has no release yet. The section [Status and limits
 
 The server holds the vault and the server key. While it is unlocked, it opens entries with the server key and answers without asking the owner. While it is locked, it refuses every request for an entry.
 
-A client holds no key and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client.
+A client holds no key and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client, and it has a token of its own: the bridge token, which is good only for the requests of a security key and for the state of the server.
 
 A passkey login goes this way:
 
 1. A website asks the browser for a passkey.
 2. The browser sends a CTAP request to the security key `kessl`.
-3. The bridge reads the request from `/dev/uhid` and sends it to the server as `POST /v1/ctap`, with the client token.
+3. The bridge reads the request from `/dev/uhid` and sends it to the server as `POST /v1/ctap`, with the bridge token.
 4. The server loads the passkeys of the site from the vault, signs, and returns the CTAP response.
 5. The bridge writes the response to `/dev/uhid`, and the browser gives the result to the website.
 
@@ -75,7 +75,7 @@ kessl-server run
 kessl-bridge
 ```
 
-1. The command `kessl-server init` asks for a passphrase twice, makes the vault, seals the server key, and writes the client token. It takes the passphrase from the variable `KESSL_PASSPHRASE`, or from the standard input when that is no terminal. It prints the recovery key, a text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline, because kessl does not show it again.
+1. The command `kessl-server init` asks for a passphrase twice, makes the vault, seals the server key, and writes the client token and the bridge token. It takes the passphrase from the variable `KESSL_PASSPHRASE`, or from the standard input when that is no terminal. It prints the recovery key, a text that starts with `AGE-SECRET-KEY-PQ-1`. Keep it offline, because kessl does not show it again.
 2. The command `kessl-server run` listens on `127.0.0.1:7377` and stops on Ctrl-C. It starts locked, and `kessl unlock` asks for the passphrase and unlocks it. When the variable `KESSL_PASSPHRASE` holds the passphrase, the server unlocks at its start.
 3. The command `kessl-bridge` makes the security key `kessl`. It opens `/dev/uhid`, so the user that runs it needs read and write access to `/dev/uhid`.
 
@@ -87,7 +87,7 @@ AGE-SECRET-KEY-PQ-1...
 This is the recovery key. Keep it offline: kessl does not show it again.
 ```
 
-The command `init` stops with an error when the folder already holds `server.key` or `client.token`.
+The command `init` stops with an error when the folder already holds `server.key`, `client.token`, or `bridge.token`.
 
 | Flag | Command | What it sets | Default |
 | --- | --- | --- | --- |
@@ -96,7 +96,7 @@ The command `init` stops with an error when the folder already holds `server.key
 | `--store` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
 | `--listen` | `kessl-server` | The address to listen on | `127.0.0.1:7377` |
 | `--server` | `kessl-bridge` | The address of the server | The address in the file `server.address` that the server of the vault wrote, then `http://127.0.0.1:7377` |
-| `--token-file` | `kessl-bridge` | The file that holds the client token | `$XDG_CONFIG_HOME/kessl/<name>/client.token` |
+| `--token-file` | `kessl-bridge` | The file that holds the bridge token | `$XDG_CONFIG_HOME/kessl/<name>/bridge.token` |
 
 An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/kessl/<name>` and `$HOME/.local/share/kessl/<name>`. The URL of a storage is `file:///folder` for a local folder, or `s3://bucket/folder` for a storage with the S3 API, which takes its settings from the `AWS_*` variables of the environment. The token file of the bridge does not follow a `--dir` of the server.
 
@@ -110,7 +110,7 @@ kessl-server run --vault work --listen 127.0.0.1:7378
 kessl-bridge --vault work
 ```
 
-The command `kessl-server run` writes its address to the file `server.address` in its own folder, so the bridge and the client need only the name of the vault. Each vault has its own folders, server key, recovery key, and client token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
+The command `kessl-server run` writes its address to the file `server.address` in its own folder, so the bridge and the client need only the name of the vault. Each vault has its own folders, server key, recovery key, client token, and bridge token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
 
 ### The client
 
@@ -170,7 +170,8 @@ The vault has three layers of keys.
 | The server key | In the file `server.key`, encrypted with the passphrase and then sealed to the machine. In the memory of an unlocked server. | Every entry |
 | The passphrase | With you | The server key, on this machine only |
 | The recovery key | With you, offline | Every entry, with `age` alone |
-| The client token | In the file `client.token`, and in each client | The answers of an unlocked server. It opens no file. |
+| The client token | In the file `client.token`, and in each client but the bridge | The answers of an unlocked server. It opens no file. |
+| The bridge token | In the file `bridge.token`, and in the bridge | The answers of the security key of an unlocked server, and whether the server is locked. It gives the secret of no entry. |
 | A copy of the storage | Wherever the storage is | No entry |
 
 **The server key.** Two things together open it: the passphrase and the machine. The passphrase encrypts the text of the server key with the passphrase recipient of `age`. The command `systemd-creds --user` seals that result, which binds the sealed bytes to the TPM, to the installation, and to the user. So the file `server.key` on another machine opens nothing, and the machine without the passphrase opens nothing. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` with the passphrase loads it again. See [ADR-0006](docs/adr/0006-the-passphrase-and-the-machine-open-the-server-key.md).
@@ -179,7 +180,11 @@ The command `kessl-server init --no-passphrase` makes a vault with no passphrase
 
 **The recovery key.** The command `init` prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault.
 
-**The client token.** A server has one client token, and every request carries it. Whoever holds the token and reaches the address of the server gets what the HTTP API gives: the secret of every entry but the credential of a passkey, a signed login with each passkey, a change or a delete of each entry, and a lock or an unlock of the server. The server folder has the mode `0700`, and the two files in it have the mode `0600`.
+**The client token.** Every request of a client but the bridge carries it. Whoever holds the token and reaches the address of the server gets what the HTTP API gives: the secret of every entry but the credential of a passkey, a signed login with each passkey, a change or a delete of each entry, and a lock or an unlock of the server.
+
+**The bridge token.** The bridge holds it in place of the client token. The server takes it for `POST /v1/ctap` and `GET /v1/status` only, and it answers `401` to every other request with it. So whoever holds the bridge token and reaches the address of the server gets what a security key gives for a site that the request names: the id of each passkey of that site, a signed login with each one, a new passkey, and a new passkey in place of the one of the same site and user. It gets the secret of no entry, no entry of another kind, and no list of the sites, and it neither locks nor unlocks the server. See [ADR-0008](docs/adr/0008-the-bridge-has-a-token-of-its-own.md).
+
+The server folder has the mode `0700`, and the three files in it have the mode `0600`: `server.key`, `client.token`, and `bridge.token`. A process that runs as the same user can read all three, so the bridge token limits what a leaked token gives, and not what such a process can do.
 
 **A copy of the storage.** It shows the file `vault/meta.age`, one folder for each site, and one file for each entry. So it shows how many sites and entries the vault has, the id of each entry, and the size of each file. The id of a passkey is its credential id. It shows no site name, no entry name, no kind, and no secret. The key of the site hash is in `meta.age`, which is encrypted as every other file.
 
@@ -189,7 +194,7 @@ The command `kessl-server init --no-passphrase` makes a vault with no passphrase
 
 - The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site.
 - The codes, the derived keys, and every recipe of the generator.
-- The HTTP API. A request without the client token gets `401`. A locked server refuses every request for an entry. Every kind goes through every route for an entry.
+- The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server refuses every request for an entry. Every kind goes through every route for an entry.
 - The passkey logic, with CTAP requests that the tests build as a browser does. An independent verifier accepts the signatures of ML-DSA-65, EdDSA, and ES256 passkeys. A passkey gives the same PRF output after a restart, and it signs nothing for another site.
 - The bridge, on a device in memory and against a fake server. A request of several packets reaches the server as one body. An answer of 92 packets comes back complete and in order. A server that is down or does not answer gives the browser an error.
 
@@ -204,7 +209,7 @@ Two more tests need a real machine, and `cargo test` skips them too: the command
 
 - kessl runs on Linux only. The bridge needs `/dev/uhid`, and the server binary seals the server key with `systemd-creds`.
 - An unlocked server asks for no PIN and no touch. See [ADR-0003](docs/adr/0003-an-unlocked-server-answers-without-asking.md).
-- The HTTP of the server has no TLS, and a server has one client token. The server listens on `127.0.0.1` by default.
+- The HTTP of the server has no TLS, and a server has one client token and one bridge token. The server listens on `127.0.0.1` by default.
 - The server answers the requests for entries and the CTAP requests one at a time.
 - The bridge is the only client in this repo. Every other use of an entry is an HTTP request.
 - The security key refuses the reset command, credential management, and every PIN request, and the bridge refuses U2F messages. The HTTP API deletes a passkey.

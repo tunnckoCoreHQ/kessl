@@ -10,7 +10,14 @@ The server has one HTTP API with JSON bodies, under `/v1`. Every client uses it,
 
 ## Authentication
 
-Every request has the header `Authorization: Bearer <client token>`. The middleware `require_client_token` runs before every route, and before the answer for an unknown route. A request without the right token gets `401` with the code `unauthorized`. The server compares the token in constant time. A server has one client token: the file `client.token` that `kessl-server init` wrote.
+Every request has the header `Authorization: Bearer <token>`. A server has two tokens, and `kessl_server::init` makes both. The server binary keeps them in the files `client.token` and `bridge.token` of its folder.
+
+| Token | Good for |
+|-------|----------|
+| The client token | Every request |
+| The bridge token | `POST /v1/ctap` and `GET /v1/status` |
+
+The middleware `require_token` runs before every route, and before the answer for an unknown route. A request with no token, with a wrong token, or with the bridge token on any other request gets `401` with the code `unauthorized`. The constant `BRIDGE_TOKEN_REQUESTS` names the two requests of the bridge token by method and path. So the bridge token gets `401` also for another method on these two paths, and for an unknown route. The server compares each token in constant time. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
 
 ## Routes
 
@@ -83,7 +90,7 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 | `400` | `invalid_length` | A derived key has more than 8160 bytes |
 | `400` | `invalid_recipe` | The generator cannot make the recipe |
 | `400` | `passphrase_needed` | The vault has a passphrase, and the unlock gave none |
-| `401` | `unauthorized` | The request has no right client token |
+| `401` | `unauthorized` | The request has no token that is good for it: no token, a wrong token, or the bridge token on a request that needs the client token |
 | `403` | `wrong_passphrase` | The passphrase of the unlock is wrong |
 | `404` | `not_found` | The vault holds no such entry, or the API has no such route |
 | `405` | `method_not_allowed` | The route does not take this method |
@@ -97,3 +104,4 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 - 2026-12-20: `POST /v1/unlock` takes the passphrase, with the codes `passphrase_needed` and `wrong_passphrase`.
 - 2026-12-20: `POST /v1/ctap` answers `202` with no body when the security key stays silent.
 - 2026-12-20: The message of `bad_request` quotes no value of the body.
+- 2026-12-20: A server has two tokens. The bridge token is good for `POST /v1/ctap` and `GET /v1/status` only.

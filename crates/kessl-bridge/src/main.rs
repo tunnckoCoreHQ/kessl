@@ -26,7 +26,7 @@ struct Flags {
     #[arg(long)]
     server: Option<String>,
 
-    /// The file that holds the client token [default: $XDG_CONFIG_HOME/kessl/<VAULT>/client.token]
+    /// The file that holds the bridge token [default: $XDG_CONFIG_HOME/kessl/<VAULT>/bridge.token]
     #[arg(long)]
     token_file: Option<PathBuf>,
 }
@@ -51,13 +51,13 @@ fn run(flags: Flags) -> Result<Infallible, Box<dyn Error>> {
         Some(file) => file,
         None => default_token_file(&flags.vault)?,
     };
-    let client_token = fs::read_to_string(&token_file).map_err(|error| {
+    let bridge_token = fs::read_to_string(&token_file).map_err(|error| {
         format!(
-            "cannot read the client token in {}: {error}",
+            "cannot read the bridge token in {}: {error}",
             token_file.display()
         )
     })?;
-    let server = Server::new(&address, client_token.trim(), SERVER_TIMEOUT);
+    let server = Server::new(&address, bridge_token.trim(), SERVER_TIMEOUT);
 
     let device = kessl_bridge::make_device(&flags.vault)?;
 
@@ -77,9 +77,9 @@ fn vault_name(text: &str) -> Result<String, &'static str> {
     Ok(text.to_owned())
 }
 
-/// `client.token` in the default folder of the own files of the server of a vault.
+/// `bridge.token` in the default folder of the own files of the server of a vault.
 fn default_token_file(vault: &str) -> Result<PathBuf, Box<dyn Error>> {
-    Ok(vault_folder(vault)?.join("client.token"))
+    Ok(vault_folder(vault)?.join("bridge.token"))
 }
 
 /// The address that the server of a vault wrote to `server.address` when it listened, or the

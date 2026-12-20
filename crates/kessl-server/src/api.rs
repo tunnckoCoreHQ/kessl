@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -16,8 +16,15 @@ use serde_json::error::Category;
 use serde_json::{Value, json};
 
 use crate::passkey::Passkey;
-use crate::server::{Error, Locked, Server, Unlocked};
+use crate::server::{Error, Locked, Server, Token, Unlocked};
 use crate::session;
+
+const STATUS_ROUTE: &str = "/v1/status";
+const CTAP_ROUTE: &str = "/v1/ctap";
+
+/// The requests that the bridge token is good for. Every other request needs the client token.
+const BRIDGE_TOKEN_REQUESTS: [(Method, &str); 2] =
+    [(Method::POST, CTAP_ROUTE), (Method::GET, STATUS_ROUTE)];
 
 /// An error of the API: a status, and the JSON `{"error": "<code>", "message": "<text>"}`.
 pub(crate) struct ApiError {
@@ -98,10 +105,10 @@ struct Derivation {
 }
 
 pub(crate) fn router(server: Server) -> Router {
-    let client_token = middleware::from_fn_with_state(server.clone(), require_client_token);
+    let token = middleware::from_fn_with_state(server.clone(), require_token);
 
     Router::new()
-        .route("/v1/status", get(status))
+        .route(STATUS_ROUTE, get(status))
         .route("/v1/lock", post(lock))
         .route("/v1/unlock", post(unlock))
         .route("/v1/entries", get(list_entries).post(add_entry))
@@ -112,33 +119,39 @@ pub(crate) fn router(server: Server) -> Router {
         .route("/v1/entries/{site}/{id}/code", post(next_code))
         .route("/v1/entries/{site}/{id}/derive", post(derive_key))
         .route("/v1/generate", post(generate))
-        .route("/v1/ctap", post(ctap))
+        .route(CTAP_ROUTE, post(ctap))
         .fallback(no_such_route)
         .method_not_allowed_fallback(no_such_method)
-        .layer(client_token)
+        .layer(token)
         .with_state(server)
 }
 
-async fn require_client_token(
-    State(server): State<Server>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let token = request
+/// Lets a request through when it sent a token that is good for it: the client token for every
+/// request, and the bridge token for the requests in `BRIDGE_TOKEN_REQUESTS`.
+async fn require_token(State(server): State<Server>, request: Request, next: Next) -> Response {
+    let sent = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
 
-    match token {
-        Some(token) if server.knows_client(token) => next.run(request).await,
-        _ => ApiError::new(
+    let allowed = match sent.and_then(|sent| server.which_token(sent)) {
+        Some(Token::Client) => true,
+        Some(Token::Bridge) => BRIDGE_TOKEN_REQUESTS
+            .iter()
+            .any(|(method, path)| method == request.method() && *path == request.uri().path()),
+        None => false,
+    };
+    if !allowed {
+        return ApiError::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
-            "the request has no right client token",
+            "the request has no token that is good for it",
         )
-        .into_response(),
+        .into_response();
     }
+
+    next.run(request).await
 }
 
 async fn no_such_route() -> ApiError {
