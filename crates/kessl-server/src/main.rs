@@ -16,11 +16,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
+use kessl_core::settings::{Environment, Machine, Program, Setting};
+use kessl_core::vault::{KeyPair, Storage, Vault};
 use kessl_server::{
     Client, ClientAccess, Clients, Clock, KeyProtection, Opener, Prompt, Server, Via,
 };
-use kessl_settings::{Environment, Machine, Program, Setting};
-use kessl_vault::{KeyPair, Storage, Vault};
 use qrcode::render::unicode::Dense1x2;
 use tokio::net::{TcpListener, UnixListener};
 use zeroize::Zeroizing;
@@ -46,14 +46,14 @@ enum Commands {
     /// Make a vault, seal the server key, and print the recovery key once
     ///
     /// The PIN comes from $KESSL_PIN, else from a prompt without echo that asks twice.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     Init(Flags),
     /// Listen, and make the vault first when there is none yet
     ///
     /// A new vault takes its PIN as `init` does, and the server starts unlocked. A server with a
     /// vault starts locked, unless $KESSL_PIN holds the PIN. A locked server asks for the PIN
     /// with the pinentry program when a request needs an entry.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     Run {
         #[command(flatten)]
         flags: Flags,
@@ -71,12 +71,12 @@ enum Commands {
     ///
     /// The command makes no vault. Give the recipient to the command `add-server` of a server
     /// that holds the vault. The PIN of the new server key comes as `init` takes it.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     Join(Flags),
     /// Give the server key of another server a slot in every file of the vault
     ///
     /// The PIN of this server comes from $KESSL_PIN, else from a prompt without echo.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     AddServer {
         #[command(flatten)]
         flags: Flags,
@@ -91,7 +91,7 @@ enum Commands {
     /// without echo. The new PIN comes from $KESSL_NEW_PIN, else from a prompt without echo that
     /// asks twice. The command prints the recipient of the new server key first. Stop the server
     /// of this vault first.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     Recover {
         #[command(flatten)]
         flags: Flags,
@@ -105,20 +105,20 @@ enum Commands {
     /// The PIN comes from $KESSL_PIN, else from a prompt without echo. The new PIN comes from
     /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice. The command prints the
     /// recipient of the new server key first. Stop the server of this vault first.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     Rotate(Flags),
     /// Change the PIN of the vault
     ///
     /// The PIN comes from $KESSL_PIN, else from a prompt without echo. The new PIN comes from
     /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     Pin(Flags),
     /// Copy the files of the vault both ways between its storage and another storage
     ///
     /// Of two files of one entry, the one with the later time inside wins, and a delete mark
     /// wins over an entry of the same time. The PIN of this server comes from $KESSL_PIN, else
     /// from a prompt without echo.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     Copy {
         #[command(flatten)]
         flags: Flags,
@@ -131,7 +131,7 @@ enum Commands {
     ///
     /// With no command, it prints one line for each client: its id, its name, its access, and
     /// `paired` or `waiting`. A running server takes each change at once.
-    #[command(after_help = kessl_settings::HELP)]
+    #[command(after_help = kessl_core::settings::HELP)]
     Clients {
         #[command(flatten)]
         flags: Flags,
@@ -187,7 +187,7 @@ impl Flags {
     fn settings(
         self,
         of_the_command: Vec<(Setting, Option<String>)>,
-    ) -> Result<Machine, kessl_settings::Error> {
+    ) -> Result<Machine, kessl_core::settings::Error> {
         let of_every_command = [
             (Setting::Vault, self.vault),
             (Setting::Dir, self.dir),
@@ -296,7 +296,7 @@ async fn run(
     let pinentry = PathBuf::from(settings.get(Setting::Pinentry)?.text);
     let listen: Option<SocketAddr> = match settings.get(Setting::Listen) {
         Ok(address) => Some(address.parse()?),
-        Err(kessl_settings::Error::OnlySocket) => None,
+        Err(kessl_core::settings::Error::OnlySocket) => None,
         Err(error) => return Err(error.into()),
     };
     let socket = settings.socket()?;
@@ -398,7 +398,7 @@ async fn clients(flags: Flags, command: Option<ClientsCommand>) -> Result<(), Bo
 
                     format!("http://{listen}")
                 }
-                (None, Err(kessl_settings::Error::OnlySocket)) => {
+                (None, Err(kessl_core::settings::Error::OnlySocket)) => {
                     let reason = "the server listens only on its socket, and a client on this \
                         machine pairs itself there: give `--address` with an address that the \
                         new client reaches";
@@ -613,7 +613,7 @@ async fn copy(flags: Flags, other: &str) -> Result<(), Box<dyn Error>> {
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     let storage = open_storage(&settings)?;
-    let other = kessl_vault::storage_from_url(other, std::env::vars())?;
+    let other = kessl_core::vault::storage_from_url(other, std::env::vars())?;
     let server_key = open_server_key(&dir)?;
 
     let vault: Vault = Vault::open(storage, &server_key).await?;
@@ -768,10 +768,11 @@ fn secret_from_input(prompt: &str, name: &str) -> Result<Zeroizing<String>, Box<
     Ok(Zeroizing::new(secret.to_owned()))
 }
 
-fn open_storage(settings: &Machine) -> Result<Storage, kessl_settings::Error> {
+fn open_storage(settings: &Machine) -> Result<Storage, kessl_core::settings::Error> {
     let url = settings.get(Setting::Store)?;
 
-    kessl_vault::storage_from_url(&url.text, std::env::vars()).map_err(|error| url.refused(error))
+    kessl_core::vault::storage_from_url(&url.text, std::env::vars())
+        .map_err(|error| url.refused(error))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {

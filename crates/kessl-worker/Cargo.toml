@@ -11,8 +11,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+kessl-core = { path = "../kessl-core" }
 kessl-server = { path = "../kessl-server" }
-kessl-vault = { path = "../kessl-vault" }
 
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false }

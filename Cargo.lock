@@ -1615,8 +1615,7 @@ name = "kessl-bridge"
 version = "0.0.0"
 dependencies = [
  "clap",
- "kessl-client",
- "kessl-settings",
+ "kessl-core",
  "serde_json",
  "soft-fido2-transport",
  "tempfile",
@@ -1630,8 +1629,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "humantime",
- "kessl-client",
- "kessl-settings",
+ "kessl-core",
  "percent-encoding",
  "qrcode",
  "rpassword",
@@ -1641,16 +1639,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "kessl-client"
+name = "kessl-core"
 version = "0.0.0"
 dependencies = [
- "kessl-settings",
+ "age",
+ "async-trait",
+ "base64",
+ "bip39",
+ "diceware_wordlists",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hex",
+ "hkdf",
+ "hmac",
+ "object_store",
+ "rand",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tiny_http",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "totp-rs",
  "ureq",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1665,9 +1681,7 @@ dependencies = [
  "hex",
  "humantime",
  "kessl-bridge",
- "kessl-client",
- "kessl-settings",
- "kessl-vault",
+ "kessl-core",
  "object_store",
  "percent-encoding",
  "qrcode",
@@ -1688,44 +1702,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kessl-settings"
-version = "0.0.0"
-dependencies = [
- "tempfile",
- "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
- "url",
-]
-
-[[package]]
-name = "kessl-vault"
-version = "0.0.0"
-dependencies = [
- "age",
- "async-trait",
- "base64",
- "bip39",
- "diceware_wordlists",
- "futures-util",
- "getrandom 0.4.4",
- "hex",
- "hkdf",
- "hmac",
- "object_store",
- "rand",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "totp-rs",
- "url",
- "uuid",
- "zeroize",
-]
-
-[[package]]
 name = "kessl-worker"
 version = "0.0.0"
 dependencies = [
@@ -1735,8 +1711,8 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
+ "kessl-core",
  "kessl-server",
- "kessl-vault",
  "object_store",
  "serde_json",
  "soft-fido2-crypto",

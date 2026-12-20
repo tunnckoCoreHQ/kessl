@@ -144,7 +144,7 @@ An unlock of a locked server also starts the idle time. Every other request leav
 
 ## Error Handling
 
-An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiError` makes it. The codes of the vault come from `kessl_vault::Error` in `crates/kessl-vault/src/error.rs`.
+An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiError` makes it. The codes of the vault come from `kessl_core::vault::Error` in `crates/kessl-core/src/vault/error.rs`.
 
 The message of `bad_request` quotes no value of the body, because a body can hold a secret or the PIN. The function `read_json` gives the line and the column of a value that the route does not take, and it names a field that is missing.
 

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use kessl_client::Address;
+use kessl_core::client::Address;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 

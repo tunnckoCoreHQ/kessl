@@ -188,7 +188,7 @@ struct Machine {
 impl Machine {
     /// A locked server on a new vault, with the prompt and the clock of the test.
     async fn with_a_vault(pin: Option<&str>) -> Self {
-        let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+        let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
         let made = kessl_server::init(storage.clone(), &Plain, pin)
             .await
             .unwrap();

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use futures_util::TryStreamExt;
-use kessl_vault::Storage;
+use kessl_core::vault::Storage;
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStoreExt, PutMode, UpdateVersion};
 use serde::{Deserialize, Serialize};

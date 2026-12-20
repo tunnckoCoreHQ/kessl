@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use kessl_bridge::{Device, Server};
-use kessl_client::Address;
+use kessl_core::client::Address;
 use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
 
 /// A device in memory: the test gives it the packets of the browser, and it gives the test the

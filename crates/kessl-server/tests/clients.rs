@@ -10,8 +10,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use futures_util::TryStreamExt;
+use kessl_core::vault::Storage;
 use kessl_server::{ClientAccess, Clients, Clock, KeyProtection, Server, Via};
-use kessl_vault::Storage;
 use object_store::{ObjectMeta, ObjectStoreExt};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -62,7 +62,7 @@ struct Machine {
 
 impl Machine {
     async fn init() -> Self {
-        let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+        let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
         let made = kessl_server::init(storage.clone(), &Plain, None)
             .await
             .unwrap();

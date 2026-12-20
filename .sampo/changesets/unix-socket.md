@@ -1,10 +1,8 @@
 ---
 cargo/kessl-bridge: patch
-cargo/kessl-client: patch
 cargo/kessl-cli: patch
+cargo/kessl-core: patch
 cargo/kessl-server: patch
-cargo/kessl-settings: patch
-cargo/kessl-vault: patch
 cargo/kessl-worker: patch
 ---
 

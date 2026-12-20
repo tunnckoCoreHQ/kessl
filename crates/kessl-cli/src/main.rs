@@ -16,8 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kessl_client::{Address, Pairing};
-use kessl_settings::{Environment, Machine, Program, Setting, Source};
+use kessl_core::client::{Address, Pairing};
+use kessl_core::settings::{Environment, Machine, Program, Setting, Source};
 use qrcode::render::unicode::Dense1x2;
 use serde_json::{Value, json};
 
@@ -28,7 +28,7 @@ const PIN_VARIABLE: &str = "KESSL_PIN";
 
 /// The client of kessl: it asks a running server, and every command works in a pipe
 #[derive(Parser)]
-#[command(name = "kessl", version, about, after_help = kessl_settings::HELP)]
+#[command(name = "kessl", version, about, after_help = kessl_core::settings::HELP)]
 struct Cli {
     /// Answer with JSON, and report an error as JSON
     #[arg(long, global = true)]
@@ -354,7 +354,7 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
     }
 }
 
-fn which_vault(vault: &kessl_settings::Value) -> Answer {
+fn which_vault(vault: &kessl_core::settings::Value) -> Answer {
     let (source, file) = source_as_json(&vault.source);
 
     Answer {
@@ -447,9 +447,9 @@ fn source_as_json(source: &Source) -> (&'static str, Option<&std::path::Path>) {
 /// Pairs this client: sends the pairing code of the URL to its server, and keeps the address of
 /// the server and the client token under the vault name.
 fn pair(url: &str, vault: &str) -> Result<Answer, Failure> {
-    let file = kessl_client::pairing_file(settings::PROGRAM, vault)?;
+    let file = kessl_core::client::pairing_file(settings::PROGRAM, vault)?;
 
-    let pairing = kessl_client::pair(url, TIMEOUT)?;
+    let pairing = kessl_core::client::pair(url, TIMEOUT)?;
     pairing.write(&file)?;
 
     Ok(Answer {
@@ -517,7 +517,7 @@ fn add_client(
     let mut client = server.request(Send::Post(Some(&body)), "/v1/clients")?;
 
     let code = client["code"].as_str().unwrap_or_default();
-    let url = kessl_client::pairing_url(&address, code);
+    let url = kessl_core::client::pairing_url(&address, code);
     client["url"] = json!(url);
 
     if io::stderr().is_terminal() {

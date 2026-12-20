@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kessl_bridge::{Device, Server};
-use kessl_client::Address;
-use kessl_settings::{Program, Setting};
+use kessl_core::client::Address;
+use kessl_core::settings::{Program, Setting};
 use soft_fido2_transport::ctaphid::BROADCAST_CID;
 use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
 

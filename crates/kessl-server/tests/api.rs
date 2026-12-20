@@ -8,8 +8,8 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
+use kessl_core::vault::{KeyPair, Storage, Vault};
 use kessl_server::{ClientAccess, Clients, Clock, Error, KeyProtection, Opener, Server, Via};
-use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -76,7 +76,7 @@ impl Machine {
     }
 
     async fn init_with(pin: Option<&str>) -> Self {
-        let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+        let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
         let made = kessl_server::init(storage.clone(), &Plain, pin)
             .await
             .unwrap();
@@ -931,7 +931,7 @@ async fn a_vault_with_a_pin_unlocks_only_with_the_pin() {
 
 #[tokio::test]
 async fn a_pin_under_4_characters_makes_no_vault() {
-    let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
 
     let short = kessl_server::init(storage.clone(), &Plain, Some("äöü")).await;
     assert!(matches!(short, Err(Error::ShortPin)));
@@ -1249,7 +1249,7 @@ async fn a_second_server_serves_the_vault_after_the_first_gives_its_server_key_a
     let unlocked = no_slot.unlock(None).await;
     assert!(matches!(
         unlocked,
-        Err(kessl_server::Error::Vault(kessl_vault::Error::NoSlot))
+        Err(kessl_server::Error::Vault(kessl_core::vault::Error::NoSlot))
     ));
 
     add_server(&first, &joined.recipient).await;
@@ -1324,7 +1324,7 @@ fn recovery(text: &str) -> Opener {
 
 #[tokio::test]
 async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_nothing() {
-    let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
     let made = kessl_server::init(storage.clone(), &Plain, None)
         .await
         .unwrap();
@@ -1376,7 +1376,7 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
     let (shut_out, _) = old.server(None);
     assert!(matches!(
         shut_out.unlock(None).await,
-        Err(Error::Vault(kessl_vault::Error::NoSlot))
+        Err(Error::Vault(kessl_core::vault::Error::NoSlot))
     ));
 
     let rotated_key = KeyPair::generate();
@@ -1397,7 +1397,7 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
     let (shut_out, _) = recovered.server(None);
     assert!(matches!(
         shut_out.unlock(Some(PIN)).await,
-        Err(Error::Vault(kessl_vault::Error::NoSlot))
+        Err(Error::Vault(kessl_core::vault::Error::NoSlot))
     ));
 }
 
@@ -1418,7 +1418,7 @@ async fn a_text_that_is_no_recovery_key_of_the_vault_recovers_nothing() {
 
     assert!(matches!(
         wrong_key,
-        Err(Error::Vault(kessl_vault::Error::NoSlot))
+        Err(Error::Vault(kessl_core::vault::Error::NoSlot))
     ));
     assert_eq!(machine.run().await.get("/v1/entries").await.1, json!([]));
 }

@@ -5,8 +5,8 @@ name: CI
 #
 #   check    fmt and clippy on the workspace.
 #   test     every test. No test needs /dev/uhid or a TPM.
-#   wasm     the vault crate, the library of the server, the Worker, and the
-#            settings crate compile for WebAssembly. See docs/webassembly.md.
+#   wasm     the crate kessl-core, the library of the server, and the Worker
+#            compile for WebAssembly. See docs/webassembly.md.
 #
 # The workflow release.yml calls this one on a push to master, so a release
 # waits for these three jobs on its own commit.
@@ -86,8 +86,7 @@ jobs:
         with:
           cache: wasm
       - run: rustup target add wasm32-unknown-unknown
-      - run: cargo check -p kessl-vault --target wasm32-unknown-unknown
-      - run: cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
+      - run: cargo check -p kessl-core --target wasm32-unknown-unknown
+      - run: cargo check -p kessl-core --target wasm32-unknown-unknown --features s3
       - run: cargo check -p kessl-server --lib --target wasm32-unknown-unknown
       - run: cargo check -p kessl-worker --target wasm32-unknown-unknown
-      - run: cargo check -p kessl-settings --target wasm32-unknown-unknown
