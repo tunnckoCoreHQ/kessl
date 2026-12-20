@@ -1,34 +1,28 @@
 ---
 name: kessl
-description: Get a service key of your own for the user's kessl vault, then read and store secrets with it through pipes. Use when a task needs a secret from the user's kessl vault, such as a password, an API key, or a login code, or must store a secret there.
+description: Read, add, and update secrets in the user's kessl vault with the CLI. Use when a task needs a password, an API key, a login code, or another secret from kessl, or must store one there.
 ---
 
 # kessl
 
-The user keeps secrets in a kessl vault on their own server, and the CLI asks the server for them. You reach the vault with a service key of your own, with the access `read`, or `write`, which also reads. Run `kessl --help` for the commands and the help of each one. When a command fails, read the reason that the CLI prints. Then fix the command, or tell the user the reason and stop.
+kessl is a vault for passkeys and secrets that the user hosts on their own server. The server holds the vault and answers requests. The CLI asks the server for entries and opens none itself. Each entry has a site, a name, and a secret of one kind, such as a password with a username, an API key, a note, a TOTP key, a passkey, or a seed. An entry is named `<site>/<name>`. The server also makes the next code of a TOTP entry, a key derived from a seed, and new random secrets. It signs with a passkey and never gives out the private key of the passkey.
 
-Every secret stays in a pipe. It goes from the output of one command into the input of the next, or into a file of mode 600 that only you read. A secret never reaches the conversation, a log, or a command argument. Your service key is a secret too, and the PIN goes from the user to kessl, never through you.
+You reach the vault with a service key. The user makes each service key for one agent and one vault, with the access read only, or read and write. The CLI takes the key only from the variable `KESSL_SERVICE_KEY`. Run `kessl --help` for the commands. When a command fails, read the reason that the CLI prints.
 
-## 1. Use your service key
+Every secret stays in a pipe. It goes from the output of the CLI into the command that needs it, or from the command that makes it into the CLI. A secret never goes into the conversation, a log, or a command argument, and the service key is a secret too. A pipe is done when every command in it succeeds and no secret shows in your output.
 
-The CLI takes a service key only from the variable `KESSL_SERVICE_KEY`. Use the key in it when the user set it for you. Else use the key in your key file from an earlier run. Set the variable from the file in each command of the CLI, so the key reaches no other program. Keep one key file for each vault, at the same path on every run, such as `~/.config/kessl-agents/<agent>/<vault>.key`, where `<agent>` is your own short name and `<vault>` is the vault that the CLI says it uses.
+## Take the branch that fits
 
-The step is done when a command of the CLI succeeds with the key. When you have no key, or the CLI refuses it, go to step 2. The CLI refuses a key that the user removed, a key of another vault, and a key with the access `read` for a command that stores.
+**You have a service key.** It is in `KESSL_SERVICE_KEY`, or in the place where you stored it. Set the variable from that place for each command of the CLI.
 
-## 2. Ask for a key of your own
+**You have no service key.** Ask the user to make one for you, and guide them. Start with one or two lines that say a key has one of two accesses, read only or read and write, and that the user picks. A user who sets up an agent most likely wants read and write. Pick the place where you will store the key, such as a file that only you read. Then give the user the command for a new service key from `kessl --help`, with the access they picked, a name such as your own name and the machine, and its output sent into your place. The command makes a read-only key unless it asks for write. When the vault has a PIN, kessl asks the user for it to confirm the key. The CLI prints the key once, into your place, so the key never passes through the conversation.
 
-1. Pick the smallest access: `read`, or `write` only when the task adds, changes, or removes an entry.
-2. Name the key after yourself and this machine, such as `claude-code@laptop`, so the user knows it in their list of keys.
-3. Tell the user in one line that kessl asks them for the PIN now to give you this key with this access, and that they can refuse.
-4. Ask for the key with the CLI, with `KESSL_SERVICE_KEY` unset and an empty standard input. A service key cannot make another key. When the vault has a PIN, kessl asks the user for it, and the CLI waits up to two minutes for the answer.
-5. The CLI prints the key once. Send it straight into a new key file, and keep the file only when the command succeeds.
+**The CLI refuses your key.** The user removed the key, the key opens another vault, or the key is read only and the command writes. Tell the user, and ask for a new key as in the branch above.
 
-When the CLI fails because the standard input holds no PIN, the server has no prompt of its own. Ask the user to run the same command in their terminal, with its output into your key file. When the user refuses, take it as their answer, and ask again only when the user says so.
+**The CLI cannot reach the server.** The server runs on another machine, or it does not run. Ask the user to start the server, or to give you its address. Then give the address to the CLI as `kessl --help` says.
 
-The step is done when your key file holds the new key and step 1 passes with it.
+**You read a secret.** Pipe it from the CLI into the command that needs it. The CLI ends a secret that it prints with one line end, so strip it when the command takes the exact bytes. An answer as JSON holds the secret too, so keep only the field you need, such as the username, in the pipe.
 
-## 3. Read and store secrets
+**You add an entry.** Pipe the secret into the CLI from the command that makes it. The CLI can also get a random secret from the server for that. The CLI drops one line end from a secret that it reads.
 
-To read a secret, pipe the output of the CLI into the command that needs it. To store a secret, pipe it into the CLI from the command that makes it. The CLI ends each secret that it prints with one line end, and it drops one line end from each secret that it reads. An answer as JSON holds the secret too, so keep only the field you need in the pipe.
-
-The step is done when every command of each pipe succeeds and no secret shows in your output.
+**You update an entry.** Replace its secret in place. A new entry with a name that its site already has is a second entry, not an update.
