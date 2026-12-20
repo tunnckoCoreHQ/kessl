@@ -1,61 +1,53 @@
 ---
 name: kessl
-description: Read, store, and generate secrets with the `kessl` command-line client of a kessl vault. Use when a task needs a password, an API key, a TOTP code, or a derived key, or when it must store a new secret.
+description: Get secrets from the owner's kessl vault and store new ones, with a service key of your own. Use when a task needs a password, an API key, a token, or a login code, or must store a secret.
 ---
 
 # kessl
 
-`kessl` asks a running kessl server for secrets. Only `kessl unlock` may prompt, for the PIN. A locked server can ask its owner for the PIN in a window of its own, so a command can wait two minutes. A secret comes in on the standard input, and a value goes out on the standard output alone.
+The client `kessl` asks the owner's kessl server for secrets. You use it with a **service key**: a key of your own, with a name and an access, that works with no owner there. Set it up once with steps 1 and 2, then use it for every secret with step 3. For the exact commands and flags, read `kessl --help` and `kessl <command> --help`.
 
-## Rules
+Your **key file** holds your service key: `${XDG_CONFIG_HOME:-$HOME/.config}/kessl-agent/<vault>/service-key`, where `<vault>` is the first field that `kessl vault` prints. A service key works only with the server of the vault that made it, so each vault has its own key file.
 
-- Never print a secret into the conversation, a log, or a file. Pipe it to the command that needs it: `kessl show example.com/alice | some-command --password-stdin`.
-- The service key in `KESSL_SERVICE_KEY` is a secret too. Never print it, and never pass it to another command.
-- Never put a secret in the arguments of a command. `add` and `set` read it from the standard input.
-- Check the exit code of every command, and stop on a code that the table below tells you to stop on.
-- Use `--json` when you need more than one field. An error with `--json` is `{"error", "message"}` on the standard error.
+## 1. Find your service key
 
-## Commands
+Your service key is in the variable `KESSL_SERVICE_KEY` when the owner set it for you, else in your key file. Run `kessl status` with that key in `KESSL_SERVICE_KEY`, as step 3 shows.
 
-An entry is named `<site>/<name>`.
+- Exit code `0`: done. The key works. Go to step 3 when a task needs a secret.
+- No key, or exit code `6`: you have no service key that works. The owner removed it, or it no longer opens the vault. Go to step 2.
+- Exit code `7`: no server answers. Ask the owner to start the server, then run this step again.
 
-| Task | Command |
-|------|---------|
-| See if the server is locked | `kessl status` prints `locked` or `unlocked` as its first field. A tab and the time until the idle lock can follow, and the command `kessl status \| cut -f1` gives the first field alone. |
-| List the entries of a site | `kessl ls example.com` prints `<site>/<name>`, the kind, and the id, with tabs between |
-| Read a secret | `kessl show example.com/alice` |
-| Read every field, such as the username | `kessl show example.com/alice --json` |
-| Store a new password | `kessl gen \| kessl add example.com/alice --username alice` prints the id |
-| Store another kind | `printf %s "$text" \| kessl add example.com/todo --kind note`. The kinds are `password`, `note`, `api_key`, `totp`, `hotp`, `seed`, and `passkey`. |
-| Store a full secret | `kessl add example.com/otp --json` with the JSON of the secret on the standard input |
-| Replace a secret | `kessl gen \| kessl set example.com/alice` |
-| Remove an entry | `kessl rm example.com/alice` |
-| Get a login code | `kessl code example.com/otp` for a `totp` or `hotp` entry |
-| Get a derived key | `kessl derive example.com/seed <context> --length 32` prints hex. The same context always gives the same key. |
-| Make a random secret | `kessl gen`, with `--recipe characters`, `pronounceable`, `mask`, `phrase`, `bip39`, or `uuid`. Run `kessl gen --help` for the flags of each recipe. |
-| See which vault you use | `kessl vault` prints the vault name and where it comes from |
+## 2. Get a service key
 
-## With a service key
+Make a service key for yourself with the command `kessl service-key`. Its `--help` gives the arguments.
 
-When the variable `KESSL_SERVICE_KEY` is set, `kessl` sends that service key and needs no owner. The commands for entries work while the server is locked, and no command prompts.
+- **Name**: what you are and where you run, such as `claude-code@laptop`. The owner sees this name in the list of service keys and removes a key by it.
+- **Access**: `read`. Ask for `write` only when your tasks must store or change secrets.
+- Run the command with `KESSL_SERVICE_KEY` unset. The command needs your own paired client, and the server refuses it to a service key with exit code `6`.
+- Make the folder of your key file, and send the output of the command straight into the key file, both under `umask 077`, so only you can read them. The server shows the key in this one answer and never again.
 
-- `kessl status` can print `locked`. Continue: a service key does not need an unlocked server.
-- A service key with the access `read` gives `status`, `ls`, `show`, `code`, `derive`, and `gen`. The access `write` adds `add`, `set`, and `rm`.
-- Do not run `kessl lock`, `kessl unlock`, or `kessl service-key`. A service key gives none of them, and each one fails with the exit code `6`.
+Before you run it, tell the owner in one line what to expect, such as: "I am making a kessl service key named claude-code@laptop with read access. If kessl asks for your PIN, type it to confirm." The server can show its prompt for the PIN on the screen of its machine, and the command waits up to two minutes for the owner. When the server needs no PIN, the key comes at once with no prompt.
 
-## Exit codes
+Done: the command exits with `0`, and step 1 passes with your new key file.
 
-| Code | Meaning | What to do |
-|------|---------|------------|
-| `0` | Done | Continue |
-| `1` | Another failure, such as an entry of the wrong kind | Read the error and fix the command |
-| `2` | Wrong arguments, or no secret on the standard input | Fix the command |
-| `3` | No such entry | Run `kessl ls <site>` to see the names |
-| `4` | More than one entry of the site has the name | The error lists the ids. Use `<site>/<id>`. |
-| `5` | The server is locked, it showed no prompt or its owner gave the prompt no PIN, and you have no service key. It locks itself after its idle time with no use of an entry, so this code can come in the middle of a task. | Stop and ask the user. Do not run `kessl unlock` unless the user asked for it. |
-| `6` | This client is not paired with the server, or the owner removed it. With a service key: the owner removed it, or its access does not give the command. | Stop and ask the user. Do not run `kessl pair` unless the user gave you a pairing URL for it. |
-| `7` | No server answers, or the client has no runtime folder for the socket | Stop and ask the user to start `kessl-server run` |
+- Exit code `5`: no PIN reached the server. The owner canceled the prompt, or the server can show no prompt. Ask the owner, and run the command again when the owner is ready. After a cancel, the server shows no new prompt for 30 seconds.
+- Exit code `6` with `KESSL_SERVICE_KEY` unset: your client is not paired with the server, or the owner removed it. Ask the owner for a pairing URL, and pair with `kessl pair`.
+- Exit code `1` with "a service key already has this name": choose another name.
 
-## Which vault
+## 3. Use a secret
 
-The vault comes from `--vault`, then the variable `KESSL_VAULT`, then a file `.kessl` in the current folder or a folder above it, then `default`. Run `kessl vault` before you store a secret in a project that you do not know. Do not create or change a `.kessl` file unless the user asked for it.
+Run `kessl` with your service key in `KESSL_SERVICE_KEY` for that one command. A secret goes from `kessl` through a pipe into the command that needs it, and a new secret goes into `kessl` on its standard input:
+
+```sh
+key_file="${XDG_CONFIG_HOME:-$HOME/.config}/kessl-agent/$(kessl vault | cut -f1)/service-key"
+KESSL_SERVICE_KEY="$(cat "$key_file")" kessl show example.com/alice | some-command --password-stdin
+```
+
+Keep every secret, and the service key, out of the conversation, logs, files, and the arguments of a command. A secret lives only in the pipe between `kessl` and the command that uses it.
+
+Done: the command that needed the secret ran, and no secret showed in your output.
+
+- Exit code `3`: the vault has no such entry. Entry names are `<site>/<name>`: list the entries of the site and use the right name.
+- Exit code `4`: more than one entry of the site has the name. The error lists the ids: use `<site>/<id>`.
+- Exit code `6`: the access of your key does not give the command, such as a store with `read`, or the owner removed the key. For a store, go to step 2 with `write`, then remove your old key with `kessl service-key`, also with `KESSL_SERVICE_KEY` unset. Else go to step 1.
+- Exit code `7`: no server answers. Ask the owner to start the server.
