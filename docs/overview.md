@@ -18,6 +18,7 @@ kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` an
 | HTTP server | `axum` 0.8 on `tokio` |
 | Passkeys | `soft-fido2-ctap` 0.21 and `soft-fido2-transport` 0.21 |
 | Protection of the server key | `systemd-creds --user`, with the TPM of the machine |
+| Prompt for the PIN | A `pinentry` program |
 | CI | Depot CI, `.depot/workflows/ci.yml` |
 | Releases | Sampo 0.26 with changesets, `.sampo/config.toml`. A release is a GitHub release with binaries, and no crate goes to crates.io. See [development.md](development.md). |
 
@@ -37,6 +38,7 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - **Locked** and **unlocked**: the two states of a server. See [GLOSSARY.md](../GLOSSARY.md).
 - **PIN**: the secret that the owner gives to unlock a server. See [GLOSSARY.md](../GLOSSARY.md).
 - **Idle lock**: the lock that a server gives itself when its idle time is over. See [GLOSSARY.md](../GLOSSARY.md).
+- **Prompt**: what a host shows to the owner to get the PIN, when a request needs an entry and the server is locked. See [GLOSSARY.md](../GLOSSARY.md).
 - **Bridge**: the client that the computer sees as a security key. See [GLOSSARY.md](../GLOSSARY.md).
 - **Client token** and **bridge token**: the two secrets that a server takes with a request. The bridge token is good only for the requests of a security key and for the state of the server. See [GLOSSARY.md](../GLOSSARY.md).
 
@@ -45,13 +47,13 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 | Entry Point | File | Purpose |
 |------------|------|---------|
 | `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, writes the two tokens, and prints the recovery key once |
-| `kessl-server run` | `crates/kessl-server/src/main.rs` | Listens. With no vault, it makes one first and starts unlocked. With a vault, it starts locked. | An unlocked server locks itself after its idle time.
+| `kessl-server run` | `crates/kessl-server/src/main.rs` | Listens. With no vault, it makes one first and starts unlocked. With a vault, it starts locked, and it asks for the PIN with a pinentry program when a request needs an entry. An unlocked server locks itself after its idle time. |
 | `kessl-server join` | `crates/kessl-server/src/main.rs` | Makes the server key and the two tokens of a second server, with no vault, and prints its recipient |
 | `kessl-server add-server` | `crates/kessl-server/src/main.rs` | Gives the server key of another server a slot in every file of the vault |
 | `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
-| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `join`, `open_server_key`, `check_pin`, `Tokens`, `KeyProtection`, `Clock`, and the module `passkey` |
+| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `join`, `open_server_key`, `check_pin`, `Tokens`, `KeyProtection`, `Clock`, `Prompt`, `Answer`, and the module `passkey` |
 | `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `Storage`, `Recipe`, and `generate` |
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 
@@ -68,3 +70,4 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - 2026-12-20: Added the idle lock.
 - 2026-12-20: Added the releases to the stack.
 - 2026-12-20: Added the second server: the commands `join` and `add-server`, and the recipient.
+- 2026-12-20: Added the prompt: a locked server asks its owner for the PIN.

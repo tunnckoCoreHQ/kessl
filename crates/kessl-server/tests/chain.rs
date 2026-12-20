@@ -27,6 +27,7 @@ const CTAPHID_CANCEL: u8 = 0x11;
 const CTAPHID_KEEPALIVE: u8 = 0x3b;
 const BROADCAST_CHANNEL: [u8; 4] = [0xff; 4];
 const CAPABILITY_CBOR: u8 = 0x04;
+const PROCESSING: u8 = 0x01;
 const USER_PRESENCE_NEEDED: u8 = 0x02;
 
 const MAKE_CREDENTIAL: u8 = 0x01;
@@ -44,7 +45,7 @@ const CLIENT_DATA_HASH: [u8; 32] = [0x11; 32];
 const PRF_INPUT: &[u8] = b"the PRF input of the website";
 
 /// The same timeout as the binary of the bridge.
-const SERVER_TIMEOUT: Duration = Duration::from_secs(10);
+const SERVER_TIMEOUT: Duration = Duration::from_secs(120);
 const WAIT: Duration = Duration::from_secs(20);
 
 fn int(value: i128) -> Value {
@@ -111,15 +112,22 @@ impl Drop for Running {
     }
 }
 
-/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM. The tests run at
-/// the same time, so they write the script once and share it.
+/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM, and with a
+/// `pinentry` that shows no prompt, so a test shows none on the screen of this machine. The tests
+/// run at the same time, so they write the scripts once and share them.
 static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("chain-no-key-protection");
     fs::create_dir_all(&folder).unwrap();
 
-    let script = folder.join("systemd-creds");
-    fs::write(&script, "#!/bin/sh\nexec cat\n").unwrap();
-    fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
+    let programs = [
+        ("systemd-creds", "#!/bin/sh\nexec cat\n"),
+        ("pinentry", "#!/bin/sh\nexit 1\n"),
+    ];
+    for (program, script) in programs {
+        let file = folder.join(program);
+        fs::write(&file, script).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o755)).unwrap();
+    }
 
     folder
 });
@@ -412,7 +420,13 @@ impl Chromium {
     fn exchange(&self, channel: [u8; 4], command: u8, data: &[u8]) -> Vec<u8> {
         self.send(channel, command, data);
 
-        let first = self.receive_packet();
+        // While the server works for more than 100 milliseconds, the bridge writes keepalive
+        // packets with the status "processing" before the answer.
+        let processing = packets_of(channel, CTAPHID_KEEPALIVE, &[PROCESSING])[0];
+        let mut first = self.receive_packet();
+        while first == processing {
+            first = self.receive_packet();
+        }
         assert_eq!(first[..4], channel, "the channel of the answer");
         assert_eq!(
             first[4],
@@ -540,6 +554,7 @@ fn a_login_for_a_site_with_no_passkey_gets_keepalive_packets_until_chromium_canc
         (int(2), bytes(&CLIENT_DATA_HASH)),
         (int(5), map([(text("uv"), Value::Bool(true))])),
     ]);
+    let processing = packets_of(channel, CTAPHID_KEEPALIVE, &[PROCESSING])[0];
     let keepalive = packets_of(channel, CTAPHID_KEEPALIVE, &[USER_PRESENCE_NEEDED])[0];
     let canceled = packets_of(channel, CTAPHID_CBOR, &[KEEPALIVE_CANCEL])[0];
 
@@ -548,7 +563,11 @@ fn a_login_for_a_site_with_no_passkey_gets_keepalive_packets_until_chromium_canc
         CTAPHID_CBOR,
         &request_of(GET_ASSERTION, Some(login)),
     );
-    let waiting: Vec<[u8; 64]> = (0..3).map(|_| chromium.receive_packet()).collect();
+    // The keepalive packets of the time that the server works come first.
+    let waiting: Vec<[u8; 64]> = iter::repeat_with(|| chromium.receive_packet())
+        .filter(|packet| *packet != processing)
+        .take(3)
+        .collect();
     chromium.send(channel, CTAPHID_CANCEL, &[]);
     let answer = iter::repeat_with(|| chromium.receive_packet())
         .find(|packet| *packet != keepalive)

@@ -1,5 +1,7 @@
 //! The startup of the server on a Linux machine: the flags, the storage, the key protection, the
-//! clock, and the timer of the idle lock.
+//! clock, the timer of the idle lock, and the prompt.
+
+mod pinentry;
 
 use std::error::Error;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -13,10 +15,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
-use kessl_server::{Clock, KeyProtection, Server, Tokens};
+use kessl_server::{Clock, KeyProtection, Prompt, Server, Tokens};
 use kessl_vault::{KeyPair, Storage, Vault};
 use url::Url;
 use zeroize::Zeroizing;
+
+use crate::pinentry::Pinentry;
 
 const SERVER_KEY_FILE: &str = "server.key";
 const CLIENT_TOKEN_FILE: &str = "client.token";
@@ -45,7 +49,8 @@ enum Commands {
     /// Listen, and make the vault first when there is none yet
     ///
     /// A new vault takes its PIN as `init` does, and the server starts unlocked. A server with a
-    /// vault starts locked, unless $KESSL_PIN holds the PIN.
+    /// vault starts locked, unless $KESSL_PIN holds the PIN. A locked server asks for the PIN
+    /// with the pinentry program when a request needs an entry.
     Run {
         #[command(flatten)]
         settings: Settings,
@@ -54,6 +59,10 @@ enum Commands {
         /// `never` turns the idle lock off [default: $KESSL_LOCK_AFTER, then 10m]
         #[arg(long, value_name = "TIME")]
         lock_after: Option<LockAfter>,
+
+        /// The pinentry program that asks for the PIN of a locked server
+        #[arg(long, value_name = "PROGRAM", default_value = "pinentry")]
+        pinentry: PathBuf,
     },
     /// Make the server key and the tokens of a second server, and print its recipient
     ///
@@ -145,7 +154,8 @@ async fn main() -> ExitCode {
         Commands::Run {
             settings,
             lock_after,
-        } => run(settings, lock_after).await,
+            pinentry,
+        } => run(settings, lock_after, &pinentry).await,
         Commands::Join(settings) => join(settings),
         Commands::AddServer {
             settings,
@@ -170,7 +180,11 @@ async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn run(settings: Settings, lock_after: Option<LockAfter>) -> Result<(), Box<dyn Error>> {
+async fn run(
+    settings: Settings,
+    lock_after: Option<LockAfter>,
+    pinentry: &Path,
+) -> Result<(), Box<dyn Error>> {
     let idle_time = idle_time_from(lock_after)?;
     let dir = server_dir(settings.dir, &settings.vault)?;
     let storage = open_storage(settings.store, &settings.vault)?;
@@ -188,17 +202,31 @@ async fn run(settings: Settings, lock_after: Option<LockAfter>) -> Result<(), Bo
         bridge: bridge_token.trim().to_owned(),
     };
 
+    let prompt = Pinentry::find(pinentry, &settings.vault)
+        .map(|pinentry| Arc::new(pinentry) as Arc<dyn Prompt>);
+    let unlocks_by = match prompt {
+        Some(_) => "it asks for the PIN when a request needs an entry",
+        None => "`kessl unlock` unlocks it",
+    };
+    if prompt.is_none() {
+        eprintln!(
+            "kessl-server: no pinentry program {}, so a locked server asks for no PIN",
+            pinentry.display()
+        );
+    }
+
     let server = Server::new(
         storage,
         Arc::new(SystemdCreds),
         Arc::new(SystemClock),
+        prompt,
         sealed_server_key,
         tokens,
         idle_time,
     );
     match pin {
         Some(pin) => server.unlock(Some(&pin)).await?,
-        None => eprintln!("kessl-server: the server starts locked, and `kessl unlock` unlocks it"),
+        None => eprintln!("kessl-server: the server starts locked, and {unlocks_by}"),
     }
 
     if idle_time.is_some() {

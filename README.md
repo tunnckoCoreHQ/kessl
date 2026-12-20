@@ -24,14 +24,14 @@ The section [Install](#install) gives the binaries of a release. The section [St
 - **A storage that shows no site name.** The folder of a site has a keyed hash as its name. The storage is a local folder, or a storage with the S3 API.
 - **A server key that needs the machine and a PIN.** A PIN encrypts it, and the command `systemd-creds --user` seals the result to the TPM. The server holds it in memory only while it is unlocked.
 - **A server that starts locked.** The first start makes the vault and asks for a new PIN. Every later start is locked until you give the PIN.
-- **No prompt on a login.** An unlocked server signs each login at once and reports the user as present and verified. Unlocking the server with the PIN is the one act of consent.
+- **No prompt on a login with an unlocked server.** An unlocked server signs each login at once and reports the user as present and verified. Unlocking the server with the PIN is the one act of consent.
 - **A server that locks itself.** After 10 minutes with no use of an entry, the server drops the server key from memory and waits for the PIN again. The flag `--lock-after` sets another idle time, or `never`.
 - **A stable PRF output.** A passkey gives a PRF output for an input of a website. The same passkey and the same input give the same value, also after a restart of the server.
 - **Seven kinds of entries, stored the same way.** The server returns a note, an API key, or a password, computes a TOTP or HOTP code, signs with a passkey, and derives a key from a seed. A generator makes new secrets from six recipes.
 
 ## How it works
 
-The server holds the vault and the server key. It starts locked, and the PIN unlocks it. While it is unlocked, it opens entries with the server key and answers without asking the owner. While it is locked, it refuses every request for an entry. After its idle time with no use of an entry, it locks itself.
+The server holds the vault and the server key. It starts locked, and the PIN unlocks it. While it is unlocked, it opens entries with the server key and answers without asking the owner. While it is locked, a request for an entry makes it ask you for the PIN in a window of a pinentry program, and then it goes on with the same request. With no pinentry program, it refuses the request. After its idle time with no use of an entry, it locks itself.
 
 A client holds no key and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client, and it has a token of its own: the bridge token, which is good only for the requests of a security key and for the state of the server.
 
@@ -43,7 +43,7 @@ A passkey login goes this way:
 4. The server loads the passkeys of the site from the vault, signs, and returns the CTAP response.
 5. The bridge writes the response to `/dev/uhid`, and the browser gives the result to the website.
 
-Creating a passkey goes the same way. The server stores the new passkey as an entry before it answers. When the server does not answer in 10 seconds, the bridge gives the browser a CTAP error.
+Creating a passkey goes the same way. The server stores the new passkey as an entry before it answers. While the server works on a request, the bridge keeps the browser waiting with keepalive packets. When the server does not answer in two minutes, the bridge gives the browser a CTAP error.
 
 The page [docs/architecture.md](docs/architecture.md) gives the storage layout, the contract of the bridge, and what a browser sees. The folder [docs/adr](docs/adr) holds the decisions.
 
@@ -117,18 +117,20 @@ A server with a vault starts locked.
 
 ```text
 $ kessl-server run
-kessl-server: the server starts locked, and `kessl unlock` unlocks it
+kessl-server: the server starts locked, and it asks for the PIN when a request needs an entry
 kessl-server: listening on 127.0.0.1:7377
 ```
 
-The client asks for the PIN and unlocks the server.
+When a login in a browser or a command of the client needs an entry, the server shows a prompt for the PIN. It runs the program `pinentry` of the machine, or the program of the flag `--pinentry`. With the right PIN it unlocks and answers the request. You have three tries. After a cancel, the server answers `locked` for 30 seconds and shows no prompt in that time.
+
+On a machine with no pinentry program, the server says so at its start, and a locked server refuses every request for an entry. The client also asks for the PIN and unlocks the server.
 
 ```text
 $ kessl unlock
 PIN:
 ```
 
-The command `kessl lock` locks the server again. A locked server refuses every request for an entry.
+The command `kessl lock` locks the server again.
 
 An unlocked server also locks itself after 10 minutes with no use of an entry, and `kessl unlock` unlocks it again. The command `kessl status` shows the time that is left. The flag `--lock-after` sets another idle time, such as `30m` or `8h`, and `--lock-after never` turns the idle lock off.
 
@@ -274,17 +276,17 @@ The server folder has the mode `0700`, and the three files in it have the mode `
 
 - The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. A second server key gets its slots, and a server that runs writes for it with no restart. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site.
 - The codes, the derived keys, and every recipe of the generator.
-- The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server refuses every request for an entry, and a vault with a PIN unlocks only with the PIN. Every kind goes through every route for an entry.
+- The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server with no prompt refuses every request for an entry, and a vault with a PIN unlocks only with the PIN. A locked server with a prompt asks for the PIN, shows one prompt at a time, and goes on with the same request. Every kind goes through every route for an entry.
 - The idle lock, with a clock that the tests move. A server locks itself after its idle time, only a use of an entry starts that time again, and the timer of the binary locks an idle server when no request comes.
 - The passkey logic, with CTAP requests that the tests build as a browser does. An independent verifier accepts the signatures of ML-DSA-65, EdDSA, and ES256 passkeys. A passkey gives the same PRF output after a restart, and it signs nothing for another site.
-- The bridge, on a device in memory and against a fake server. A request of several packets reaches the server as one body. An answer of 92 packets comes back complete and in order. A server that is down or does not answer gives the browser an error.
-- The server binary and the client, with a `systemd-creds` of the test that seals nothing. The first start makes the vault and listens unlocked. A later start is locked until `kessl unlock` gives the PIN.
+- The bridge, on a device in memory and against a fake server. A request of several packets reaches the server as one body. An answer of 92 packets comes back complete and in order. A server that is down or does not answer gives the browser an error. While the server works, the bridge sends keepalive packets, and a cancel of the browser ends the call.
+- The server binary and the client, with a `systemd-creds` of the test that seals nothing. The first start makes the vault and listens unlocked. A later start is locked until `kessl unlock` gives the PIN, or until a pinentry program of the test gives it for a request.
 
 **Not proven yet.**
 
 - A login in a real browser. No test runs a browser.
 - The bridge on a real `/dev/uhid`. One test covers it, and `cargo test` skips it because it needs the device.
-- The prompts for the PIN. No test runs a terminal.
+- The questions for the PIN in a terminal, and a real pinentry program. No test runs a terminal.
 
 Two more tests need a real machine, and `cargo test` skips them too: the commands `init` and `run` with `systemd-creds` and a TPM, and a storage with the S3 API.
 

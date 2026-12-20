@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use crate::failure::{FAILED, Failure, LOCKED, NOT_FOUND, NOT_REACHABLE, WRONG_TOKEN};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// A locked server asks its owner for the PIN before it answers, so the client waits as long as
+/// the bridge does.
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What a request sends.
 pub enum Send<'a> {

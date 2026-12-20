@@ -71,13 +71,23 @@ The middleware `require_token` runs before every route, and before the answer fo
 
 ## Locked server
 
-A request for an entry and a CTAP request get `423` with the code `locked` while the server is locked. The server checks this before it reads the body. The routes `status`, `lock`, `unlock`, and `generate` answer while the server is locked.
+A request for an entry and a CTAP request need an unlocked server. While the server is locked, such a request makes the server ask its owner for the PIN with the prompt of its host. With the right PIN the server unlocks and answers the same request, so the client sees only a slower answer. The request gets `423` with the code `locked` in these cases:
+
+- The host gives no prompt, or the vault has no PIN.
+- The owner canceled the prompt, or the prompt did not show.
+- The owner gave three wrong PINs.
+- The unlock failed for another reason, such as a key protection that fails. Then `POST /v1/unlock` gives the reason.
+- One of the last three cases was less than 30 seconds ago. In that time the server shows no prompt.
+
+One prompt shows at a time, and the requests that arrive while it shows wait for its answer. The server drops a request that its client ended, and the prompt of that request goes away. A request that still waits then shows a new prompt. So a client waits as long as a person needs to type the PIN: the bridge and the client `kessl` wait two minutes.
+
+The server asks its owner before it reads the body. The routes `status`, `lock`, `unlock`, and `generate` answer while the server is locked, and they cause no prompt. A request with no token that is good for it causes none too. See [ADR-0011](adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
 
 Every entry request and every CTAP request holds the one mutex of the unlocked state, so the server answers them one at a time.
 
 ## Idle lock
 
-A server with an idle time locks itself when no request used an entry for that long. The server starts no timer. The middleware `lock_if_idle` runs first for every request, before the check of the token. It calls `Server::lock_if_idle` in `crates/kessl-server/src/server.rs`, which compares the time of the clock of the host with the time of the last use, and locks the server before any route answers. So the first request after the idle time finds a locked server: a request for an entry gets `423`, and the status says `{"locked": true}`. A host can call the same function between two requests, as the Linux binary does with its timer.
+A server with an idle time locks itself when no request used an entry for that long. The server starts no timer. The middleware `lock_if_idle` runs first for every request, before the check of the token. It calls `Server::lock_if_idle` in `crates/kessl-server/src/server.rs`, which compares the time of the clock of the host with the time of the last use, and locks the server before any route answers. So the first request after the idle time finds a locked server: a request for an entry makes the server ask its owner or gets `423`, as the section "Locked server" says, and the status says `{"locked": true}`. A host can call the same function between two requests, as the Linux binary does with its timer.
 
 The field `locks_at` of the status is the time of the idle lock in whole seconds since the Unix epoch: the time of the last use plus the idle time. The status has no `locks_at` for a locked server, for a server with no idle time, and for a vault with no PIN, which has no idle lock.
 
@@ -107,7 +117,7 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 | `403` | `wrong_pin` | The PIN of the unlock is wrong |
 | `404` | `not_found` | The vault holds no such entry, or the API has no such route |
 | `405` | `method_not_allowed` | The route does not take this method |
-| `423` | `locked` | The server is locked |
+| `423` | `locked` | The server is locked, and no prompt unlocked it |
 | `500` | `unlock_failed` | The key protection failed, or the vault did not open |
 | `500` | `internal` | Every other error of the vault: the storage, the encryption, or a file that is not valid |
 
@@ -119,3 +129,4 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 - 2026-12-20: The message of `bad_request` quotes no value of the body.
 - 2026-12-20: A server has two tokens. The bridge token is good for `POST /v1/ctap` and `GET /v1/status` only.
 - 2026-12-20: Added the idle lock: every request looks first if the idle time is over, and the status gives `locks_at`.
+- 2026-12-20: A locked server asks its owner for the PIN before it answers `423` to a request for an entry.

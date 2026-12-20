@@ -71,6 +71,10 @@ _Avoid_: Keystore, wrapper
 The secret that the owner gives to unlock a server: any text of 4 characters or more. The host decides if a vault has a PIN, and then the PIN and the key protection together open the server key.
 _Avoid_: Passphrase, password, master password
 
+**Prompt**:
+What a host shows to the owner to get the PIN, when a request needs an entry and the server is locked. Each host gives its own, and a host with no screen gives none.
+_Avoid_: Dialog, popup, pinentry
+
 **Security key PIN**:
 The PIN that a browser asks for a security key on a login. It is a part of WebAuthn and not the PIN of a vault, and the security key of kessl has none.
 _Avoid_: PIN alone, client PIN
@@ -92,7 +96,7 @@ The device that a browser asks for a passkey. The bridge shows it to the compute
 _Avoid_: Authenticator, token
 
 **Locked**:
-The state in which a server holds no server key in memory and refuses every request for an entry.
+The state in which a server holds no server key in memory, so it opens no entry. A request for an entry makes it show its prompt, and with no prompt it refuses the request.
 
 **Unlocked**:
 The state in which a server holds its server key in memory and answers without asking the owner.

@@ -3,11 +3,35 @@
 
 use std::env;
 use std::net::TcpListener;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use kessl_bridge::Server;
-use soft_fido2_transport::{Cmd, CommandHandler};
+use kessl_bridge::{Device, Server};
+use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
+
+/// A device in memory: the test gives it the packets of the browser, and it gives the test the
+/// packets of the bridge.
+struct DeviceInMemory {
+    from_browser: Receiver<[u8; 64]>,
+    to_browser: Sender<[u8; 64]>,
+}
+
+impl Device for DeviceInMemory {
+    fn read(&mut self) -> Result<Option<[u8; 64]>> {
+        match self.from_browser.try_recv() {
+            Ok(packet) => Ok(Some(packet)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(Error::Other("the test is over".to_string())),
+        }
+    }
+
+    fn write(&mut self, packet: &[u8; 64]) -> Result<()> {
+        self.to_browser
+            .send(*packet)
+            .map_err(|_| Error::Other("the test is over".to_string()))
+    }
+}
 
 #[test]
 fn a_proxy_of_the_environment_gets_no_request_of_the_bridge() {
@@ -31,10 +55,24 @@ fn a_proxy_of_the_environment_gets_no_request_of_the_bridge() {
         }
     });
 
-    let mut server = Server::new(&address, "the-bridge-token", Duration::from_secs(2));
-    let answer = server.handle_command(Cmd::Cbor, &[0x04]).unwrap();
+    let (to_bridge, from_browser) = mpsc::channel();
+    let (to_browser, from_bridge) = mpsc::channel();
+    let device = DeviceInMemory {
+        from_browser,
+        to_browser,
+    };
+    let server = Server::new(&address, "the-bridge-token", Duration::from_secs(2));
+    thread::spawn(move || kessl_bridge::run(device, server));
 
-    assert_eq!(answer, [0x00]);
+    let request = Message::new(0x0102_0304, Cmd::Cbor, vec![0x04], None);
+    to_bridge
+        .send(*request.to_packets().unwrap()[0].as_bytes())
+        .unwrap();
+    let packet = from_bridge.recv_timeout(Duration::from_secs(5)).unwrap();
+    let answer = Message::from_packets(&[Packet::from_bytes(packet)], None).unwrap();
+
+    assert_eq!(answer.cmd, Cmd::Cbor);
+    assert_eq!(answer.data, [0x00]);
     proxy.set_nonblocking(true).unwrap();
     assert!(proxy.accept().is_err(), "the proxy got a request");
 }

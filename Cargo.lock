@@ -1643,6 +1643,7 @@ dependencies = [
  "humantime",
  "kessl-bridge",
  "kessl-vault",
+ "percent-encoding",
  "rpassword",
  "serde",
  "serde_json",

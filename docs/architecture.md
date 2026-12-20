@@ -10,7 +10,7 @@ kessl has two kinds of parts. A server holds the encrypted entries and answers r
 
 ## System Overview
 
-A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. A server starts locked, and an unlock loads its server key. The unlock needs the PIN when the vault has one. While the server is unlocked, it opens the entries with its server key and answers without asking the owner. While it is locked, it refuses. An unlocked server locks itself after its idle time with no use of an entry.
+A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. A server starts locked, and an unlock loads its server key. The unlock needs the PIN when the vault has one. While the server is unlocked, it opens the entries with its server key and answers without asking the owner. While it is locked, a request for an entry makes it ask its owner for the PIN with the prompt of its host. With the right PIN it unlocks and goes on with the same request. With no prompt, it refuses. An unlocked server locks itself after its idle time with no use of an entry.
 
 A client holds no slot and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client: the computer sees it as a security key, and it passes each request of a browser to the server. It sends the bridge token in place of the client token, and that token is good only for this work and for the state of the server.
 
@@ -27,12 +27,14 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Session | `crates/kessl-server/src/session.rs` | One CTAP request: load the passkeys of the site, run the request, store, answer |
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
 | Clock | `crates/kessl-server/src/clock.rs` | The trait `Clock` |
+| Prompt | `crates/kessl-server/src/prompt.rs` | The trait `Prompt` and its `Answer` |
 | Server binary | `crates/kessl-server/src/main.rs` | The commands `init`, `run`, `join`, and `add-server`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, and the timer of the idle lock |
+| Pinentry | `crates/kessl-server/src/pinentry.rs` | `Pinentry`, the prompt of the server binary: it runs a pinentry program |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
 | Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the address file, the bridge token file, and the device on `/dev/uhid` |
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
 
-The server library takes its storage, its key protection, its clock, its two tokens, and the PIN as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, no timer, and no task, opens no socket, and reads no file, no clock, no variable, and no terminal, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller.
+The server library takes its storage, its key protection, its clock, its prompt, its two tokens, and the PIN as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, no timer, and no task, opens no socket, and reads no file, no clock, no variable, and no terminal, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller.
 
 ## Storage
 
@@ -137,9 +139,10 @@ The page [api.md](api.md) gives every route, every answer, and every error code.
 
 - The bridge sends `POST /v1/ctap` with the body of one CTAPHID `CBOR` message: the CTAP command byte, then the CBOR parameters. The content type is `application/octet-stream`.
 - The server answers `200` with the CTAP response: the status byte, then the CBOR data.
-- The server answers `202` with no body when the security key stays silent. The bridge then writes no answer, and the channel of the request is silent: the bridge sends a CTAPHID keepalive packet with the status "user presence needed" on it every 100 milliseconds. Only a CTAPHID cancel on that channel ends the silence. Then the bridge gives the browser the one byte `0x2D` as the data of a CTAPHID `CBOR` answer, which is the CTAP status `KeepaliveCancel`. Every other packet runs as usual, and several channels can be silent at once. The bridge acts on the HTTP status alone.
+- Each call to the server runs on a thread of its own, in the function `Server::call` in `crates/kessl-bridge/src/lib.rs`. While a call runs, the bridge sends a CTAPHID keepalive packet with the status "processing" on the channel of the request every 100 milliseconds, and every other packet runs as usual. Chromium drops a security key that writes no packet for 20 seconds, so the keepalive packets keep the browser waiting while the owner types the PIN in the prompt of a locked server. A CTAPHID cancel on that channel ends the call: the bridge closes the connection with `ureq::Agent::shutdown`, and it gives the browser the CTAP status `KeepaliveCancel`. The server then drops the request, and the prompt of that request goes away.
+- The server answers `202` with no body when the security key stays silent. The bridge then writes no answer, and the channel of the request is silent: the keepalive packets of the bridge go on with the status "user presence needed". Only a CTAPHID cancel on that channel ends the silence. Then the bridge gives the browser the one byte `0x2D` as the data of a CTAPHID `CBOR` answer, which is the CTAP status `KeepaliveCancel`. Every other packet runs as usual, and several channels can be silent at once. The bridge acts on the HTTP status alone.
 - A silence has no deadline. When a touch request fails or its keepalive packets stop, Chromium ends the login for every security key of the computer. So only the cancel of the browser ends a silence, and a browser that stops without a cancel leaves its channel silent until the bridge stops.
-- On any other answer, and when the server does not answer in 10 seconds, the bridge gives the browser the one byte `0x7F` as the data of a CTAPHID `CBOR` answer. So the browser reads it as the CTAP status `CTAP1_ERR_OTHER`, and not as a CTAPHID error. Chromium drops a security key that writes no packet for 20 seconds, so the bridge gives up before that.
+- On any other answer, and when the server does not answer in two minutes, the bridge gives the browser the one byte `0x7F` as the data of a CTAPHID `CBOR` answer. So the browser reads it as the CTAP status `CTAP1_ERR_OTHER`, and not as a CTAPHID error.
 - The bridge passes only CTAPHID `CBOR` messages to the server. The CTAPHID handler of `soft-fido2-transport` answers `INIT` and `PING` itself. The bridge refuses every other command, such as a U2F `MSG` message, with a CTAPHID error and without a call to the server.
 - An answer of the server that is too long for CTAPHID gives the CTAPHID error `0x7F`.
 - The bridge holds only the address of the server and the bridge token. The server takes the bridge token for `POST /v1/ctap` and `GET /v1/status` only, so the bridge gets the secret of no entry, and it neither locks nor unlocks the server. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
@@ -170,7 +173,7 @@ The server binary makes a vault in two cases: the command `kessl-server init`, a
 
 The function `kessl_server::init` in `crates/kessl-server/src/server.rs` makes the server key, the recovery key, the client token, and the bridge token, seals the server key, and then writes `vault/meta.age`. It takes the PIN as a value, and the host decides if the vault has one. With a PIN, `KeyPair::to_pin_file` in `crates/kessl-vault/src/keys.rs` encrypts the text of the server key with the `scrypt` recipient of `age`, and the key protection seals that file. The function `check_pin` refuses a PIN under 4 characters. With no PIN, the key protection seals the text of the server key itself, so the key protection alone unlocks: a host that has no person to give a PIN, such as a server on Cloudflare Workers later, takes this path. The function `server_key_in` tells the two apart by the unsealed bytes: `KeyPair::is_pin_file` is true for an `age` file. The seal comes first, so a key protection that fails leaves no vault that no server can open. The binary prints the recovery key on the standard output, once. The recovery key is a text that starts with `AGE-SECRET-KEY-PQ-1`.
 
-The command `kessl-server init` stops after it made the vault. The command `kessl-server run` listens, and it stops on Ctrl-C. After it made a vault, it unlocks with the PIN of that vault. With a vault in its folder, it starts locked and waits for `POST /v1/unlock`. When the variable `KESSL_PIN` holds the PIN, it unlocks at its start, and a wrong PIN in the variable stops the command.
+The command `kessl-server init` stops after it made the vault. The command `kessl-server run` listens, and it stops on Ctrl-C. After it made a vault, it unlocks with the PIN of that vault. With a vault in its folder, it starts locked. Then `POST /v1/unlock` unlocks it, and so does the PIN that the owner types in the prompt. When the variable `KESSL_PIN` holds the PIN, it unlocks at its start, and a wrong PIN in the variable stops the command.
 
 The command `kessl-server run` gives the server its idle time. The function `idle_time_from` in `crates/kessl-server/src/main.rs` takes it from the flag `--lock-after`, else from the variable `KESSL_LOCK_AFTER`, else it is 10 minutes. The value is a number with a unit, such as `30m` or `8h`, which the crate `humantime` reads, and it is one second at least. The value `never` gives a server with no idle lock. A variable that is empty counts as not set. A value that the command cannot read stops it with an error before it reads a file.
 
@@ -183,6 +186,7 @@ The server looks if its idle time is over only when a request arrives. So the co
 | The storage of the vault, as a URL | `--store` | `file://$XDG_DATA_HOME/kessl/<name>`, or `file://$HOME/.local/share/kessl/<name>` |
 | The address to listen on | `--listen` | `127.0.0.1:7377` |
 | The idle time | `--lock-after`, then the variable `KESSL_LOCK_AFTER` | `10m` |
+| The pinentry program of the prompt, for `run` only | `--pinentry` | `pinentry` |
 
 An XDG variable that is not set or is empty gives the folder under `$HOME`. Without `HOME` too, the command stops with an error.
 
@@ -228,6 +232,13 @@ New server:     kessl-server run           → Vault::open with its own server k
 - **Where**: The trait `Clock` in `crates/kessl-server/src/clock.rs`. The binary gives `SystemClock` in `crates/kessl-server/src/main.rs`, which reads the system clock.
 - **Why it matters**: The library reads no clock of its own, because the system clock of Rust panics on `wasm32-unknown-unknown`. A handler reads the clock with `Server::now`, in whole seconds, and `SecurityKey::answer` takes the time of each request from its caller. So the times of an entry, a TOTP code, the creation time of a passkey, and the 30 seconds of a `getNextAssertion` all come from the host. The idle lock reads the clock with its parts of a second.
 
+### The prompt
+
+- **What**: One operation, `ask`, which shows a prompt to the owner and gives an `Answer`: the PIN, or nothing when the owner canceled or no prompt showed.
+- **Where**: The trait `Prompt` in `crates/kessl-server/src/prompt.rs`, and `Server::ask_owner` in `crates/kessl-server/src/server.rs`. The binary gives `Pinentry` in `crates/kessl-server/src/pinentry.rs`.
+- **Why it matters**: `Server::vault` and `Server::unlocked_or_ask` ask the owner when a request needs an entry and the server is locked, so the request goes on after the right PIN. `Server::unlocked` asks nobody. A request holds the mutex `last_refusal` while its prompt shows, so one prompt shows at a time, and the requests that arrive wait for its answer. The owner has three tries for the PIN. When the prompts unlock nothing, the requests get `423`, and the server asks again only after 30 seconds on the clock of the host. A vault with no PIN has no prompt, and a host that gives `None` to `Server::new` has none. The server drops the future of `ask` when the client ends its request, and then the prompt goes away. See [ADR-0011](adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
+- **On a Linux machine**: `Pinentry::find` takes the program of `--pinentry`: a path, or a name in a folder of `PATH`. With no such program, the binary gives no prompt and says so in one line at its start. For each prompt it runs the program and talks to it in the Assuan protocol: `SETTITLE`, `SETDESC` with the vault name, `SETPROMPT`, `SETERROR` after a wrong PIN, and `GETPIN`. An `ERR` answer, such as for a cancel, gives no PIN, and the binary prints the reason. The program gets the environment of the server, so it needs the display of the owner there.
+
 ### The locked and unlocked state
 
 - **What**: One `tokio` mutex over `Option<Unlocked>` in `Server`. `Unlocked` holds the open `Vault`, the `SecurityKey`, and whether the vault has a PIN. `None` is the locked state, and `Server::new` gives a locked server.
@@ -271,6 +282,7 @@ New server:     kessl-server run           → Vault::open with its own server k
 | `totp-rs` 6, `hkdf` 0.13 | The codes and the derived keys |
 | `bip39` 3, `diceware_wordlists` 1, `uuid` 1 | The recipes of the generator |
 | `systemd-creds` | The seal of the server key on a Linux machine |
+| A `pinentry` program | The prompt for the PIN on a Linux machine |
 
 ## Architectural Decisions
 
@@ -284,6 +296,7 @@ New server:     kessl-server run           → Vault::open with its own server k
 - **The bridge has a token of its own**. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
 - **An unlocked server locks itself after idle time**. See [ADR-0009](adr/0009-an-unlocked-server-locks-itself-after-idle-time.md).
 - **Each server has its own server key**. See [ADR-0010](adr/0010-each-server-has-its-own-server-key.md).
+- **A locked server asks its owner for the PIN**. See [ADR-0011](adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
 
 ## Changes Log
 
@@ -299,3 +312,4 @@ New server:     kessl-server run           → Vault::open with its own server k
 - 2026-12-20: The server binary gives every vault a PIN, and `run` makes a vault when there is none. The library still makes and opens a vault with no PIN, for a host that decides so.
 - 2026-12-20: Added the idle lock: the flag `--lock-after` with the variable `KESSL_LOCK_AFTER`, the timer of the Linux binary, and a clock that gives the parts of a second.
 - 2026-12-20: Added the second server: the commands `join` and `add-server`, `Vault::add_recipient`, and the look of `Vault::put` at the list of recipients before and after each write.
+- 2026-12-20: Added the prompt: a locked server asks its owner for the PIN when a request needs an entry, the binary runs a pinentry program, and the bridge sends keepalive packets while its call to the server runs.

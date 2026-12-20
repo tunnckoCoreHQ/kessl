@@ -11,7 +11,7 @@ This page gives the checks of the repo, says which tests need a real machine, an
 ## Prerequisites
 
 - Rustup. The file `rust-toolchain.toml` picks the stable toolchain with `clippy` and `rustfmt`.
-- To run the server: `systemd-creds` for the user, with a TPM.
+- To run the server: `systemd-creds` for the user, with a TPM. For the prompt of a locked server: a pinentry program.
 - To run the bridge: read and write access to `/dev/uhid`.
 - To add a changeset with `sampo add`: sampo 0.26.0. A changeset is also a file that you can write by hand.
 
@@ -41,13 +41,14 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 |-------|---------------------------------------|
 | `crates/kessl-vault/tests/` | The storage `memory:///` and local temp folders |
 | `crates/kessl-server/tests/api.rs`, `passkey.rs` | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does |
-| `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing |
+| `crates/kessl-server/tests/prompt.rs` | A key protection, a clock, and a prompt of the test, which gives the answers that the test sends it |
+| `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing. The tests of the prompt give `--pinentry` a script of the test, which answers `GETPIN` with the lines of a file. |
 | `crates/kessl-server/tests/chain.rs` | The binary `kessl-server` on a temp folder with the same `systemd-creds` of the test, the loop of the bridge on a `Device` in memory, and CTAPHID packets that the test builds as Chromium 159.0.8154.107 sends them. Its tests are the only ones that run the server and the bridge together. |
 | `crates/kessl-bridge/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http`. The tests of the flags run the binary `kessl-bridge` with no bridge token file, so it stops before it makes a device. |
 | `crates/kessl-bridge/tests/proxy.rs` | A fake server and a listener in the place of an HTTP proxy. The test sets the proxy variables of its own process, so it has a file of its own. |
 | `crates/kessl-cli/tests/cli.rs` | The binary `kessl` against the binary `kessl-server` on a temp folder, with a `systemd-creds` of the test that seals nothing. The server binary is the one beside `kessl` in the target folder: `cargo test` of the workspace builds it, and a test run of this crate alone builds it with `cargo build`. |
 
-The tests that run the binary `kessl-server` give the PIN in the variable `KESSL_PIN`, so no test needs a terminal. No test covers the prompts for the PIN.
+The tests that run the binary `kessl-server` give the PIN in the variable `KESSL_PIN` or with a pinentry program of the test, so no test needs a terminal. No test covers the questions for the PIN in a terminal.
 
 Three tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test -- --ignored <name>`.
 
@@ -131,3 +132,4 @@ The tag tells that a stable release is done. So a stable release that fails befo
 - 2026-12-20: The tests that run `kessl-server` give the PIN in the variable `KESSL_PIN`. Added the tests of a `run` with no vault.
 - 2026-12-20: Added the tests of the idle lock. The tests in `api.rs` move a clock of their own, and the test of the timer in `machine.rs` waits for real seconds.
 - 2026-12-20: Added the releases: the changesets, the release PR, the nightly, and the stable release.
+- 2026-12-20: Added the tests of the prompt. Every test that runs the binary `kessl-server` has a `pinentry` of the test first on its path, which shows no prompt, so no test shows a prompt of this machine.
