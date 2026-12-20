@@ -84,7 +84,9 @@ The handler of an entry asks [[crates/kessl-server/src/server.rs#Server#vault_fo
 
 One table in [[crates/kessl-server/src/api.rs#routes]] names each route with its method, its path, its handler, and the access that a paired client and a service key need. The router and the token check both read it.
 
-Each path is written once, so the router and the token check cannot disagree. A row that names no access is for a client with the access `full` and for no service key, so a new route is closed to every other bearer until its row says otherwise. A request that no route takes gets the same default: only a client with the access `full` sees `404` or `405`, and every other bearer gets `401`. The test [[crates/kessl-server/tests/api.rs#each_route_lets_through_only_the_bearers_that_it_names]] runs every route against every kind of bearer.
+Each path is written once. A row that names no access is for a client with the access `full` and for no service key, so a new route is closed to every other bearer until its row says otherwise. A request that no route takes gets the same default: only a client with the access `full` sees `404` or `405`, and every other bearer gets `401`. The test [[crates/kessl-server/tests/api.rs#each_route_lets_through_only_the_bearers_that_it_names]] runs every route against every kind of bearer.
+
+The token check alone decides which row takes a request, and it answers every request that no row takes, so the router of `axum` sees only the requests of its rows. That router has rules of its own: it takes an empty segment in the middle of a path, and it answers `HEAD` with the handler of `GET`. A `{site}` or `{id}` of a row takes only a segment that is not empty, and no row takes `HEAD`. The oracle [[crates/kessl-server/tests/route_access_oracle.rs]] holds these rules over generated methods, paths, and bearers.
 
 The route of one entry takes its site as one segment of the path, `/v1/entries/{site}/{id}`. So `POST /v1/entries` refuses a new entry with an empty site with `bad_request`, as the CLI refuses a name with no site.
 

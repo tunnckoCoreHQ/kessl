@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cd0399f0eb01df6666550359af97b6d68f7340513f9d00287ef4bbd8faf4e569 # shrinks to [Call { method: "GET", path: "/v1/entries//A", sent: Full, way: Socket, payload: Empty }]
+cc ad36aa801a81593373ce4b07c24acdd5000ac83f6305777e4896172f386a4a60 # shrinks to [Call { method: "HEAD", path: "/v1/status/", sent: Nothing, way: Socket, payload: Empty }]
