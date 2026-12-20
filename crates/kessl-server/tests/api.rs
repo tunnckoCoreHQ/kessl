@@ -8,8 +8,8 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use common::{Client, PIN, Plain, TestHost, is_hex};
-use kessl_core::vault::{Entry, KeyPair, Secret, UnsealedServerKey, Vault};
-use kessl_server::{ClientAccess, Error, KeyProtection, Server, Via};
+use kessl_core::vault::{ClientAccess, Entry, KeyPair, Secret, UnsealedServerKey, Vault};
+use kessl_server::{Error, KeyProtection, Server, Via};
 use serde_json::{Value, json};
 
 const HALF_AN_HOUR: u64 = 30 * 60;

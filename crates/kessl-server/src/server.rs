@@ -10,16 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use kessl_core::api::{ClientAccess, PairingCode};
 use kessl_core::vault::{
-    Access, Error as VaultError, KeyPair, KeyProtection, Storage, Vault, seal_server_key,
+    Access, ClientAccess, Clients, Error as VaultError, KeyPair, KeyProtection, PairingCode,
+    Storage, Vault, seal_server_key,
 };
 #[cfg(feature = "passkey")]
 use kessl_fido::passkey::SecurityKey;
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 
 use self::pin::UserPin;
-use crate::clients::Clients;
 use crate::{Clock, Prompt};
 
 /// What can go wrong when a server makes or opens its vault.
@@ -27,9 +26,6 @@ use crate::{Clock, Prompt};
 pub enum Error {
     #[error("the key protection failed: {0}")]
     Protection(#[from] io::Error),
-
-    #[error("the machine gave no random bytes: {0}")]
-    Random(#[from] getrandom::Error),
 
     #[error("{}", VaultError::InvalidServerKey)]
     ServerKey,
@@ -48,21 +44,6 @@ pub enum Error {
 
     #[error("this server asks its user for the PIN in its prompt, so a request gives none")]
     PinInRequest,
-
-    #[error("a client name has from 1 to 64 characters, and no control character")]
-    ClientName,
-
-    #[error("the pairing code is wrong, was used, or ended")]
-    WrongCode,
-
-    #[error("the server has no such client")]
-    NoClient,
-
-    #[error("a file of a client is not valid: {0}")]
-    ClientFile(String),
-
-    #[error("the storage of the clients failed: {0}")]
-    Storage(#[from] object_store::Error),
 
     #[error(transparent)]
     Vault(VaultError),
@@ -91,10 +72,11 @@ pub struct Init {
 }
 
 /// The first client of a new vault, for a host with no socket to pair it over: its name, and the
-/// clock that ends its pairing code. It gets the access `full`.
+/// time of the host in seconds since the Unix epoch, from which its pairing code works for ten
+/// minutes. It gets the access `full`.
 pub struct FirstClient<'a> {
     pub name: &'a str,
-    pub clock: Arc<dyn Clock>,
+    pub now: u64,
 }
 
 /// What `replace_server_key` makes for the host of the server.
@@ -217,9 +199,9 @@ pub async fn init(
 
     let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
     let first = match first_client {
-        Some(FirstClient { name, clock }) => {
-            let clients = Clients::new(storage.clone(), clock);
-            let pairing_code = clients.pairing_code(name, ClientAccess::Full).await?;
+        Some(FirstClient { name, now }) => {
+            let clients = Clients::new(storage.clone());
+            let pairing_code = clients.pairing_code(name, ClientAccess::Full, now).await?;
             Some((clients, pairing_code))
         }
         None => None,
@@ -272,7 +254,7 @@ impl Server {
         idle_time: Option<Duration>,
     ) -> Self {
         let inner = Inner {
-            clients: Clients::new(storage.clone(), clock.clone()),
+            clients: Clients::new(storage.clone()),
             pin: UserPin::new(protection, sealed_server_key, prompt, clock.clone()),
             storage,
             clock,

@@ -23,7 +23,7 @@ A decision that changed stays in the folder. Its page names the decision that re
 - [[0020-every-client-pairs-with-its-server]]: each client gets a client token of its own, once. Its second server is replaced by the decision 0027.
 - [[0021-the-bridge-is-a-command-of-the-binary-kessl]]: the binary `kessl` runs the bridge as `kessl bridge`. Replaced by the decision 0026, which turns its feature off by default.
 - [[0022-the-worker-is-the-server-crate-built-for-webassembly]]: the target picks the startup of the crate `kessl-server`. Its Linux binary is replaced by the decision 0025.
-- [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client]]: one crate, `kessl-core`, holds the modules `vault`, `settings`, `api`, and `client`.
+- [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client]]: one crate, `kessl-core`, holds the modules `vault`, `settings`, `api`, and `client`, and `vault` holds the paired clients.
 - [[0024-every-new-service-key-needs-the-pin-of-the-user]]: each new service key shows the prompt of the host, also on an unlocked server.
 - [[0025-the-server-crate-is-a-library-and-kessl-server-runs-it]]: the crate `kessl-server` has no command line, and `kessl server` runs it, behind the feature `server`.
 - [[0026-only-the-code-on-soft-fido2-is-under-the-agpl]]: the crate `kessl-fido` is under the AGPL 3.0, every other crate is under the Apache License 2.0, and the features that link it are off by default.

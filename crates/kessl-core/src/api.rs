@@ -7,11 +7,13 @@
 
 // @lat: [[overview#The contract of the HTTP API]]
 
-use std::fmt;
-
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::vault::{Access, Entry, Secret, ServiceKey};
+
+// The vault keeps the files of the paired clients, so it owns their types, and the routes of the
+// clients send them as they are.
+pub use crate::vault::{Client, ClientAccess, Paired, PairingCode};
 
 /// The body of `POST /v1/unlock`. A request with no body unlocks a vault with no PIN.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,56 +160,6 @@ pub struct DerivedKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Generated {
     pub value: String,
-}
-
-/// What a paired client may ask of the server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClientAccess {
-    /// Every request.
-    Full,
-    /// Only the requests of a security key and the state of the server, so the secret of no
-    /// entry.
-    Sign,
-}
-
-/// The access as JSON writes it: `full` or `sign`.
-impl fmt::Display for ClientAccess {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Full => "full",
-            Self::Sign => "sign",
-        })
-    }
-}
-
-/// A client as the server lists it: without its token and without its pairing code.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Client {
-    pub id: String,
-    pub name: String,
-    pub access: ClientAccess,
-    /// When the client paired, in seconds since the Unix epoch. `None` while its pairing code
-    /// waits for it.
-    pub paired: Option<u64>,
-    /// When its pairing code ends, in seconds since the Unix epoch. `None` for a paired client.
-    pub expires: Option<u64>,
-}
-
-/// The answer of `POST /v1/clients`: a pairing code, and the client that it pairs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairingCode {
-    #[serde(flatten)]
-    pub client: Client,
-    pub code: String,
-}
-
-/// The answer of `POST /v1/pair`: the new client and its token, which the server does not keep.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Paired {
-    #[serde(flatten)]
-    pub client: Client,
-    pub token: String,
 }
 
 /// The answer of `POST /v1/service-keys`: the new service key, and the key itself, which the

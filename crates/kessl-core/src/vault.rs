@@ -8,6 +8,7 @@
 //! - [`KeyPair`] is a server key, a recovery key, or a service key.
 //! - [`Vault::add_service_key`] makes a [`ServiceKey`] for an agent, and
 //!   [`Vault::open_with_service_key`] opens the vault with it alone.
+//! - [`Clients`] keeps the paired clients beside the vault, with no server key.
 //! - [`replace_server_key`] gives the vault a new server key.
 //! - [`seal_server_key`] seals a server key for its host with a [`KeyProtection`],
 //!   and with the PIN when the vault has one. [`open_server_key`] and
@@ -18,6 +19,7 @@
 
 // @lat: [[storage#The layout]]
 
+mod clients;
 mod error;
 mod generator;
 mod keys;
@@ -29,6 +31,7 @@ mod storage;
 mod uses;
 mod utils;
 
+pub use clients::{Client, ClientAccess, Clients, Paired, PairingCode};
 pub use error::Error;
 pub use generator::{CharacterSet, Recipe, generate};
 pub use keys::KeyPair;

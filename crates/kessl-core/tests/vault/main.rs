@@ -1,5 +1,6 @@
 //! The tests of the module `vault`, one module for each part, in one test binary.
 
+mod clients;
 mod common;
 mod deletes;
 mod entries;

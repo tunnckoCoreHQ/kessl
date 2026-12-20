@@ -14,9 +14,9 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{Args, Subcommand};
 use kessl_core::settings::{Environment, Machine, Program, Setting};
-use kessl_core::vault::{KeyPair, Storage};
+use kessl_core::vault::{Client, ClientAccess, Clients, KeyPair, Storage};
 use kessl_server::machine::{self, Pinentry, ServerKeyFile, SystemClock, SystemdCreds};
-use kessl_server::{Client, ClientAccess, Clients, Prompt, Server};
+use kessl_server::{Clock, Prompt, Server};
 use qrcode::render::unicode::Dense1x2;
 use zeroize::Zeroizing;
 
@@ -319,10 +319,11 @@ async fn clients(flags: Flags, command: Option<ClientsCommand>) -> Result<(), Bo
         return Err(format!("{} holds no vault", dir.display()).into());
     }
     let storage = open_storage(&settings)?;
-    let clients = Clients::new(storage, Arc::new(SystemClock));
+    let clients = Clients::new(storage);
+    let now = SystemClock.now().as_secs();
 
     match command {
-        None => list_clients(&clients).await,
+        None => list_clients(&clients, now).await,
         Some(ClientsCommand::Add {
             name,
             access,
@@ -352,14 +353,14 @@ async fn clients(flags: Flags, command: Option<ClientsCommand>) -> Result<(), Bo
                 (None, Err(error)) => return Err(error.into()),
             };
 
-            add_client(&clients, &name, access, &address).await
+            add_client(&clients, &name, access, &address, now).await
         }
-        Some(ClientsCommand::Rm { client }) => remove_client(&clients, &client).await,
+        Some(ClientsCommand::Rm { client }) => remove_client(&clients, &client, now).await,
     }
 }
 
-async fn list_clients(clients: &Clients) -> Result<(), Box<dyn Error>> {
-    for client in clients.list().await? {
+async fn list_clients(clients: &Clients, now: u64) -> Result<(), Box<dyn Error>> {
+    for client in clients.list(now).await? {
         let state = match client.paired {
             Some(_) => "paired",
             None => "waiting",
@@ -378,8 +379,9 @@ async fn add_client(
     name: &str,
     access: ClientAccess,
     address: &str,
+    now: u64,
 ) -> Result<(), Box<dyn Error>> {
-    let made = clients.pairing_code(name, access).await?;
+    let made = clients.pairing_code(name, access, now).await?;
     let url = kessl_core::api::pairing_url(address, &made.code);
 
     println!("{url}");
@@ -395,8 +397,8 @@ async fn add_client(
 }
 
 /// Removes the client with this id, or the one client with this name.
-async fn remove_client(clients: &Clients, client: &str) -> Result<(), Box<dyn Error>> {
-    let listed = clients.list().await?;
+async fn remove_client(clients: &Clients, client: &str, now: u64) -> Result<(), Box<dyn Error>> {
+    let listed = clients.list(now).await?;
     let with_id = listed.iter().find(|listed| listed.id == client);
     let with_name: Vec<&Client> = listed
         .iter()

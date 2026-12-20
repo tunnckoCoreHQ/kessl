@@ -49,6 +49,14 @@ The storage holds one file for each service key, with the server key in it, beca
 - The file holds the server key that made it. So a new server key makes every service key useless.
 - The access is a rule of the HTTP API. A service key and a copy of the storage give the server key, whatever the access.
 
+## The files of the clients
+
+The module `vault` owns `clients/` as it owns `vault/` and `service-keys/`, so the layout of a vault has one owner. See [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client#The paired clients]].
+
+- A file of a client is plain JSON with the version of the other files, and the vault reads and writes it with their code.
+- A pairing writes its file only while the storage still holds the file that it read, as [[storage#Two writers]] says. So one pairing code pairs one client, and a client that `kessl server clients` removed at the same moment stays removed.
+- The clients need no server key, so a locked server and `kessl server clients` use them. The server only asks [[crates/kessl-core/src/vault/clients.rs#Clients#access_of]] for the access of a client token.
+
 ## A new server key
 
 A new server key takes the slot of the old one in every file, and the slot of the recovery key stays. See [[0015-a-server-gets-a-new-server-key-in-the-slot-of-the-old-one]].

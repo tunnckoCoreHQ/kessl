@@ -14,7 +14,8 @@ use axum::http::{Method, StatusCode};
 #[cfg(feature = "passkey")]
 use common::GET_INFO;
 use common::{Client, NOW, PIN, TestClock, TestHost};
-use kessl_server::{Answer, ClientAccess, Prompt, Reason, Via};
+use kessl_core::vault::ClientAccess;
+use kessl_server::{Answer, Prompt, Reason, Via};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
