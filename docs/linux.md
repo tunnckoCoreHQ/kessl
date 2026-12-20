@@ -13,15 +13,15 @@ This page says how to set up kessl on a Linux machine with no Nix, such as Debia
 
 ## 1. Install the binaries
 
-These commands put the binaries `kessl-server` and `kessl` of the latest release in `~/.local/bin`:
+These commands put the three binaries of the latest release in `~/.local/bin`: `kessl-server`, `kessl-bridge`, and the client `kessl`.
 
 ```sh
 mkdir -p ~/.local/bin
 curl -fsSL "https://github.com/tunnckoCoreHQ/kessl/releases/latest/download/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \
-  | tar -xz -C ~/.local/bin kessl kessl-server
+  | tar -xz -C ~/.local/bin kessl kessl-server kessl-bridge
 ```
 
-The server `kessl-server` holds the vault. The client `kessl` runs the commands of the shell, and its command `kessl bridge` is the bridge. The user services of step 5 run the two binaries from `~/.local/bin`. To run them by name in a shell, that folder must be in `PATH`: then `command -v kessl` prints the path of the client.
+The server `kessl-server` holds the vault. The bridge `kessl-bridge` shows the computer a security key. The client `kessl` runs the commands of the shell. The user services of step 5 run the server and the bridge from `~/.local/bin`. To run the binaries by name in a shell, that folder must be in `PATH`: then `command -v kessl` prints the path of the client.
 
 ## 2. Load the module `uhid` at every boot
 
@@ -116,7 +116,7 @@ systemctl --user enable kessl-server kessl-bridge
 | Unit | What it does |
 |------|--------------|
 | `kessl-server.service` | It runs `~/.local/bin/kessl-server run`. When it fails, it starts again after 5 seconds. |
-| `kessl-bridge.service` | It runs `~/.local/bin/kessl bridge`, after the server. With no flags, the bridge pairs itself over the socket of the vault on its first start, with the access `sign`, so it holds no client token of the access `full`. When it fails, it starts again after 5 seconds. |
+| `kessl-bridge.service` | It runs `~/.local/bin/kessl-bridge`, after the server. With no flags, the bridge pairs itself over the socket of the vault on its first start, with the access `sign`, so it holds no client token of the access `full`. When it fails, it starts again after 5 seconds. |
 
 The two services give no vault name and no address, so they use the vault with the vault name `default`. The server listens on the socket of that vault, `$XDG_RUNTIME_DIR/kessl/default.sock`, and the bridge and the client `kessl` connect to it. systemd sets `XDG_RUNTIME_DIR` for a user service.
 

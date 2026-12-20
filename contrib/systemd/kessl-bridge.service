@@ -3,7 +3,7 @@ Description=The bridge of kessl
 After=kessl-server.service
 
 [Service]
-ExecStart=%h/.local/bin/kessl bridge
+ExecStart=%h/.local/bin/kessl-bridge
 Restart=on-failure
 RestartSec=5s
 
