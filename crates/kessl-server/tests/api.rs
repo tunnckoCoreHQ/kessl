@@ -839,6 +839,25 @@ async fn a_request_that_the_server_cannot_read_gets_an_error_as_json() {
 }
 
 #[tokio::test]
+async fn a_new_entry_with_an_empty_site_is_refused_and_stores_nothing() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+
+    let note = json!({"kind": "note", "text": "hi"});
+    let (status, body) = client
+        .post(
+            "/v1/entries",
+            json!({"site": "", "name": "alice", "secret": note}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "bad_request");
+
+    let (status, entries) = client.get("/v1/entries").await;
+    assert_eq!((status, entries), (StatusCode::OK, json!([])));
+}
+
+#[tokio::test]
 async fn an_error_for_a_body_quotes_no_value_of_the_body() {
     let machine = Machine::init().await;
     let client = machine.run().await;
