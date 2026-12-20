@@ -33,7 +33,7 @@ Run every command in the folder `crates/kessl-server`.
    wrangler r2 bucket create kessl-vault
    ```
 
-2. Deploy the Worker. The command builds the crate with `worker-build --release` and prints the address of the Worker, such as `https://kessl.<your subdomain>.workers.dev`.
+2. Deploy the Worker. The command builds the crate with `worker-build --release -- --features passkey`, so the Worker has the passkey logic, and prints the address of the Worker, such as `https://kessl.<your subdomain>.workers.dev`.
 
    ```sh
    wrangler deploy
@@ -106,7 +106,7 @@ The command `wrangler dev` runs the Worker on the local Workers runtime, with a 
 The test in `crates/kessl-server/tests/worker.rs` does the steps 3 to 7 on that runtime, with requests in the place of the commands of the clients. It makes an ML-DSA-65 passkey, logs in with it, and gets the same PRF output after the Worker starts again. It needs `wrangler` and `worker-build` on the `PATH`, so it has `#[ignore]`:
 
 ```sh
-cargo test -p kessl-server --test worker -- --ignored
+cargo test -p kessl-server --features passkey --test worker -- --ignored
 ```
 
 Nothing in the repo deploys to Cloudflare, and nobody has measured the Worker there. So the CPU time of a login on the Free plan is not known.

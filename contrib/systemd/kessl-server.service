@@ -2,7 +2,7 @@
 Description=The server of kessl
 
 [Service]
-ExecStart=%h/.local/bin/kessl-server run
+ExecStart=%h/.local/bin/kessl server run
 Restart=on-failure
 RestartSec=5s
 

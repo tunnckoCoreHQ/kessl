@@ -97,7 +97,11 @@ _Avoid_: PIN alone, client PIN
 The part that holds the vault, opens entries with its server key, and answers requests.
 
 **Client**:
-A part that asks a server, such as the client `kessl`, the bridge, or later a phone app or a browser extension. Every client pairs with a server once. A client holds no slot and opens no entry.
+A part that asks a server, such as the CLI, the bridge, or later a phone app or a browser extension. Every client pairs with a server once. A client holds no slot and opens no entry.
+
+**CLI**:
+The binary `kessl`, the client for the shell. Behind cargo features, it also runs the server as `kessl server` and the bridge as `kessl bridge`.
+_Avoid_: Client binary, command-line client
 
 **Pairing**:
 The one step in which a new client gets a name, an access, and a client token of its own from a server. A client on the machine of its server pairs itself over the socket, and a client on another machine pairs with a pairing code. After it, the client keeps the address of the server and its client token, and the owner can list the client and remove it.

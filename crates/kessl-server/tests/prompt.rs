@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 const PIN: &str = "1234";
 const WRONG_PIN: &str = "4321";
+#[cfg(feature = "passkey")]
 const GET_INFO: u8 = 0x04;
 
 /// The time of the clock when a test sets no other, in seconds since the Unix epoch.
@@ -298,7 +299,7 @@ async fn let_the_requests_run() {
 }
 
 #[tokio::test]
-async fn a_locked_server_asks_its_owner_for_the_pin_and_goes_on_with_the_same_request() {
+async fn a_locked_server_asks_its_user_for_the_pin_and_goes_on_with_the_same_request() {
     let machine = Machine::locked().await;
     assert!(machine.client.is_locked().await);
 
@@ -317,6 +318,7 @@ async fn a_locked_server_asks_its_owner_for_the_pin_and_goes_on_with_the_same_re
     );
 }
 
+#[cfg(feature = "passkey")]
 #[tokio::test]
 async fn a_ctap_request_of_a_client_with_the_access_sign_makes_a_locked_server_ask_too() {
     let machine = Machine::locked().await;
@@ -421,7 +423,7 @@ async fn one_prompt_shows_at_a_time_and_the_requests_that_arrive_wait_for_its_an
 }
 
 #[tokio::test]
-async fn the_requests_that_wait_for_a_prompt_that_the_owner_cancels_get_423() {
+async fn the_requests_that_wait_for_a_prompt_that_the_user_cancels_get_423() {
     let machine = Machine::locked().await;
 
     let first = machine.client.asks_for_the_entries();
@@ -531,7 +533,7 @@ async fn a_locked_server_of_a_vault_with_no_pin_asks_nobody() {
 }
 
 #[tokio::test]
-async fn an_unlocked_server_asks_its_owner_to_confirm_each_new_service_key() {
+async fn an_unlocked_server_asks_its_user_to_confirm_each_new_service_key() {
     let machine = Machine::locked().await;
     machine.client.unlock().await;
     assert!(machine.prompt.shown().is_empty());
@@ -566,7 +568,7 @@ async fn an_unlocked_server_asks_its_owner_to_confirm_each_new_service_key() {
 }
 
 #[tokio::test]
-async fn a_locked_server_asks_its_owner_to_confirm_a_new_service_key_and_stays_locked() {
+async fn a_locked_server_asks_its_user_to_confirm_a_new_service_key_and_stays_locked() {
     let machine = Machine::locked().await;
 
     machine.prompt.gives_the_pin(PIN);

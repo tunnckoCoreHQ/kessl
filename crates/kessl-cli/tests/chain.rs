@@ -1,5 +1,6 @@
-//! The whole chain but the kernel and the browser: the real binary `kessl-server`, and the loop of
+//! The whole chain but the kernel and the browser: the real `kessl server`, and the loop of
 //! the bridge on a device in memory, with the CTAPHID packets that Chromium 159.0.8154.107 sends.
+#![cfg(target_os = "linux")]
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
@@ -13,14 +14,13 @@ use std::time::{Duration, Instant};
 use std::{env, iter};
 
 use aws_lc_rs::{digest, signature as independent};
-use kessl_cli::bridge::Device;
 use kessl_core::client::Address;
+use kessl_fido::bridge::{Device, Error, Result};
 use soft_fido2_crypto::ecdh::KeyPair;
 use soft_fido2_crypto::pin_protocol::v2;
 use soft_fido2_ctap::cbor::{self, Value};
-use soft_fido2_transport::{Error, Result};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_kessl-server");
+const KESSL: &str = env!("CARGO_BIN_EXE_kessl");
 
 const CTAPHID_INIT: u8 = 0x06;
 const CTAPHID_CBOR: u8 = 0x10;
@@ -133,14 +133,15 @@ static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
     folder
 });
 
-/// One command of the binary on the vault in this folder, with no key protection, and with the PIN
-/// in the variable, so `init` makes the vault and `run` starts unlocked.
+/// One command of `kessl server` on the vault in this folder, with no key protection, and with the
+/// PIN in the variable, so `init` makes the vault and `run` starts unlocked.
 fn command(name: &str, folder: &Path) -> Command {
     let path = env::var_os("PATH").unwrap();
     let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
 
-    let mut command = Command::new(BINARY);
+    let mut command = Command::new(KESSL);
     command
+        .arg("server")
         .arg(name)
         .arg("--dir")
         .arg(folder.join("config"))
@@ -400,8 +401,8 @@ impl Chromium {
             to_browser,
         };
         let server =
-            kessl_cli::bridge::Server::new(&Address::Socket(socket), client_token, SERVER_TIMEOUT);
-        thread::spawn(move || kessl_cli::bridge::run(device, server));
+            kessl_fido::bridge::Server::new(&Address::Socket(socket), client_token, SERVER_TIMEOUT);
+        thread::spawn(move || kessl_fido::bridge::run(device, server));
 
         Self {
             to_bridge,

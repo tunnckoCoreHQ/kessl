@@ -1,7 +1,7 @@
 //! The passkey logic at the CTAP level, with requests shaped as Chromium 159 sends them.
 
 use aws_lc_rs::{hmac, signature as independent};
-use kessl_server::passkey::{Passkey, SecurityKey, site_of};
+use kessl_fido::passkey::{Passkey, SecurityKey, site_of};
 use soft_fido2_crypto::ecdh::KeyPair;
 use soft_fido2_crypto::pin_protocol::v2;
 use soft_fido2_ctap::Credential;

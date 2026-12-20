@@ -69,41 +69,41 @@ The generator makes a new secret from a recipe and stores nothing. The recipes a
 
 ## Install
 
-kessl runs on a Linux machine with a TPM and `systemd-creds`. A release has the binaries `kessl-server` and the client `kessl`, for Linux x86_64 and Linux arm64. The client runs the bridge as `kessl bridge`. These commands put the two binaries of the latest release in `~/.local/bin`:
+kessl runs on a Linux machine with a TPM and `systemd-creds`. A release has the binary `kessl`, for Linux x86_64 and Linux arm64. It runs the server as `kessl server` and the bridge as `kessl bridge`. These commands put the binary of the latest release in `~/.local/bin`:
 
 ```sh
 mkdir -p ~/.local/bin
 curl -fsSL "https://github.com/tunnckoCoreHQ/kessl/releases/latest/download/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \
-  | tar -xz -C ~/.local/bin kessl kessl-server
+  | tar -xz -C ~/.local/bin kessl
 ```
 
-The binaries need glibc 2.39 or newer, and the server of a release has the storage with the S3 API. The page of the [releases](https://github.com/tunnckoCoreHQ/kessl/releases) has the notes of each version.
+The binary needs glibc 2.39 or newer, and the server of a release has the storage with the S3 API. The page of the [releases](https://github.com/tunnckoCoreHQ/kessl/releases) has the notes of each version.
 
 A merge to `master` that changes what users get builds a nightly, a version such as `0.2.0-nightly.20261220.40`. The prerelease [Nightly](https://github.com/tunnckoCoreHQ/kessl/releases/tag/nightly) always holds the last one, and its notes give the commands.
 
-On NixOS, the flake of this repo gives the two binaries and a module that opens `/dev/uhid` and runs the server and the bridge as user services: see [docs/nix.md](docs/nix.md).
+On NixOS, the flake of this repo gives the binary and a module that opens `/dev/uhid` and runs the server and the bridge as user services: see [docs/nix.md](docs/nix.md).
 
 On Linux with no Nix, such as Debian, Ubuntu, Fedora, or Arch: [docs/linux-server.md](docs/linux-server.md) runs the server and the client, [docs/linux-bridge.md](docs/linux-bridge.md) runs the bridge, and [docs/linux-services.md](docs/linux-services.md) runs the two as systemd user services.
 
-To build kessl from this repo, run `cargo build --release`. The file `rust-toolchain.toml` picks the stable toolchain. The binaries are `target/release/kessl-server` and the client `target/release/kessl`. On Linux, the client has the command `kessl bridge` through the cargo feature `bridge`, which is on by default: `cargo build --release -p kessl-cli --no-default-features` builds a client with no bridge. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
+To build kessl from this repo, run `cargo build --release`. The file `rust-toolchain.toml` picks the stable toolchain. The binary is `target/release/kessl`. Every cargo feature is off by default, so this build is the client alone. The feature `server` of `kessl-cli` adds the command `kessl server`, its feature `passkey` adds the passkey logic to that server, and on Linux its feature `bridge` adds the command `kessl bridge`. A release has all three, and the storage with the S3 API: `cargo build --release -p kessl-cli --features server,passkey,bridge,kessl-server/s3`.
 
 ## Run it
 
 ### The first start
 
 ```sh
-kessl-server run
+kessl server run
 ```
 
 The first start makes the vault. The command asks for a new PIN twice, prints the recovery key, and then listens on the socket of the vault, unlocked. Only its user can open that socket, and the bridge and the client connect to it. It stops on Ctrl-C.
 
 ```text
-$ kessl-server run
+$ kessl server run
 New PIN:
 New PIN again:
 AGE-SECRET-KEY-PQ-1...
 This is the recovery key. Keep it offline: kessl does not show it again.
-kessl-server: listening on /run/user/1000/kessl/default.sock
+kessl server: listening on /run/user/1000/kessl/default.sock
 ```
 
 - **The PIN** is any text of 4 characters or more. You give it each time you unlock the server.
@@ -122,9 +122,9 @@ kessl bridge
 A server with a vault starts locked.
 
 ```text
-$ kessl-server run
-kessl-server: the server starts locked, and it asks for the PIN when a request needs an entry
-kessl-server: listening on /run/user/1000/kessl/default.sock
+$ kessl server run
+kessl server: the server starts locked, and it asks for the PIN when a request needs an entry
+kessl server: listening on /run/user/1000/kessl/default.sock
 ```
 
 When a login in a browser or a command of the client needs an entry, the server shows a prompt for the PIN. It runs the program `pinentry` of the machine, or the program of the setting `pinentry`. With the right PIN it unlocks and answers the request. You have three tries. After a cancel, the server answers `locked` for 30 seconds and shows no prompt in that time.
@@ -145,18 +145,18 @@ An unlocked server also locks itself after 10 minutes with no use of an entry, a
 A service has no terminal to ask for a PIN, so make the vault by hand first.
 
 ```sh
-kessl-server init
+kessl server init
 ```
 
-The command `kessl-server init` does what the first start does, and it does not listen: it asks for a new PIN twice and prints the recovery key. It stops with an error when the folder already holds `server.key`. After it, the service runs `kessl-server run`, which starts locked, and `kessl unlock` unlocks it.
+The command `kessl server init` does what the first start does, and it does not listen: it asks for a new PIN twice and prints the recovery key. It stops with an error when the folder already holds `server.key`. After it, the service runs `kessl server run`, which starts locked, and `kessl unlock` unlocks it.
 
-When `kessl-server run` finds no vault and no way to get a PIN, it stops with one line that says to run `kessl-server init`.
+When `kessl server run` finds no vault and no way to get a PIN, it stops with one line that says to run `kessl server init`.
 
 ### A start with no person there
 
-The variable `KESSL_PIN` gives the PIN to a machine that must start with no person there. With it, `kessl-server run` unlocks at its start.
+The variable `KESSL_PIN` gives the PIN to a machine that must start with no person there. With it, `kessl server run` unlocks at its start.
 
-A new vault takes its PIN from the variable too, with no prompt. Then `kessl-server run` prints the recovery key to its standard output, and for a service that is the log.
+A new vault takes its PIN from the variable too, with no prompt. Then `kessl server run` prints the recovery key to its standard output, and for a service that is the log.
 
 ### The settings
 
@@ -166,10 +166,10 @@ Every setting comes from one of four places, in this order: its flag, its variab
 | --- | --- | --- | --- | --- |
 | `--vault` | `KESSL_VAULT` | all three | The name of the vault, which picks the default folders and the socket | `default` |
 | `--dir` | `KESSL_DIR` | all three | The folder of the vault: `config.toml` and the own files of the program | `$XDG_CONFIG_HOME/kessl/<name>` |
-| `--store` | `KESSL_STORE` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
-| `--listen` | `KESSL_LISTEN` | `kessl-server` | A TCP address to listen on too, for a client on another machine. TCP has no TLS yet. | None: only the socket `$XDG_RUNTIME_DIR/kessl/<name>.sock` |
-| `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server run` | The idle time: the server locks itself after this long with no use of an entry, such as `30m` or `8h`. The value `never` turns the idle lock off. | `10m` |
-| `--pinentry` | `KESSL_PINENTRY` | `kessl-server run` | The pinentry program that asks for the PIN of a locked server and of each new service key | `pinentry` |
+| `--store` | `KESSL_STORE` | `kessl server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
+| `--listen` | `KESSL_LISTEN` | `kessl server` | A TCP address to listen on too, for a client on another machine. TCP has no TLS yet. | None: only the socket `$XDG_RUNTIME_DIR/kessl/<name>.sock` |
+| `--lock-after` | `KESSL_LOCK_AFTER` | `kessl server run` | The idle time: the server locks itself after this long with no use of an entry, such as `30m` or `8h`. The value `never` turns the idle lock off. | `10m` |
+| `--pinentry` | `KESSL_PINENTRY` | `kessl server run` | The pinentry program that asks for the PIN of a locked server and of each new service key | `pinentry` |
 | `--server` | `KESSL_SERVER` | `kessl bridge`, `kessl` | The TCP address of the server, as a URL. TCP has no TLS yet. | The address of the pairing, else the socket of the vault |
 | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | A file that holds the client token, in place of the pairing | None: the pairing |
 | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl bridge` | A file that holds the client token of the bridge, in place of the pairing | None: the pairing |
@@ -181,7 +181,7 @@ An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/k
 Every vault has a name, and one server serves one vault. A second vault needs its own name:
 
 ```sh
-kessl-server run --vault work
+kessl server run --vault work
 kessl bridge --vault work
 ```
 
@@ -193,13 +193,13 @@ Two servers can hold one vault, each with its own server key. The new server mak
 
 ```sh
 # On the new server. It prints the recipient of its server key.
-kessl-server join > second.recipient
+kessl server join > second.recipient
 
 # On a server that holds the vault. It writes every file again.
-kessl-server add-server "$(cat second.recipient)"
+kessl server add-server "$(cat second.recipient)"
 
 # On the new server, with the storage that both servers use.
-kessl-server run --store s3://bucket/kessl
+kessl server run --store s3://bucket/kessl
 ```
 
 The command `join` asks for a PIN as `init` does, and it makes no vault. The two servers keep the paired clients in the storage that they share, so a client that paired with one of them is a client of the other. The command `add-server` opens the server key of its own server, so it asks for the PIN of that server. The server of the vault can run during the command, and it needs no restart. Whoever changes the recipient on its way gets a slot in every file, so carry it over a channel that you trust. See [ADR-0010](lat.md/adr/0010-each-server-has-its-own-server-key.md).
@@ -208,7 +208,7 @@ Each server can also keep the vault in a storage of its own, such as a folder on
 
 ```sh
 # On the server of this machine, with the S3 API of the other storage in the AWS_* variables.
-kessl-server copy s3://kessl-vault
+kessl server copy s3://kessl-vault
 ```
 
 A storage with no vault gets the vault, with the recipients of this one. The two storages must list the same recipients: run `add-server` for each storage, or run `join` and `add-server` before the first copy. Of two files of one entry, the one with the later time inside wins, and a delete mark wins over an older entry. The copy moves passkeys too. It runs once: run it again, such as from a timer, to keep the two storages the same. See [ADR-0016](lat.md/adr/0016-the-later-file-of-an-entry-wins-a-copy.md).
@@ -219,24 +219,24 @@ A server gets a new server key in the slot of its old one, in every file of the 
 
 ```sh
 # The machine or its TPM is gone, or you have no PIN: the recovery key opens the vault.
-kessl-server recover
+kessl server recover
 
 # The server key may have leaked, or it is time for a new one: the PIN opens it.
-kessl-server rotate
+kessl server rotate
 ```
 
 - **`recover`** asks for the recovery key and for a new PIN twice. Use it on a new machine with the vault and no server key, or on a machine whose server key no longer opens.
 - **`rotate`** asks for the PIN and for a new PIN twice. Use it on a machine whose server key still opens.
 - **Both** print the recipient of the new server key first, write every file of the vault again, and put a new `server.key` in the folder. The paired clients stay, because the storage keeps them, so a client goes on with no new pairing. Remove a client whose client token leaked with `kessl clients rm`.
-- **More than one server.** The recovery key does not know whose slot to replace, so `recover` asks for the recipient of the server key to replace: `kessl-server recover --replace <recipient>`. The command `join`, `recover`, or `rotate` printed it when it made that key.
-- **A run that stops halfway** leaves every file open to the recovery key and to the other servers. Run `kessl-server recover --replace` with the recipient that the run printed, and it finishes the work. A vault with one server needs no `--replace`.
+- **More than one server.** The recovery key does not know whose slot to replace, so `recover` asks for the recipient of the server key to replace: `kessl server recover --replace <recipient>`. The command `join`, `recover`, or `rotate` printed it when it made that key.
+- **A run that stops halfway** leaves every file open to the recovery key and to the other servers. Run `kessl server recover --replace` with the recipient that the run printed, and it finishes the work. A vault with one server needs no `--replace`.
 - **Service keys.** The file of a service key holds the server key of the server that made it, so the service keys of this server stop working. Make them again after the command.
 
 With no terminal, the recovery key comes from the standard input, the PIN from the variable `KESSL_PIN`, and the new PIN from the variable `KESSL_NEW_PIN`. See [ADR-0015](lat.md/adr/0015-a-server-gets-a-new-server-key-in-the-slot-of-the-old-one.md).
 
 ### A new PIN
 
-The command `kessl-server pin` asks for the PIN and for a new PIN twice, and it seals the server key again with the new PIN. The server key stays the same, so no file of the vault changes. The command cannot remove the PIN. A server that runs takes the old PIN until it starts again. With no terminal, the PIN comes from the variable `KESSL_PIN`, and the new PIN from the variable `KESSL_NEW_PIN`.
+The command `kessl server pin` asks for the PIN and for a new PIN twice, and it seals the server key again with the new PIN. The server key stays the same, so no file of the vault changes. The command cannot remove the PIN. A server that runs takes the old PIN until it starts again. With no terminal, the PIN comes from the variable `KESSL_PIN`, and the new PIN from the variable `KESSL_NEW_PIN`.
 
 ### The client
 
@@ -333,7 +333,7 @@ The vault has three layers of keys.
 
 The variable `KESSL_PIN` is for a machine that must start with no person there. Then the PIN is on the machine, so the machine alone opens the server key. Such a server locks itself after its idle time too, and then it waits for a person, unless it runs with `--lock-after never`.
 
-**The recovery key.** The first start, or the command `init`, prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault. Then the command `kessl-server recover` takes it and gives the server a new server key.
+**The recovery key.** The first start, or the command `init`, prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault. Then the command `kessl server recover` takes it and gives the server a new server key.
 
 **A client token with the access `full`.** The client `kessl` holds one. Whoever holds it and reaches the address of the server gets what the HTTP API gives: the secret of every entry but the credential of a passkey, a signed login with each passkey, a change or a delete of each entry, the list of the clients, a new pairing code, and a lock of the server. An unlock needs the PIN too.
 
@@ -400,4 +400,4 @@ kessl wraps existing crates and has no cryptography of its own.
 
 ## License
 
-[AGPL 3.0](LICENSE). kessl links soft-fido2, which is under the AGPL 3.0, for all of its passkey logic, so kessl is under the AGPL 3.0 too. See [ADR-0005](lat.md/adr/0005-the-license-is-agpl.md).
+Every crate is under the [Apache License 2.0](LICENSE) but `kessl-fido`, which links soft-fido2 for the passkey logic and the bridge, and is under the [AGPL 3.0](crates/kessl-fido/LICENSE), as [ADR-0026](lat.md/adr/0026-only-the-code-on-soft-fido2-is-under-the-agpl.md) says. A build with the cargo feature `passkey` or `bridge` links `kessl-fido`, so it is under the AGPL 3.0 as a whole, as the release binary, the Nix package, and the Worker are, and every other build is under the Apache License 2.0.

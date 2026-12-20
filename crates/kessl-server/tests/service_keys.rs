@@ -1,4 +1,4 @@
-//! The service keys, through the router in process: what the owner does with the client token,
+//! The service keys, through the router in process: what the user does with the client token,
 //! and what an agent gets with a service key while the server is locked.
 
 use std::future::Future;
@@ -23,6 +23,7 @@ use tower::ServiceExt;
 const RFC_4226_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
 /// The CTAP request `getInfo`.
+#[cfg(feature = "passkey")]
 const GET_INFO: u8 = 0x04;
 
 /// A protection that seals nothing, for a machine with no TPM.
@@ -70,7 +71,7 @@ impl KeyProtection for NeverUnseals {
 struct Machine {
     storage: Storage,
     sealed_server_key: Vec<u8>,
-    /// The client token of a paired client with the access `full`: the owner.
+    /// The client token of a paired client with the access `full`: the user.
     client_token: String,
     /// The client token of a paired client with the access `sign`: the bridge.
     bridge_token: String,
@@ -111,7 +112,7 @@ impl Machine {
         )
     }
 
-    /// An unlocked server, and the client of its owner.
+    /// An unlocked server, and the client of its user.
     async fn unlocked(&self) -> Client {
         let server = self.server(Arc::new(Plain));
         server.unlock(None).await.unwrap();
@@ -123,7 +124,7 @@ impl Machine {
     }
 
     /// A server on the same storage that is locked and cannot unlock, and the client of its
-    /// owner. It never holds the server key.
+    /// user. It never holds the server key.
     async fn locked_for_good(&self) -> Client {
         let server = self.server(Arc::new(NeverUnseals));
         assert!(server.unlock(None).await.is_err());
@@ -196,7 +197,7 @@ impl Client {
         format!("/v1/entries/example.com/{}", entry["id"].as_str().unwrap())
     }
 
-    /// Makes a service key as the owner, and gives the key and its id.
+    /// Makes a service key as the user, and gives the key and its id.
     async fn add_service_key(&self, name: &str, access: &str) -> (String, String) {
         let new = json!({"name": name, "access": access});
         let (status, made) = self.post("/v1/service-keys", new).await;
@@ -212,7 +213,7 @@ fn note(text: &str) -> Value {
 }
 
 /// The requests that no service key is good for, with the id of a service key.
-fn requests_for_the_owner(id: &str) -> Vec<(Method, String)> {
+fn requests_for_the_user(id: &str) -> Vec<(Method, String)> {
     vec![
         (Method::POST, "/v1/lock".to_owned()),
         (Method::POST, "/v1/unlock".to_owned()),
@@ -228,16 +229,16 @@ fn requests_for_the_owner(id: &str) -> Vec<(Method, String)> {
 }
 
 #[tokio::test]
-async fn the_owner_adds_lists_and_removes_a_service_key_with_the_client_token() {
+async fn the_user_adds_lists_and_removes_a_service_key_with_the_client_token() {
     let machine = Machine::init().await;
-    let owner = machine.unlocked().await;
+    let user = machine.unlocked().await;
     assert_eq!(
-        owner.get("/v1/service-keys").await,
+        user.get("/v1/service-keys").await,
         (StatusCode::OK, json!([]))
     );
 
     let new = json!({"name": "ci", "access": "read"});
-    let (status, made) = owner.post("/v1/service-keys", new.clone()).await;
+    let (status, made) = user.post("/v1/service-keys", new.clone()).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(
         (&made["name"], &made["access"]),
@@ -252,17 +253,17 @@ async fn the_owner_adds_lists_and_removes_a_service_key_with_the_client_token() 
     let mut listed = made.clone();
     listed.as_object_mut().unwrap().remove("key");
     assert_eq!(
-        owner.get("/v1/service-keys").await,
+        user.get("/v1/service-keys").await,
         (StatusCode::OK, json!([listed]))
     );
 
-    let (status, body) = owner.post("/v1/service-keys", new).await;
+    let (status, body) = user.post("/v1/service-keys", new).await;
     assert_eq!(
         (status, &body["error"]),
         (StatusCode::CONFLICT, &json!("name_taken"))
     );
     let admin = json!({"name": "other", "access": "admin"});
-    let (status, body) = owner.post("/v1/service-keys", admin).await;
+    let (status, body) = user.post("/v1/service-keys", admin).await;
     assert_eq!(
         (status, &body["error"]),
         (StatusCode::BAD_REQUEST, &json!("bad_request"))
@@ -270,7 +271,7 @@ async fn the_owner_adds_lists_and_removes_a_service_key_with_the_client_token() 
 
     let of_key = format!("/v1/service-keys/{id}");
     assert_eq!(
-        owner.delete(&of_key).await,
+        user.delete(&of_key).await,
         (StatusCode::NO_CONTENT, Value::Null)
     );
     for no_key in [
@@ -278,14 +279,14 @@ async fn the_owner_adds_lists_and_removes_a_service_key_with_the_client_token() 
         "/v1/service-keys/00",
         "/v1/service-keys/not-hex",
     ] {
-        let (status, body) = owner.delete(no_key).await;
+        let (status, body) = user.delete(no_key).await;
         assert_eq!(
             (status, &body["error"]),
             (StatusCode::NOT_FOUND, &json!("not_found"))
         );
     }
     assert_eq!(
-        owner.get("/v1/service-keys").await,
+        user.get("/v1/service-keys").await,
         (StatusCode::OK, json!([]))
     );
 }
@@ -293,16 +294,16 @@ async fn the_owner_adds_lists_and_removes_a_service_key_with_the_client_token() 
 #[tokio::test]
 async fn a_vault_with_no_pin_manages_its_service_keys_only_on_an_unlocked_server() {
     let machine = Machine::init().await;
-    let owner = machine.unlocked().await;
-    let (_, id) = owner.add_service_key("ci", "read").await;
-    let (status, _) = owner.post("/v1/lock", json!({})).await;
+    let user = machine.unlocked().await;
+    let (_, id) = user.add_service_key("ci", "read").await;
+    let (status, _) = user.post("/v1/lock", json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     let new = json!({"name": "deploy", "access": "write"});
     for (status, body) in [
-        owner.get("/v1/service-keys").await,
-        owner.post("/v1/service-keys", new).await,
-        owner.delete(&format!("/v1/service-keys/{id}")).await,
+        user.get("/v1/service-keys").await,
+        user.post("/v1/service-keys", new).await,
+        user.delete(&format!("/v1/service-keys/{id}")).await,
     ] {
         assert_eq!(
             (status, &body["error"]),
@@ -312,8 +313,8 @@ async fn a_vault_with_no_pin_manages_its_service_keys_only_on_an_unlocked_server
 
     // A client token of the access `sign` and no token get the same answer as for every other
     // request.
-    let bridge = owner.with(&machine.bridge_token);
-    let nobody = owner.with("");
+    let bridge = user.with(&machine.bridge_token);
+    let nobody = user.with("");
     for client in [&bridge, &nobody] {
         let (status, body) = client.get("/v1/service-keys").await;
         assert_eq!(
@@ -326,17 +327,17 @@ async fn a_vault_with_no_pin_manages_its_service_keys_only_on_an_unlocked_server
 #[tokio::test]
 async fn a_service_key_reads_while_the_server_is_locked_and_the_server_stays_locked() {
     let machine = Machine::init().await;
-    let owner = machine.unlocked().await;
-    let of_note = owner.add_entry("todo", note("a note")).await;
+    let user = machine.unlocked().await;
+    let of_note = user.add_entry("todo", note("a note")).await;
     let hotp = json!({"kind": "hotp", "key": RFC_4226_KEY, "digits": 6, "counter": 0, "algorithm": "sha1"});
-    let of_hotp = owner.add_entry("otp", hotp).await;
+    let of_hotp = user.add_entry("otp", hotp).await;
     let seed = json!({"kind": "seed", "seed": format!("{}=", "A".repeat(43))});
-    let of_seed = owner.add_entry("seed", seed).await;
-    let (key, _) = owner.add_service_key("ci", "read").await;
+    let of_seed = user.add_entry("seed", seed).await;
+    let (key, _) = user.add_service_key("ci", "read").await;
 
     // This server never held the server key, and its key protection gives none.
-    let owner = machine.locked_for_good().await;
-    let agent = owner.with(&key);
+    let user = machine.locked_for_good().await;
+    let agent = user.with(&key);
 
     let (status, entries) = agent.get("/v1/entries").await;
     assert_eq!(
@@ -382,32 +383,36 @@ async fn a_service_key_reads_while_the_server_is_locked_and_the_server_stays_loc
         (StatusCode::OK, json!({"locked": true}))
     );
     for (status, body) in [
-        owner.get("/v1/entries").await,
-        owner.get(&of_note).await,
-        owner.post(&code, json!({})).await,
+        user.get("/v1/entries").await,
+        user.get(&of_note).await,
+        user.post(&code, json!({})).await,
     ] {
         assert_eq!(
             (status, &body["error"]),
             (StatusCode::LOCKED, &json!("locked"))
         );
     }
-    let bridge = owner.with(&machine.bridge_token);
-    let (status, _) = bridge
-        .send(Method::POST, "/v1/ctap", Body::from(vec![GET_INFO]))
-        .await;
-    assert_eq!(status, StatusCode::LOCKED);
+    // A server without the passkey logic answers no CTAP request, locked or not.
+    #[cfg(feature = "passkey")]
+    {
+        let bridge = user.with(&machine.bridge_token);
+        let (status, _) = bridge
+            .send(Method::POST, "/v1/ctap", Body::from(vec![GET_INFO]))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED);
+    }
 }
 
 #[tokio::test]
 async fn a_read_key_adds_replaces_and_deletes_no_entry_and_a_write_key_does() {
     let machine = Machine::init().await;
-    let owner = machine.unlocked().await;
-    let of_note = owner.add_entry("todo", note("a note")).await;
-    let (read_key, _) = owner.add_service_key("reader", "read").await;
-    let (write_key, _) = owner.add_service_key("writer", "write").await;
+    let user = machine.unlocked().await;
+    let of_note = user.add_entry("todo", note("a note")).await;
+    let (read_key, _) = user.add_service_key("reader", "read").await;
+    let (write_key, _) = user.add_service_key("writer", "write").await;
     let locked = machine.locked_for_good().await;
 
-    for server in [&owner, &locked] {
+    for server in [&user, &locked] {
         let reader = server.with(&read_key);
         let new = json!({"site": "example.com", "name": "new", "secret": note("new")});
         let replacement = json!({"name": "todo", "secret": note("changed")});
@@ -422,13 +427,13 @@ async fn a_read_key_adds_replaces_and_deletes_no_entry_and_a_write_key_does() {
             );
         }
     }
-    let (_, kept) = owner.get(&of_note).await;
+    let (_, kept) = user.get(&of_note).await;
     assert_eq!(
         kept["secret"]["text"], "a note",
         "a refused request changes no entry"
     );
 
-    // The write key reads too, and its changes are in the vault of the owner.
+    // The write key reads too, and its changes are in the vault of the user.
     let writer = locked.with(&write_key);
     let of_new = writer.add_entry("new", note("made by an agent")).await;
     let replacement = json!({"name": "todo", "secret": note("changed")});
@@ -440,31 +445,31 @@ async fn a_read_key_adds_replaces_and_deletes_no_entry_and_a_write_key_does() {
         (StatusCode::OK, &json!("changed"))
     );
 
-    let (_, entry) = owner.get(&of_new).await;
+    let (_, entry) = user.get(&of_new).await;
     assert_eq!(entry["secret"]["text"], "made by an agent");
-    let (_, entry) = owner.get(&of_note).await;
+    let (_, entry) = user.get(&of_note).await;
     assert_eq!(entry["secret"]["text"], "changed");
 
     assert_eq!(
         writer.delete(&of_new).await,
         (StatusCode::NO_CONTENT, Value::Null)
     );
-    let (status, _) = owner.get(&of_new).await;
+    let (status, _) = user.get(&of_new).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn a_service_key_never_gives_lock_unlock_the_service_keys_or_a_ctap_request() {
     let machine = Machine::init().await;
-    let owner = machine.unlocked().await;
-    let (read_key, id) = owner.add_service_key("reader", "read").await;
-    let (write_key, _) = owner.add_service_key("writer", "write").await;
+    let user = machine.unlocked().await;
+    let (read_key, id) = user.add_service_key("reader", "read").await;
+    let (write_key, _) = user.add_service_key("writer", "write").await;
     let locked = machine.locked_for_good().await;
 
-    for server in [&owner, &locked] {
+    for server in [&user, &locked] {
         for key in [&read_key, &write_key] {
             let agent = server.with(key);
-            for (method, path) in requests_for_the_owner(&id) {
+            for (method, path) in requests_for_the_user(&id) {
                 let (status, body) = agent.send(method.clone(), &path, Body::empty()).await;
                 assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
                 assert_eq!(body["error"], "unauthorized", "{method} {path}");
@@ -474,28 +479,28 @@ async fn a_service_key_never_gives_lock_unlock_the_service_keys_or_a_ctap_reques
 
     // No refused request did its work: the server is not locked, and the keys are there.
     assert_eq!(
-        owner.get("/v1/status").await,
+        user.get("/v1/status").await,
         (StatusCode::OK, json!({"locked": false}))
     );
-    let (_, keys) = owner.get("/v1/service-keys").await;
+    let (_, keys) = user.get("/v1/service-keys").await;
     assert_eq!(keys.as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
 async fn a_removed_service_key_gets_401_and_the_other_keys_stay_good() {
     let machine = Machine::init().await;
-    let owner = machine.unlocked().await;
-    let of_note = owner.add_entry("todo", note("a note")).await;
-    let (removed_key, id) = owner.add_service_key("old", "write").await;
-    let (kept_key, _) = owner.add_service_key("kept", "read").await;
+    let user = machine.unlocked().await;
+    let of_note = user.add_entry("todo", note("a note")).await;
+    let (removed_key, id) = user.add_service_key("old", "write").await;
+    let (kept_key, _) = user.add_service_key("kept", "read").await;
     let locked = machine.locked_for_good().await;
     let (status, _) = locked.with(&removed_key).get(&of_note).await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, _) = owner.delete(&format!("/v1/service-keys/{id}")).await;
+    let (status, _) = user.delete(&format!("/v1/service-keys/{id}")).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    for server in [&owner, &locked] {
+    for server in [&user, &locked] {
         let agent = server.with(&removed_key);
         for (status, body) in [
             agent.get("/v1/status").await,
@@ -518,14 +523,14 @@ async fn a_removed_service_key_gets_401_and_the_other_keys_stay_good() {
 #[tokio::test]
 async fn a_key_pair_that_is_no_service_key_of_the_vault_gets_401() {
     let machine = Machine::init().await;
-    let owner = machine.unlocked().await;
-    let of_note = owner.add_entry("todo", note("a note")).await;
-    owner.add_service_key("ci", "write").await;
+    let user = machine.unlocked().await;
+    let of_note = user.add_entry("todo", note("a note")).await;
+    user.add_service_key("ci", "write").await;
     let locked = machine.locked_for_good().await;
 
     let server_key = String::from_utf8(machine.sealed_server_key.clone()).unwrap();
     let other_key = KeyPair::generate().to_text();
-    for server in [&owner, &locked] {
+    for server in [&user, &locked] {
         for key in [&other_key, &server_key, &machine.recovery_key] {
             let (status, body) = server.with(key).get(&of_note).await;
             assert_eq!(
@@ -540,9 +545,9 @@ async fn a_key_pair_that_is_no_service_key_of_the_vault_gets_401() {
 async fn a_service_key_is_good_only_while_the_storage_holds_its_file() {
     let folder = TempDir::new().unwrap();
     let machine = Machine::init_in(&format!("file://{}", folder.path().display())).await;
-    let owner = machine.unlocked().await;
-    let of_note = owner.add_entry("todo", note("a note")).await;
-    let (key, id) = owner.add_service_key("ci", "read").await;
+    let user = machine.unlocked().await;
+    let of_note = user.add_entry("todo", note("a note")).await;
+    let (key, id) = user.add_service_key("ci", "read").await;
     let agent = machine.locked_for_good().await.with(&key);
     let (status, _) = agent.get(&of_note).await;
     assert_eq!(status, StatusCode::OK);
@@ -572,33 +577,33 @@ async fn a_use_with_a_service_key_does_not_start_the_idle_time_again() {
         Some(Duration::from_secs(60)),
     );
     server.unlock(Some("1234")).await.unwrap();
-    let owner = Client {
+    let user = Client {
         router: server.router(Via::Socket),
         bearer: paired(server.clients(), ClientAccess::Full).await,
     };
-    let of_note = owner.add_entry("todo", note("a note")).await;
+    let of_note = user.add_entry("todo", note("a note")).await;
     // This host gives no prompt, so the request for the key gives the PIN.
     let new = json!({"name": "ci", "access": "read", "pin": "1234"});
-    let (status, made) = owner.post("/v1/service-keys", new).await;
+    let (status, made) = user.post("/v1/service-keys", new).await;
     assert_eq!(status, StatusCode::CREATED);
-    let agent = owner.with(made["key"].as_str().unwrap());
+    let agent = user.with(made["key"].as_str().unwrap());
 
     // A use with the client token starts the idle time again.
     clock.pass(50);
-    let (status, _) = owner.get(&of_note).await;
+    let (status, _) = user.get(&of_note).await;
     assert_eq!(status, StatusCode::OK);
     clock.pass(20);
-    let (_, state) = owner.get("/v1/status").await;
+    let (_, state) = user.get("/v1/status").await;
     assert_eq!(state["locked"], false);
 
-    // A use with a service key does not: 70 seconds after the last use of the owner, the server
+    // A use with a service key does not: 70 seconds after the last use of the user, the server
     // is locked, and the service key still gets its answer.
     clock.pass(30);
     let (status, _) = agent.get(&of_note).await;
     assert_eq!(status, StatusCode::OK);
     clock.pass(20);
     assert_eq!(
-        owner.get("/v1/status").await,
+        user.get("/v1/status").await,
         (StatusCode::OK, json!({"locked": true}))
     );
     let (status, _) = agent.get(&of_note).await;
@@ -636,22 +641,22 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
         None,
     );
     server.unlock(Some("1234")).await.unwrap();
-    let owner = Client {
+    let user = Client {
         router: server.router(Via::Socket),
         bearer: paired(server.clients(), ClientAccess::Full).await,
     };
-    let of_note = owner.add_entry("todo", note("a note")).await;
-    let (read_key, _) = owner.add_service_key("reader", "read").await;
-    let (write_key, _) = owner.add_service_key("writer", "write").await;
+    let of_note = user.add_entry("todo", note("a note")).await;
+    let (read_key, _) = user.add_service_key("reader", "read").await;
+    let (write_key, _) = user.add_service_key("writer", "write").await;
     assert_eq!(
         prompt.0.load(Ordering::Relaxed),
         2,
-        "the owner confirmed each key"
+        "the user confirmed each key"
     );
     server.lock().await;
 
-    let reader = owner.with(&read_key);
-    let writer = owner.with(&write_key);
+    let reader = user.with(&read_key);
+    let writer = user.with(&write_key);
     let (status, entry) = reader.get(&of_note).await;
     assert_eq!(
         (status, &entry["secret"]["text"]),
@@ -662,7 +667,7 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
     writer.add_entry("new", note("made by an agent")).await;
     let (status, _) = writer.delete(&of_note).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    for (method, path) in requests_for_the_owner("00") {
+    for (method, path) in requests_for_the_user("00") {
         let (status, _) = reader.send(method.clone(), &path, Body::empty()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
     }
@@ -671,7 +676,7 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
     assert!(server.is_locked().await);
 
     // The prompt works: a request for an entry with the client token shows it once.
-    let (status, entries) = owner.get("/v1/entries").await;
+    let (status, entries) = user.get("/v1/entries").await;
     assert_eq!(
         (status, entries.as_array().unwrap().len()),
         (StatusCode::OK, 1)
@@ -700,7 +705,7 @@ async fn a_server_with_no_prompt_takes_the_pin_in_the_request_for_a_new_service_
         made.sealed_server_key,
         None,
     );
-    let owner = Client {
+    let user = Client {
         router: server.router(Via::Socket),
         bearer: paired(server.clients(), ClientAccess::Full).await,
     };
@@ -718,18 +723,18 @@ async fn a_server_with_no_prompt_takes_the_pin_in_the_request_for_a_new_service_
             new
         };
 
-        let (status, body) = owner.post("/v1/service-keys", new(None)).await;
+        let (status, body) = user.post("/v1/service-keys", new(None)).await;
         assert_eq!(
             (status, &body["error"]),
             (StatusCode::BAD_REQUEST, &json!("pin_needed"))
         );
-        let (status, body) = owner.post("/v1/service-keys", new(Some("4321"))).await;
+        let (status, body) = user.post("/v1/service-keys", new(Some("4321"))).await;
         assert_eq!(
             (status, &body["error"]),
             (StatusCode::FORBIDDEN, &json!("wrong_pin"))
         );
 
-        let (status, made) = owner.post("/v1/service-keys", new(Some("1234"))).await;
+        let (status, made) = user.post("/v1/service-keys", new(Some("1234"))).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(made["name"], name.as_str());
         assert_eq!(
@@ -737,11 +742,11 @@ async fn a_server_with_no_prompt_takes_the_pin_in_the_request_for_a_new_service_
             !unlocked,
             "the PIN unlocked nothing"
         );
-        let agent = owner.with(made["key"].as_str().unwrap());
+        let agent = user.with(made["key"].as_str().unwrap());
         assert_eq!(agent.get("/v1/entries").await, (StatusCode::OK, json!([])));
     }
 
-    let (_, listed) = owner.get("/v1/service-keys").await;
+    let (_, listed) = user.get("/v1/service-keys").await;
     let names: Vec<&Value> = listed
         .as_array()
         .unwrap()

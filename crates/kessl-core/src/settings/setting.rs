@@ -15,7 +15,10 @@ impl Program {
     /// The three programs, in the order that `kessl settings` prints them.
     pub const ALL: [Self; 3] = [Self::Server, Self::Bridge, Self::Client];
 
-    /// The name of the binary.
+    // @lat: [[0025-the-server-crate-is-a-library-and-kessl-server-runs-it]]
+    /// The name of the program, as `kessl settings` prints it and as the pairings know it. The
+    /// server and the bridge are commands of the binary `kessl`, and they keep the names of the
+    /// binaries that they were.
     pub fn name(self) -> &'static str {
         match self {
             Self::Server => "kessl-server",
@@ -42,7 +45,7 @@ pub enum Setting {
     Pinentry,
     /// The address of the server, for a client.
     Server,
-    /// The file that holds the client token of the client `kessl`, in place of its pairing.
+    /// The file that holds the client token of the CLI, in place of its pairing.
     ClientTokenFile,
     /// The file that holds the client token of the bridge, in place of its pairing.
     BridgeTokenFile,

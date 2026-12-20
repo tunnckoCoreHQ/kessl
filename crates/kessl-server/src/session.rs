@@ -1,8 +1,7 @@
 //! The session of a CTAP request: load the passkeys of the site, run the request, store, answer.
 
 use kessl_core::vault::{Entry, Error, Secret, Vault};
-
-use crate::passkey::{self, Answer, Passkey, SecurityKey};
+use kessl_fido::passkey::{self, Answer, Passkey, SecurityKey};
 
 // @lat: [[architecture#Key abstractions#The session of a CTAP request]]
 /// Answers one CTAP request with the answer of the security key, and stores what the request

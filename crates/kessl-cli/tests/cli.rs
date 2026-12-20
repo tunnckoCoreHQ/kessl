@@ -1,4 +1,4 @@
-//! The real binary `kessl` against a real `kessl-server` on a temp folder.
+//! The real binary `kessl` against a real `kessl server` on a temp folder.
 
 use std::fs::{self, Permissions};
 use std::io::Write;
@@ -24,28 +24,6 @@ const PIN: &str = "1234";
 /// The key of the test values of RFC 4226, in base32.
 const RFC_4226_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
-/// The binary `kessl-server` beside `kessl`. `cargo test` of the workspace builds it, and a test
-/// run of this crate alone builds it here.
-static SERVER_BINARY: LazyLock<PathBuf> = LazyLock::new(|| {
-    let binary = Path::new(KESSL).with_file_name("kessl-server");
-    if !binary.is_file() {
-        let built = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "--package",
-                "kessl-server",
-                "--bin",
-                "kessl-server",
-            ])
-            .status()
-            .unwrap();
-        assert!(built.success(), "cargo cannot build kessl-server");
-    }
-    assert!(binary.is_file(), "no {}", binary.display());
-
-    binary
-});
-
 /// A pinentry program of a test that shows nothing on the screen of this machine. It types the PIN
 /// to confirm a new service key, and it cancels every other prompt, such as for an unlock.
 const PINENTRY_THAT_CONFIRMS: &str = r#"#!/bin/sh
@@ -67,7 +45,7 @@ done
 /// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM, and with a
 /// `pinentry` that confirms each new service key and cancels every other prompt, so a test shows
 /// none on the screen of this machine. The program `pinentry-cancels` cancels every prompt. The
-/// tests of the server binary have a folder of their own, because they write other programs.
+/// tests of `kessl server` have a folder of their own, because they write other programs.
 static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-no-key-protection");
     fs::create_dir_all(&folder).unwrap();
@@ -153,16 +131,16 @@ impl Home {
         self.config().join("kessl").join(vault).join(file)
     }
 
-    /// One command of `kessl-server` with the PIN in the variable, so `init` makes the vault and
+    /// One command of `kessl server` with the PIN in the variable, so `init` makes the vault and
     /// `run` starts unlocked. The server has no idle lock, so its status is `unlocked` alone.
     fn server_command(&self, name: &str, vault: &str) -> Command {
         let path = env::var_os("PATH").unwrap();
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
 
-        let mut command = Command::new(&*SERVER_BINARY);
+        let mut command = Command::new(KESSL);
         without_the_variables_of_the_settings(&mut command);
         command
-            .args([name, "--vault", vault])
+            .args(["server", name, "--vault", vault])
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.folder.path().join("data"))
             .env("XDG_RUNTIME_DIR", self.runtime())
@@ -442,7 +420,12 @@ fn a_passkey_that_is_no_credential_is_refused_by_the_server() {
         secret,
     );
     assert_eq!(as_json.exit, 1, "{as_json:?}");
-    assert_eq!(as_json.error()["error"], "invalid_secret");
+    // A server without the passkey logic takes no passkey at all.
+    let refused = match cfg!(feature = "passkey") {
+        true => "invalid_secret",
+        false => "no_passkeys",
+    };
+    assert_eq!(as_json.error()["error"], refused);
     assert_eq!(home.value(&["ls"]), "");
 }
 
@@ -768,7 +751,7 @@ fn a_vault_name_alone_finds_the_server_and_the_client_token_of_that_vault() {
 }
 
 #[test]
-fn the_owner_makes_lists_and_removes_a_service_key() {
+fn the_user_makes_lists_and_removes_a_service_key() {
     let home = Home::serving(&["default"]);
     assert_eq!(home.value(&["service-key", "ls"]), "");
 
@@ -822,7 +805,7 @@ fn the_owner_makes_lists_and_removes_a_service_key() {
 }
 
 #[test]
-fn a_new_service_key_that_the_owner_cancels_gives_exit_code_5_and_no_key() {
+fn a_new_service_key_that_the_user_cancels_gives_exit_code_5_and_no_key() {
     let mut home = Home::new();
     home.serve_with_pinentry("default", "pinentry-cancels");
 
@@ -854,7 +837,7 @@ fn with_a_server_that_has_no_prompt_service_key_add_reads_the_pin_from_the_stand
         (wrong_pin.exit, &wrong_pin.error()["error"]),
         (1, &json!("wrong_pin"))
     );
-    // A PIN in the variable confirms nothing: the owner types it for each key.
+    // A PIN in the variable confirms nothing: the user types it for each key.
     let mut from_variable = home.kessl(&["service-key", "add", "ci"]);
     from_variable.env("KESSL_PIN", PIN);
     assert_eq!(run(&mut from_variable, "").exit, 2);
@@ -933,7 +916,7 @@ fn a_service_key_in_the_variable_works_on_a_locked_server_and_wins_over_the_clie
     assert_eq!(agent(&write_key, &["show", "example.com/bob"], "").exit, 3);
 
     // The service key wins over the client token of the file, of the variable, and of the flag.
-    // So a command of the owner fails, and `unlock` reads no PIN and unlocks nothing.
+    // So a command of the user fails, and `unlock` reads no PIN and unlocks nothing.
     let own_token = home.token_file("default");
     for arguments in [
         &["unlock"][..],

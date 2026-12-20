@@ -9,21 +9,22 @@ use std::time::Duration;
 
 use axum::Router;
 use kessl_core::vault::{Access, KeyPair, Storage, Vault};
+#[cfg(feature = "passkey")]
+use kessl_fido::passkey::SecurityKey;
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
 use crate::clients::{ClientAccess, Clients};
-use crate::passkey::SecurityKey;
 use crate::{Answer, Clock, KeyProtection, Prompt, Reason};
 
 /// The characters that a PIN has at least.
 const MIN_PIN_LENGTH: usize = 4;
 
-/// The PINs that the owner can try in the prompts of one request. After the last wrong one, the
-/// server gives up as for a prompt that the owner canceled.
+/// The PINs that the user can try in the prompts of one request. After the last wrong one, the
+/// server gives up as for a prompt that the user canceled.
 const PIN_TRIES: u32 = 3;
 
-/// The seconds that the server waits before it asks the owner again, after prompts that unlocked
+/// The seconds that the server waits before it asks the user again, after prompts that unlocked
 /// nothing.
 const ASK_AGAIN_AFTER: u64 = 30;
 
@@ -48,10 +49,10 @@ pub enum Error {
     #[error("the PIN is wrong")]
     WrongPin,
 
-    #[error("the owner confirmed no new service key")]
+    #[error("the user confirmed no new service key")]
     NotConfirmed,
 
-    #[error("this server asks its owner for the PIN in its prompt, so a request gives none")]
+    #[error("this server asks its user for the PIN in its prompt, so a request gives none")]
     PinInRequest,
 
     #[error("a client name has from 1 to 64 characters, and no control character")]
@@ -73,7 +74,7 @@ pub enum Error {
     Vault(#[from] kessl_core::vault::Error),
 }
 
-/// What `init` makes for the host of the server and for the owner.
+/// What `init` makes for the host of the server and for the user.
 pub struct Init {
     pub sealed_server_key: Vec<u8>,
     pub recovery_key: String,
@@ -140,7 +141,7 @@ pub(crate) enum OpenVault<'a> {
         vault: &'a Vault,
         _turn: MutexGuard<'a, Option<Unlocked>>,
     },
-    /// The vault that the PIN of the owner opened, for one new service key.
+    /// The vault that the PIN of the user opened, for one new service key.
     Confirmed {
         vault: Box<Vault>,
         _turn: MutexGuard<'a, Option<Unlocked>>,
@@ -163,6 +164,7 @@ impl Deref for OpenVault<'_> {
 /// What an unlocked server holds in memory. A lock drops all of it.
 pub(crate) struct Unlocked {
     pub(crate) vault: Vault,
+    #[cfg(feature = "passkey")]
     pub(crate) security_key: SecurityKey,
     /// A vault with no PIN has no idle lock, because its server would unlock again by
     /// itself.
@@ -322,7 +324,7 @@ impl Server {
     /// A locked server on a storage, with the sealed server key that `init` or `join` left for it.
     /// The storage holds its paired clients beside the vault.
     ///
-    /// With a prompt, a locked server asks its owner for the PIN when a request needs an entry.
+    /// With a prompt, a locked server asks its user for the PIN when a request needs an entry.
     /// With none, it refuses the request. The prompt also confirms each new service key, and with
     /// no prompt the request for the key gives the PIN. With an idle time, the server locks itself
     /// after that long with no use of an entry.
@@ -377,12 +379,12 @@ impl Server {
     }
 
     // @lat: [[architecture#Key abstractions#The prompt]]
-    /// Asks the owner for the PIN and unlocks the server with it, for a request that needs an
+    /// Asks the user for the PIN and unlocks the server with it, for a request that needs an
     /// entry while the server is locked.
     ///
     /// The server stays locked when its host gives no prompt, and when the prompts unlock
     /// nothing. Then it asks again only after 30 seconds.
-    async fn ask_owner(&self) {
+    async fn ask_user(&self) {
         let Some(prompt) = &self.inner.prompt else {
             return;
         };
@@ -435,10 +437,10 @@ impl Server {
     }
 
     // @lat: [[architecture#Key abstractions#The prompt]]
-    /// The vault for a new service key, for this one request, after the owner confirmed the key
+    /// The vault for a new service key, for this one request, after the user confirmed the key
     /// with the PIN. The server stays as it is, locked or unlocked.
     ///
-    /// A host with a prompt asks its owner through it, also while the server is unlocked, and it
+    /// A host with a prompt asks its user through it, also while the server is unlocked, and it
     /// takes no PIN from the request. A host with no prompt takes the PIN that the request sent,
     /// as an unlock does. A vault with no PIN has no PIN to confirm with, as its unlock takes
     /// none, so it gives the vault of the unlocked server.
@@ -472,7 +474,7 @@ impl Server {
         })
     }
 
-    /// Asks the owner to confirm a new service key with the PIN, and gives the server key that the
+    /// Asks the user to confirm a new service key with the PIN, and gives the server key that the
     /// PIN opened. It shows one prompt at a time and waits 30 seconds after a refusal, as for an
     /// unlock.
     async fn confirm_in_prompt(
@@ -508,6 +510,7 @@ impl Server {
     async fn open(&self, server_key: &KeyPair, has_pin: bool) -> Result<Unlocked, Error> {
         Ok(Unlocked {
             vault: Vault::open(self.inner.storage.clone(), server_key).await?,
+            #[cfg(feature = "passkey")]
             security_key: SecurityKey::new(),
             has_pin,
         })
@@ -546,7 +549,7 @@ impl Server {
     }
 
     /// Counts a use of an entry by a request. A request with a service key is no use by the
-    /// owner, so it does not start the idle time again.
+    /// user, so it does not start the idle time again.
     pub(crate) fn used_by(&self, bearer: &Bearer) {
         if !matches!(bearer, Bearer::ServiceKey { .. }) {
             self.start_idle_time();
@@ -616,7 +619,7 @@ impl Server {
         })
     }
 
-    /// The vault of the unlocked server, for one request at a time. A locked server asks its owner
+    /// The vault of the unlocked server, for one request at a time. A locked server asks its user
     /// for the PIN first.
     pub(crate) async fn vault(&self) -> Result<MappedMutexGuard<'_, Vault>, Locked> {
         let unlocked = self.unlocked_or_ask().await?;
@@ -627,13 +630,13 @@ impl Server {
     }
 
     /// What the unlocked server holds, for one request at a time that needs an entry. A locked
-    /// server asks its owner for the PIN first.
+    /// server asks its user for the PIN first.
     pub(crate) async fn unlocked_or_ask(&self) -> Result<MappedMutexGuard<'_, Unlocked>, Locked> {
         if let Ok(unlocked) = self.unlocked().await {
             return Ok(unlocked);
         }
 
-        self.ask_owner().await;
+        self.ask_user().await;
 
         self.unlocked().await
     }

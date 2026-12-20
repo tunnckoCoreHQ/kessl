@@ -178,3 +178,4 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 | `423` | `locked` | The server is locked, and no prompt unlocked it |
 | `500` | `unlock_failed` | The key protection failed, or the vault did not open |
 | `500` | `internal` | Every other error of the vault or of the clients: the storage, the encryption, or a file that is not valid |
+| `501` | `no_passkeys` | The server is built without the cargo feature `passkey`, and the request is `POST /v1/ctap` or sends an entry of the kind `passkey` |

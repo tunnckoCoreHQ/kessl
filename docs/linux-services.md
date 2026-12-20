@@ -1,12 +1,12 @@
 # The server and the bridge as systemd user services
 
-The two units of `contrib/systemd/` start the server and the bridge with the session of the user, and start them again after a failure. They have the settings of the NixOS module in `nix/module.nix`, and they run the binaries in `~/.local/bin`: see [linux-server.md](linux-server.md). The bridge also needs the access of [linux-bridge.md](linux-bridge.md).
+The two units of `contrib/systemd/` start the server and the bridge with the session of the user, and start them again after a failure. They have the settings of the NixOS module in `nix/module.nix`, and they run the binary `kessl` in `~/.local/bin`: see [linux-server.md](linux-server.md). The bridge also needs the access of [linux-bridge.md](linux-bridge.md).
 
 ## Files
 
 | File | Where it goes | What it runs |
 |------|---------------|--------------|
-| `contrib/systemd/kessl-server.service` | `~/.config/systemd/user/kessl-server.service` | `%h/.local/bin/kessl-server run` |
+| `contrib/systemd/kessl-server.service` | `~/.config/systemd/user/kessl-server.service` | `%h/.local/bin/kessl server run` |
 | `contrib/systemd/kessl-bridge.service` | `~/.config/systemd/user/kessl-bridge.service` | `%h/.local/bin/kessl bridge`, after the server |
 
 Both units have `Restart=on-failure`, `RestartSec=5s`, and `WantedBy=default.target`.
@@ -16,7 +16,7 @@ Both units have `Restart=on-failure`, `RestartSec=5s`, and `WantedBy=default.tar
 The service has no terminal to ask for a PIN, so it makes no vault. Make the vault first, in a terminal:
 
 ```sh
-kessl-server init
+kessl server init
 ```
 
 Then install and start the two units:
@@ -57,6 +57,6 @@ For the server alone, install and enable only `kessl-server.service`.
   ```
 
 - The server finds `systemd-creds` and `pinentry` on the `PATH` of the user manager. A pinentry program with a window needs `WAYLAND_DISPLAY` or `DISPLAY` there too: `systemctl --user show-environment` lists them, and `systemctl --user import-environment WAYLAND_DISPLAY DISPLAY` gives them from a shell of the session, before `systemctl --user restart kessl-server`. The NixOS module gives the server no pinentry program.
-- Binaries in another folder take a drop-in file with an empty `ExecStart=` line, then `ExecStart=` with the new path.
+- A binary in another folder takes a drop-in file with an empty `ExecStart=` line, then `ExecStart=` with the new path.
 
 The page [settings.md](settings.md) gives every setting and its variable.

@@ -1,6 +1,6 @@
 [package]
 name = "kessl-cli"
-description = "The command-line client of kessl: it asks a running server and works in a pipe"
+description = "The CLI of kessl: it asks a running server and works in a pipe"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,14 +11,21 @@ publish = false
 name = "kessl"
 path = "src/main.rs"
 
+# Every feature is off by default, so a default build links no AGPL code. The release turns all
+# three on. See ADR-0025 and ADR-0026.
 [features]
-default = ["bridge"]
-# The command `kessl bridge`, which makes the security key on `/dev/uhid`. Only Linux has
-# `/dev/uhid`, so on every other system the feature adds nothing.
-bridge = ["dep:soft-fido2-transport"]
+# The command `kessl server`, which runs the server of a vault on this machine.
+server = ["dep:kessl-server", "dep:tokio", "dep:zeroize"]
+# The passkey logic in the server of `kessl server`, from `kessl-fido`, which is under the AGPL 3.0.
+passkey = ["server", "kessl-server/passkey"]
+# The command `kessl bridge`, which makes the security key on `/dev/uhid`, from `kessl-fido`,
+# which is under the AGPL 3.0. Only Linux has `/dev/uhid`, so on every other system the feature
+# adds nothing.
+bridge = ["dep:kessl-fido", "kessl-fido/bridge"]
 
 [dependencies]
 kessl-core = { path = "../kessl-core" }
+kessl-server = { path = "../kessl-server", optional = true }
 
 clap = { version = "4", features = ["derive"] }
 humantime = "2"
@@ -26,11 +33,34 @@ percent-encoding = "2"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rpassword = "7"
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
 ureq = "3.6"
+zeroize = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-soft-fido2-transport = { version = "0.21", optional = true }
+kessl-fido = { path = "../kessl-fido", optional = true }
 
 [dev-dependencies]
+aws-lc-rs = "1.20"
+soft-fido2-crypto = "0.21"
+soft-fido2-ctap = { version = "0.21", default-features = false }
 tempfile = "3"
 tiny_http = "0.12"
+
+# The tests that run `kessl server` need the feature `server`. The test of the whole chain also
+# runs the loop of the bridge against the passkey logic.
+[[test]]
+name = "cli"
+required-features = ["server"]
+
+[[test]]
+name = "machine"
+required-features = ["server"]
+
+[[test]]
+name = "bridge"
+required-features = ["bridge"]
+
+[[test]]
+name = "chain"
+required-features = ["passkey", "bridge"]

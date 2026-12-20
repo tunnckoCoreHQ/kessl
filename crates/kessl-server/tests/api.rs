@@ -124,6 +124,7 @@ impl Machine {
     }
 
     /// The secret of an entry as the storage holds it. The API gives no credential of a passkey.
+    #[cfg(feature = "passkey")]
     async fn stored_secret(&self, site: &str, id: &str) -> Value {
         let server_key = std::str::from_utf8(&self.sealed_server_key).unwrap();
         let server_key = KeyPair::from_text(server_key).unwrap();
@@ -240,7 +241,7 @@ async fn a_locked_server_refuses_every_request_for_an_entry_until_it_is_unlocked
         (StatusCode::OK, json!({"locked": true}))
     );
 
-    for (method, path) in [
+    let mut for_an_entry = vec![
         (Method::GET, "/v1/entries"),
         (Method::POST, "/v1/entries"),
         (Method::GET, "/v1/entries/example.com/00"),
@@ -248,8 +249,12 @@ async fn a_locked_server_refuses_every_request_for_an_entry_until_it_is_unlocked
         (Method::DELETE, "/v1/entries/example.com/00"),
         (Method::POST, "/v1/entries/example.com/00/code"),
         (Method::POST, "/v1/entries/example.com/00/derive"),
-        (Method::POST, "/v1/ctap"),
-    ] {
+    ];
+    // A server without the passkey logic answers no CTAP request, locked or not.
+    if cfg!(feature = "passkey") {
+        for_an_entry.push((Method::POST, "/v1/ctap"));
+    }
+    for (method, path) in for_an_entry {
         let (status, body) = client.json(method.clone(), path, None).await;
         assert_eq!(status, StatusCode::LOCKED, "{method} {path}");
         assert_eq!(body["error"], "locked", "{method} {path}");
@@ -266,6 +271,7 @@ async fn a_locked_server_refuses_every_request_for_an_entry_until_it_is_unlocked
 }
 
 /// The CTAP side of a browser: enough to create a passkey and to log in with a PRF input.
+#[cfg(feature = "passkey")]
 mod browser {
     use soft_fido2_crypto::ecdh::KeyPair;
     use soft_fido2_crypto::pin_protocol::{v1, v2};
@@ -512,6 +518,7 @@ mod browser {
     }
 }
 
+#[cfg(feature = "passkey")]
 #[tokio::test]
 async fn a_login_that_finds_no_passkey_gets_202_with_no_body_and_a_probe_keeps_its_answer() {
     let machine = Machine::init().await;
@@ -524,6 +531,7 @@ async fn a_login_that_finds_no_passkey_gets_202_with_no_body_and_a_probe_keeps_i
     assert_eq!(probe, (StatusCode::OK, vec![0x2e]));
 }
 
+#[cfg(feature = "passkey")]
 #[tokio::test]
 async fn a_passkey_gives_the_same_prf_output_after_a_restart() {
     let machine = Machine::init().await;
@@ -607,6 +615,54 @@ async fn a_passkey_gives_the_same_prf_output_after_a_restart() {
     let (status, refused) = restarted.json(Method::PUT, &path, Some(body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(refused["error"], "invalid_secret");
+}
+
+#[cfg(not(feature = "passkey"))]
+#[tokio::test]
+async fn a_server_without_the_passkey_logic_answers_no_ctap_request_and_takes_no_passkey() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+    let (_, note) = client
+        .post(
+            "/v1/entries",
+            json!({"site": "example.com", "name": "alice", "secret": {"kind": "note", "text": "a"}}),
+        )
+        .await;
+    let of_note = format!("/v1/entries/example.com/{}", note["id"].as_str().unwrap());
+    let passkey = json!({"kind": "passkey", "credential": "oQEC/w=="});
+
+    let (status, answer) = client
+        .send(
+            Method::POST,
+            "/v1/ctap",
+            "application/octet-stream",
+            Body::from(vec![0x04]),
+        )
+        .await;
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(
+        (status, &answer["error"]),
+        (StatusCode::NOT_IMPLEMENTED, &json!("no_passkeys"))
+    );
+
+    for (method, path, body) in [
+        (
+            Method::POST,
+            "/v1/entries",
+            json!({"site": "example.com", "name": "alice", "secret": passkey}),
+        ),
+        (
+            Method::PUT,
+            of_note.as_str(),
+            json!({"name": "alice", "secret": passkey}),
+        ),
+    ] {
+        let (status, refused) = client.json(method.clone(), path, Some(body)).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+        assert_eq!(refused["error"], "no_passkeys", "{method} {path}");
+    }
+    let (_, kept) = client.get(&of_note).await;
+    assert_eq!(kept["secret"]["kind"], "note");
 }
 
 /// The base32 of `12345678901234567890`, the key of the test values of RFC 4226.
@@ -1075,12 +1131,15 @@ async fn only_a_request_that_uses_an_entry_starts_the_idle_time_again() {
         stranger.get("/v1/entries").await.0,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(client.ctap_status_of(browser::GET_INFO).await, 0x00);
-    assert_eq!(client.ctap_status_of(browser::RESET).await, 0x27);
-    let silence = client.answer_to_login("no-passkey.example", true).await;
-    assert_eq!(silence, (StatusCode::ACCEPTED, Vec::new()));
-    let probe = client.answer_to_login("no-passkey.example", false).await;
-    assert_eq!(probe, (StatusCode::OK, vec![0x2e]));
+    #[cfg(feature = "passkey")]
+    {
+        assert_eq!(client.ctap_status_of(browser::GET_INFO).await, 0x00);
+        assert_eq!(client.ctap_status_of(browser::RESET).await, 0x27);
+        let silence = client.answer_to_login("no-passkey.example", true).await;
+        assert_eq!(silence, (StatusCode::ACCEPTED, Vec::new()));
+        let probe = client.answer_to_login("no-passkey.example", false).await;
+        assert_eq!(probe, (StatusCode::OK, vec![0x2e]));
+    }
     assert_eq!(client.locks_at().await, Some(locks_at));
 
     let hotp = json!({"kind": "hotp", "key": RFC_4226_KEY, "digits": 6, "counter": 0, "algorithm": "sha1"});
@@ -1135,18 +1194,21 @@ async fn only_a_request_that_uses_an_entry_starts_the_idle_time_again() {
         );
     }
 
-    clock.pass(60);
-    client.create_passkey(browser::ML_DSA_65).await;
-    assert_eq!(
-        client.locks_at().await,
-        Some(clock.seconds() + HALF_AN_HOUR)
-    );
-    clock.pass(60);
-    client.log_in([0x33; 32]).await;
-    assert_eq!(
-        client.locks_at().await,
-        Some(clock.seconds() + HALF_AN_HOUR)
-    );
+    #[cfg(feature = "passkey")]
+    {
+        clock.pass(60);
+        client.create_passkey(browser::ML_DSA_65).await;
+        assert_eq!(
+            client.locks_at().await,
+            Some(clock.seconds() + HALF_AN_HOUR)
+        );
+        clock.pass(60);
+        client.log_in([0x33; 32]).await;
+        assert_eq!(
+            client.locks_at().await,
+            Some(clock.seconds() + HALF_AN_HOUR)
+        );
+    }
 }
 
 #[tokio::test]

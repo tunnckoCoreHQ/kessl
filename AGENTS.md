@@ -18,7 +18,9 @@ Run all of these before you report a change as done. CI runs the same commands.
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
+cargo test --all-features
 pnpm install
 pnpm lat
 ```

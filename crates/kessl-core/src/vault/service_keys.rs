@@ -1,4 +1,4 @@
-//! The service keys of a vault: each one opens the vault for one agent, with no owner there.
+//! The service keys of a vault: each one opens the vault for one agent, with no user there.
 //!
 //! A service key is a key pair. Its file holds the server key, with a slot for the service key
 //! and a slot for every recipient of the vault. So the service key alone opens the vault, and an

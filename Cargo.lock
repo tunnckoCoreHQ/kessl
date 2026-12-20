@@ -1614,17 +1614,23 @@ dependencies = [
 name = "kessl-cli"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "clap",
  "humantime",
  "kessl-core",
+ "kessl-fido",
+ "kessl-server",
  "percent-encoding",
  "qrcode",
  "rpassword",
  "serde_json",
- "soft-fido2-transport",
+ "soft-fido2-crypto",
+ "soft-fido2-ctap",
  "tempfile",
  "tiny_http",
+ "tokio",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -1659,6 +1665,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kessl-fido"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "kessl-core",
+ "soft-fido2-crypto",
+ "soft-fido2-ctap",
+ "soft-fido2-transport",
+ "tiny_http",
+ "ureq",
+]
+
+[[package]]
 name = "kessl-server"
 version = "0.0.0"
 dependencies = [
@@ -1667,23 +1686,18 @@ dependencies = [
  "axum",
  "bytes",
  "chrono",
- "clap",
  "futures-util",
  "getrandom 0.4.4",
  "hex",
- "humantime",
- "kessl-cli",
  "kessl-core",
+ "kessl-fido",
  "object_store",
  "percent-encoding",
- "qrcode",
- "rpassword",
  "serde",
  "serde_json",
  "sha2",
  "soft-fido2-crypto",
  "soft-fido2-ctap",
- "soft-fido2-transport",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",

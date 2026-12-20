@@ -1,4 +1,4 @@
-//! The commands of the real binary on this machine.
+//! The commands of `kessl server`, the server on this machine, in the real binary.
 
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
@@ -22,10 +22,18 @@ use tempfile::TempDir;
 use ureq::RequestBuilder;
 use ureq::typestate::{WithBody, WithoutBody};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_kessl-server");
+const KESSL: &str = env!("CARGO_BIN_EXE_kessl");
 
 /// The PIN of every vault of these tests.
 const PIN: &str = "1234";
+
+/// The command `kessl server`, with no command of its own yet.
+fn kessl_server() -> Command {
+    let mut command = Command::new(KESSL);
+    command.arg("server");
+
+    command
+}
 
 /// A running server that stops when the test ends, and the socket of its vault.
 struct Running {
@@ -97,7 +105,7 @@ fn pair(server: &Running, access: &str) -> String {
 }
 
 fn run(folder: &Path, dir: &Path, store: &str) -> Running {
-    let mut command = Command::new(BINARY);
+    let mut command = kessl_server();
     command
         .args(["run", "--dir"])
         .arg(dir)
@@ -115,7 +123,7 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     let dir = folder.path().join("config");
     let store = format!("file://{}", folder.path().join("data").display());
 
-    let init = Command::new(BINARY)
+    let init = kessl_server()
         .args(["init", "--dir"])
         .arg(&dir)
         .args(["--store", &store])
@@ -135,7 +143,7 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     assert!(folder.path().join("data/vault/meta.age").is_file());
     assert!(dir.join("server.key").is_file());
 
-    let again = Command::new(BINARY)
+    let again = kessl_server()
         .args(["init", "--dir"])
         .arg(&dir)
         .args(["--store", &store])
@@ -226,14 +234,14 @@ impl Home {
         self.folder.path().join("runtime")
     }
 
-    /// One command of the binary, with the XDG folders and the runtime folder of this home, no key
-    /// protection, the PIN in the variable, no idle lock, and no other variable of a setting from
-    /// the test run.
+    /// One command of `kessl server`, with the XDG folders and the runtime folder of this home,
+    /// no key protection, the PIN in the variable, no idle lock, and no other variable of a
+    /// setting from the test run.
     fn command(&self, name: &str) -> Command {
         let path = env::var_os("PATH").unwrap();
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
 
-        let mut command = Command::new(BINARY);
+        let mut command = kessl_server();
         command
             .arg(name)
             .env("XDG_CONFIG_HOME", self.config())
@@ -339,7 +347,7 @@ fn listed_clients(home: &Home) -> Vec<Vec<String>> {
 }
 
 #[test]
-fn the_owner_at_the_binary_adds_lists_and_removes_a_client_of_a_running_server() {
+fn the_user_at_the_server_adds_lists_and_removes_a_client_of_a_running_server() {
     let home = Home::new();
     home.init(&[]);
     let files: Vec<_> = fs::read_dir(home.config().join("kessl/default"))
@@ -745,7 +753,7 @@ fn with_no_vault_and_no_way_to_get_a_pin_run_and_init_stop_with_one_line_that_na
         let reason = String::from_utf8(stopped.stderr).unwrap();
         assert!(!stopped.status.success(), "{name}");
         assert_eq!(reason.lines().count(), 1, "{name}: {reason}");
-        assert!(reason.contains("`kessl-server init`"), "{name}: {reason}");
+        assert!(reason.contains("`kessl server init`"), "{name}: {reason}");
         assert_eq!(stopped.stdout, b"", "{name}");
     }
     assert!(!home.config().exists());
@@ -1191,7 +1199,7 @@ fn a_pin_with_a_percent_sign_comes_whole_from_the_pinentry_program() {
 }
 
 #[test]
-fn a_prompt_that_the_owner_cancels_gives_423_and_no_second_prompt_at_once() {
+fn a_prompt_that_the_user_cancels_gives_423_and_no_second_prompt_at_once() {
     let home = Home::new();
     home.init(&[]);
     let pinentry = FakePinentry::new();
@@ -1452,10 +1460,7 @@ fn a_config_file_with_a_mistake_stops_the_server_and_the_error_names_the_file() 
 
 #[test]
 fn the_flags_of_run_are_the_settings_of_the_server() {
-    let help = Command::new(BINARY)
-        .args(["run", "--help"])
-        .output()
-        .unwrap();
+    let help = kessl_server().args(["run", "--help"]).output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
 
     for setting in Setting::ALL {
@@ -1464,6 +1469,35 @@ fn the_flags_of_run_are_the_settings_of_the_server() {
         assert_eq!(help.contains(&flag), of_the_server, "{flag}: {help}");
     }
     assert!(help.contains("KESSL_<NAME>"), "{help}");
+}
+
+#[test]
+fn the_server_refuses_the_flags_of_the_cli() {
+    let home = Home::new();
+
+    for (flag, given) in [
+        ("--json", "--json"),
+        ("--server", "--server=http://127.0.0.1:9"),
+        ("--client-token-file", "--client-token-file=/own.token"),
+    ] {
+        for arguments in [["server", "clients", given], [given, "server", "clients"]] {
+            let refused = Command::new(KESSL)
+                .args(arguments)
+                .env("XDG_CONFIG_HOME", home.config())
+                .env("XDG_DATA_HOME", home.data())
+                .env("XDG_RUNTIME_DIR", home.runtime())
+                .output()
+                .unwrap();
+
+            let reason = String::from_utf8(refused.stderr).unwrap();
+            assert_eq!(refused.status.code(), Some(2), "{arguments:?}: {reason}");
+            assert!(
+                reason.contains(&format!("the server takes no {flag}")),
+                "{arguments:?}: {reason}"
+            );
+        }
+    }
+    assert!(!home.config().exists());
 }
 
 #[test]
@@ -1739,7 +1773,7 @@ fn pin_changes_nothing_without_the_pin_and_a_new_one() {
     assert!(!file.with_file_name("server.key.new").exists());
 }
 
-/// The owner's two servers: one on the storage of this machine, and one on another storage.
+/// The two servers of the user: one on the storage of this machine, and one on another storage.
 /// The command `copy` makes the two storages hold the same files, both ways.
 #[test]
 fn two_servers_on_two_storages_see_the_entries_of_each_other_after_a_copy() {

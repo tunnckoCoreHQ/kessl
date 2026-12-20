@@ -1,6 +1,6 @@
 # The bridge is a command of the binary kessl
 
-The binary `kessl` runs the bridge as `kessl bridge`, behind the cargo feature `bridge`, so a release has one binary fewer.
+The binary `kessl` runs the bridge as `kessl bridge`, behind the cargo feature `bridge`, so a release has one binary fewer. Superseded by [[0026-only-the-code-on-soft-fido2-is-under-the-agpl|ADR-0026]].
 
 The bridge was the binary `kessl-bridge`, in a crate of its own. A release had three binaries, the flake had three packages, and a user put three binaries on the path and kept them at one version. The bridge and the client `kessl` share most of their code: the settings, the address of the server, and the pairing.
 
@@ -11,3 +11,5 @@ The cargo feature `bridge` of `kessl-cli` gives the bridge. It is on by default,
 The flags of `kessl bridge` take the place of the global flags of `kessl` with the same names. So `kessl bridge --help` shows the settings of the bridge and no setting of the client, and the bridge refuses the flags `--json` and `--client-token-file` of the client.
 
 We rejected a binary of its own for the bridge, because it gives a user one more binary to install and to keep at the version of the client, for code that the two share.
+
+Superseded by [[0026-only-the-code-on-soft-fido2-is-under-the-agpl|ADR-0026]]: the feature `bridge` is off by default, because it links `soft-fido2`, and the loop of the bridge is the module `bridge` of the crate `kessl-fido`.

@@ -3,11 +3,14 @@ resolver = "3"
 members = [
     "crates/kessl-cli",
     "crates/kessl-core",
+    "crates/kessl-fido",
     "crates/kessl-server",
 ]
 
+# Every crate is under the Apache License 2.0 but `kessl-fido`, which links soft-fido2 and is
+# under the AGPL 3.0. See ADR-0026.
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 repository = "https://github.com/tunnckoCoreHQ/kessl"

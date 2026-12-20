@@ -2,7 +2,7 @@
 //! pairing with the server.
 //!
 //! A server listens on the socket of its vault, for the clients of its own user on the same
-//! machine. It listens on a TCP address only when its owner adds one.
+//! machine. It listens on a TCP address only when its user adds one.
 //!
 //! Every client pairs with a server once, and then it keeps the address of the server and its
 //! client token. A client that reaches the server over the socket pairs itself with no code.
