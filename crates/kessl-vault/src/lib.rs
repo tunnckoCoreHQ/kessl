@@ -9,6 +9,7 @@
 //! - [`KeyPair`] is a server key, a recovery key, or a service key.
 //! - [`Vault::add_service_key`] makes a [`ServiceKey`] for an agent, and
 //!   [`Vault::open_with_service_key`] opens the vault with it alone.
+//! - [`replace_server_key`] gives a server a new server key.
 //!
 //! The crate takes the current time from its caller. It has no HTTP and no
 //! process calls.
@@ -29,4 +30,4 @@ pub use keys::KeyPair;
 pub use secret::{Algorithm, Secret};
 pub use service_keys::{Access, ServiceKey};
 pub use storage::{Storage, storage_from_url};
-pub use vault::{Entry, Vault};
+pub use vault::{Entry, Vault, replace_server_key};

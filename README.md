@@ -199,6 +199,31 @@ kessl-server run --store s3://bucket/kessl
 
 The command `join` asks for a PIN as `init` does, and it makes no vault. The command `add-server` opens the server key of its own server, so it asks for the PIN of that server. The server of the vault can run during the command, and it needs no restart. Whoever changes the recipient on its way gets a slot in every file, so carry it over a channel that you trust. See [ADR-0010](docs/adr/0010-each-server-has-its-own-server-key.md).
 
+### A new server key
+
+A server gets a new server key in the slot of its old one, in every file of the vault. The old server key then opens nothing, and the slots of the recovery key and of the other servers stay. Stop the server of this vault first, and start it and its bridge again after.
+
+```sh
+# The machine or its TPM is gone, or you have no PIN: the recovery key opens the vault.
+kessl-server recover
+
+# The server key may have leaked, or it is time for a new one: the PIN opens it.
+kessl-server rotate
+```
+
+- **`recover`** asks for the recovery key and for a new PIN twice. Use it on a new machine with the vault and no server key, or on a machine whose server key no longer opens.
+- **`rotate`** asks for the PIN and for a new PIN twice. Use it on a machine whose server key still opens.
+- **Both** print the recipient of the new server key first, write every file of the vault again, and put a new `server.key`, `client.token`, and `bridge.token` in the folder. The old tokens are good for nothing.
+- **More than one server.** The recovery key does not know whose slot to replace, so `recover` asks for the recipient of the server key to replace: `kessl-server recover --replace <recipient>`. The command `join`, `recover`, or `rotate` printed it when it made that key.
+- **A run that stops halfway** leaves every file open to the recovery key and to the other servers. Run `kessl-server recover --replace` with the recipient that the run printed, and it finishes the work. A vault with one server needs no `--replace`.
+- **Service keys.** The file of a service key holds the server key of the server that made it, so the service keys of this server stop working. Make them again after the command.
+
+With no terminal, the recovery key comes from the standard input, the PIN from the variable `KESSL_PIN`, and the new PIN from the variable `KESSL_NEW_PIN`. See [ADR-0015](docs/adr/0015-a-server-gets-a-new-server-key-in-the-slot-of-the-old-one.md).
+
+### A new PIN
+
+The command `kessl-server pin` asks for the PIN and for a new PIN twice, and it seals the server key again with the new PIN. The server key stays the same, so no file of the vault changes. The command cannot remove the PIN. A server that runs takes the old PIN until it starts again. With no terminal, the PIN comes from the variable `KESSL_PIN`, and the new PIN from the variable `KESSL_NEW_PIN`.
+
 ### The client
 
 The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` may prompt: it takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo. Every command takes `--json`.
@@ -290,7 +315,7 @@ The vault has three layers of keys.
 
 The variable `KESSL_PIN` is for a machine that must start with no person there. Then the PIN is on the machine, so the machine alone opens the server key. Such a server locks itself after its idle time too, and then it waits for a person, unless it runs with `--lock-after never`.
 
-**The recovery key.** The first start, or the command `init`, prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault.
+**The recovery key.** The first start, or the command `init`, prints it once. When the machine or its TPM is gone, the recovery key is the only key that opens the vault. Then the command `kessl-server recover` takes it and gives the server a new server key.
 
 **The client token.** Every request of a client but the bridge carries it. Whoever holds the token and reaches the address of the server gets what the HTTP API gives: the secret of every entry but the credential of a passkey, a signed login with each passkey, a change or a delete of each entry, and a lock of the server. An unlock needs the PIN too.
 
@@ -309,20 +334,20 @@ The server folder has the mode `0700`, and the three files in it have the mode `
 
 **What the tests check.** Depot CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`. The tests need no TPM and no `/dev/uhid`.
 
-- The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. A second server key gets its slots, and a server that runs writes for it with no restart. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site.
+- The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. A second server key gets its slots, and a server that runs writes for it with no restart. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site. A new server key takes the slot of the old one and keeps the other slots, a run that stops halfway loses no file, and a second run finishes it.
 - The codes, the derived keys, and every recipe of the generator.
 - The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server with no prompt refuses every request for an entry with a token, and a vault with a PIN unlocks only with the PIN. A locked server with a prompt asks for the PIN, shows one prompt at a time, and goes on with the same request. Every kind goes through every route for an entry.
 - The idle lock, with a clock that the tests move. A server locks itself after its idle time, only a use of an entry starts that time again, and the timer of the binary locks an idle server when no request comes.
 - The service keys. A server that never held the server key answers a request with a service key, and it stays locked for the client token. The access `read` adds, replaces, and deletes no entry. A service key gets `401` for a lock, an unlock, a CTAP request, and the service keys themselves, and for every request after it is removed. A use with a service key does not start the idle time again.
 - The passkey logic, with CTAP requests that the tests build as a browser does. An independent verifier accepts the signatures of ML-DSA-65, EdDSA, and ES256 passkeys. A passkey gives the same PRF output after a restart, and it signs nothing for another site.
 - The bridge, on a device in memory and against a fake server. A request of several packets reaches the server as one body. An answer of 92 packets comes back complete and in order. A server that is down or does not answer gives the browser an error. While the server works, the bridge sends keepalive packets, and a cancel of the browser ends the call.
-- The server binary and the client, with a `systemd-creds` of the test that seals nothing. The first start makes the vault and listens unlocked. A later start is locked until `kessl unlock` gives the PIN, or until a pinentry program of the test gives it for a request.
+- The server binary and the client, with a `systemd-creds` of the test that seals nothing. The first start makes the vault and listens unlocked. A later start is locked until `kessl unlock` gives the PIN, or until a pinentry program of the test gives it for a request. The commands `recover` and `rotate` give a server a new server key, and then its old server key and its old tokens open nothing, while a second server goes on. The command `pin` changes the PIN and keeps the server key.
 
 **Not proven yet.**
 
 - A login in a real browser. No test runs a browser.
 - The bridge on a real `/dev/uhid`. One test covers it, and `cargo test` skips it because it needs the device.
-- The questions for the PIN in a terminal, and a real pinentry program. No test runs a terminal.
+- The questions for the PIN and for the recovery key in a terminal, and a real pinentry program. No test runs a terminal.
 
 Two more tests need a real machine, and `cargo test` skips them too: the commands `init` and `run` with `systemd-creds` and a TPM, and a storage with the S3 API.
 
@@ -338,7 +363,7 @@ Two more tests need a real machine, and `cargo test` skips them too: the command
 - The security key refuses the reset command, credential management, and every request for a security key PIN, and the bridge refuses U2F messages. The HTTP API deletes a passkey.
 - The use counter of a passkey is always zero. See [ADR-0004](docs/adr/0004-passkey-use-counters-are-always-zero.md).
 - The ML-DSA passkeys need the feature `experimental-ml-dsa` of soft-fido2.
-- kessl has no command that uses the recovery key. You open the files with `age`.
+- A copy of the storage from before `recover` or `rotate` still opens with the old server key.
 
 ## What it builds on
 

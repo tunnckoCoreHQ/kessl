@@ -17,14 +17,14 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Component | Location | Responsibility |
 |-----------|----------|---------------|
 | Vault | `crates/kessl-vault` | Entries, kinds, slots, the storage layout, the service keys, the generator, the codes, and the derived keys |
-| Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, `join`, the locked and unlocked state, the idle lock, and what a request sent: one of the two tokens, or a service key |
+| Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, `join`, `replace_server_key`, the locked and unlocked state, the idle lock, and what a request sent: one of the two tokens, or a service key |
 | HTTP API | `crates/kessl-server/src/api.rs` | The `axum` router, what each token and each service key is good for, the handlers, and the error codes |
 | Passkey logic | `crates/kessl-server/src/passkey.rs` | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
 | Session | `crates/kessl-server/src/session.rs` | One CTAP request: load the passkeys of the site, run the request, store, answer |
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
 | Clock | `crates/kessl-server/src/clock.rs` | The trait `Clock` |
 | Prompt | `crates/kessl-server/src/prompt.rs` | The trait `Prompt` and its `Answer` |
-| Server binary | `crates/kessl-server/src/main.rs` | The commands `init`, `run`, `join`, and `add-server`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, the timer of the idle lock, and the listeners: the socket of the vault, and a TCP address |
+| Server binary | `crates/kessl-server/src/main.rs` | The commands `init`, `run`, `join`, `add-server`, `recover`, `rotate`, and `pin`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, the timer of the idle lock, and the listeners: the socket of the vault, and a TCP address |
 | Pinentry | `crates/kessl-server/src/pinentry.rs` | `Pinentry`, the prompt of the server binary: it runs a pinentry program |
 | Client library | `crates/kessl-client` | `Address`: where a client finds a server, and the `ureq` agent that reaches it over a Unix socket or over TCP |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
@@ -32,7 +32,7 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
 | Settings | `crates/kessl-settings` | The names of the settings, the order of the places that give a value, the config file, and the settings of a program on a Linux machine. The page [settings.md](settings.md) gives its contract. |
 
-The server library takes its storage, its key protection, its clock, its prompt, its two tokens, and the PIN as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, no timer, and no task, opens no socket, and reads no file, no clock, no variable, and no terminal, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller. The host also says how the requests of each listener come: `Server::router` takes a `Via`, which is `Via::Socket` for the socket of the vault and `Via::Network` for a TCP address. The router puts it in the extensions of each request, before the token check, so a handler can tell a request of the user of the server from a request over the network. No handler reads it yet.
+The server library takes its storage, its key protection, its clock, its prompt, its two tokens, the PIN, and the server keys and the recovery key as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, no timer, and no task, opens no socket, and reads no file, no clock, no variable, and no terminal, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller. The host also says how the requests of each listener come: `Server::router` takes a `Via`, which is `Via::Socket` for the socket of the vault and `Via::Network` for a TCP address. The router puts it in the extensions of each request, before the token check, so a handler can tell a request of the user of the server from a request over the network. No handler reads it yet.
 
 ## Storage
 
@@ -268,6 +268,30 @@ New server:     kessl-server run           → Vault::open with its own server k
 - The new server opens the vault only after the command: before it, `kessl-server run` stops with the error of `Error::NoSlot`, and `POST /v1/unlock` answers `500` with `unlock_failed`.
 - The new server uses the same storage with its own `--store`, such as one `s3://` URL for both servers.
 
+### A new server key
+
+A server gets a new server key in the slot of its old one, in every file. The slots of the recovery key and of the other servers stay. See [ADR-0015](adr/0015-a-server-gets-a-new-server-key-in-the-slot-of-the-old-one.md).
+
+```
+kessl-server recover [--replace <recipient>]   → KeyPair::from_text reads the recovery key
+kessl-server rotate                            → open_server_key opens the server key of this server
+  → main.rs makes the new server key and prints its recipient
+    → kessl_server::replace_server_key with Opener::RecoveryKey or Opener::ServerKey
+      → seal_server_key seals the new server key with the new PIN
+      → kessl_vault::replace_server_key writes meta.age, then every file that the new key does not open
+  → main.rs writes server.key, client.token, and bridge.token in place of the old ones
+```
+
+- The two commands differ only in the key that opens the vault. The command `recover` takes the recovery key from a standard input that is no terminal, else from a prompt without echo. The command `rotate` opens the server key of this server as `add-server` does. Each one takes the new PIN from the variable `KESSL_NEW_PIN`, else from a prompt without echo that asks twice. With no variable and a standard input that is no terminal, it stops before it changes anything.
+- The function `kessl_vault::replace_server_key` in `crates/kessl-vault/src/vault.rs` takes the key that opens the vault, the recipient of the old server key, and the new server key. The key that opens the vault is the recovery key or the old server key: another server key gives `Error::WrongRecoveryKey`, and a key with no slot gives `Error::NoSlot`. With no recipient, the vault must have one server key, else it gives `Error::WhichServerKey` with the recipients of its server keys. The command `recover` gives the recipient with `--replace`, and `rotate` gives the one of its own server key.
+- The vault writes `meta.age` first. From then on, a server that runs writes each file for the new list, and the old server key reads no list. Then the function `write_files_again` writes again every file that the new server key does not open, and it runs again until it writes none. The function `opens` reads only the header of a file. `Vault::add_recipient` uses `write_files_again` too.
+- The new server key is sealed before a file changes, so a short PIN or a key protection that fails leaves the vault as it was. A run that stops halfway leaves every file open to the recovery key and to the other servers. The command prints the recipient of the new server key on the standard output before the vault changes, and `recover --replace <that recipient>` finishes the work.
+- The binary writes each of the three files beside the old one and renames it, with the function `replace_private`. So the folder holds the old file or the new one, and never half a file.
+- The server of this folder stops working when its old server key loses its slot, so stop it first and start it again after. The other servers go on with no restart.
+- The file of a service key holds the server key of the server that made it, so a new server key makes the service keys of this server useless, as [ADR-0013](adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md) says. The two commands leave those files as they are, and the owner makes the service keys again.
+
+The command `kessl-server pin` changes the PIN of the vault, and it cannot remove it. It opens the server key of this server as `add-server` does, takes the new PIN as `rotate` does, and seals the same server key again with `kessl_server::seal_server_key`. So no file of the vault changes. A server that runs keeps the sealed server key that it read at its start, so it takes the old PIN until it starts again.
+
 ## Key Abstractions
 
 ### The key protection
@@ -356,3 +380,4 @@ New server:     kessl-server run           → Vault::open with its own server k
 - **Every setting comes from four places, and a secret is no setting**. See [ADR-0012](adr/0012-every-setting-comes-from-four-places-and-a-secret-is-no-setting.md).
 - **A service key opens the vault with no owner there**. See [ADR-0013](adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
 - **A server listens on a Unix socket, and on TCP only when asked**. See [ADR-0014](adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
+- **A server gets a new server key in the slot of the old one**. See [ADR-0015](adr/0015-a-server-gets-a-new-server-key-in-the-slot-of-the-old-one.md).

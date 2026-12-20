@@ -34,7 +34,7 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 
 | Tests | What they use in place of the machine |
 |-------|---------------------------------------|
-| `crates/kessl-vault/tests/` | The storage `memory:///` and local temp folders |
+| `crates/kessl-vault/tests/` | The storage `memory:///` and local temp folders. `StopsAfter` in `tests/common/mod.rs` is a storage that refuses every write after a number of them, for a run that stops halfway. |
 | `crates/kessl-settings/tests/` | An `Environment` of the test in the place of the variables of the process, and local temp folders |
 | `crates/kessl-server/tests/api.rs`, `passkey.rs`, `service_keys.rs` | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does. The tests of the service keys also use a key protection that never unseals, so their locked server never holds the server key. |
 | `crates/kessl-server/tests/prompt.rs` | A key protection, a clock, and a prompt of the test, which gives the answers that the test sends it |
@@ -45,7 +45,7 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 | `crates/kessl-bridge/tests/proxy.rs` | A fake server and a listener in the place of an HTTP proxy. The test sets the proxy variables of its own process, so it has a file of its own. |
 | `crates/kessl-cli/tests/cli.rs` | The binary `kessl` against the binary `kessl-server` on a temp folder, with a `systemd-creds` of the test that seals nothing. The server binary is the one beside `kessl` in the target folder: `cargo test` of the workspace builds it, and a test run of this crate alone builds it with `cargo build`. |
 
-The tests that run the binary `kessl-server` give the PIN in the variable `KESSL_PIN` or with a pinentry program of the test, so no test needs a terminal. No test covers the questions for the PIN in a terminal.
+The tests that run the binary `kessl-server` give the PIN in the variable `KESSL_PIN` or with a pinentry program of the test, and a new PIN in `KESSL_NEW_PIN`, so no test needs a terminal. No test covers the questions for the PIN and for the recovery key in a terminal.
 
 Three tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test -- --ignored <name>`.
 

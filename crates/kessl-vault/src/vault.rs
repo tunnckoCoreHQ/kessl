@@ -2,6 +2,7 @@
 //! Nothing here knows a kind.
 
 use std::io::Write;
+use std::iter;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -299,18 +300,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             recipient.parse().map_err(|_| Error::InvalidRecipient)?;
         let recipients = self.write_recipient(recipient).await?;
 
-        let files: Vec<ObjectMeta> = self
-            .storage
-            .list(Some(&Path::from(FOLDER)))
-            .try_collect()
-            .await?;
-        for file in files {
-            if file.location == meta_path() {
-                continue;
-            }
-
-            self.seal_again(&file.location, &recipients).await?;
-        }
+        write_files_again(&self.storage, &self.server_key, &recipients, None).await?;
 
         Ok(())
     }
@@ -339,32 +329,6 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             };
 
             return Ok(recipients);
-        }
-    }
-
-    /// Writes one file again for a list of recipients. It reads a file again that a server
-    /// changed at the same moment, and it leaves a file that is gone.
-    async fn seal_again(
-        &self,
-        path: &Path,
-        recipients: &[age::pq::Recipient],
-    ) -> Result<(), Error> {
-        loop {
-            let result = match self.storage.get(path).await {
-                Ok(result) => result,
-                Err(object_store::Error::NotFound { .. }) => return Ok(()),
-                Err(error) => return Err(error.into()),
-            };
-            let read = version_of(&result.meta);
-            let content = age::decrypt(&self.server_key, &result.bytes().await?)?;
-
-            let file = encrypt(recipients, &content)?;
-            match write(&self.storage, path, file, Some(read)).await {
-                Err(Error::Changed) => continue,
-                written => written?,
-            };
-
-            return Ok(());
         }
     }
 
@@ -462,6 +426,149 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
 
         hex::encode(&mac.finalize().into_bytes()[..16])
     }
+}
+
+/// Gives one server a new server key: the new server key takes the slot of the old one in every
+/// file. The slots of the recovery key and of the other servers stay.
+///
+/// `opener` opens the vault: the recovery key, or the old server key itself. `old` is the
+/// recipient of the old server key. With none, the vault must have one server key, and that one
+/// is the old one.
+///
+/// `meta.age` is the first file, as for a new recipient. From then on, a server that runs writes
+/// each file for the new list, and the old server key reads no list. Then the vault writes again
+/// every file that the new server key does not open, and it looks again until it finds none. So a
+/// server that runs with the old server key and writes once more leaves no file behind.
+///
+/// A run that stops halfway leaves every file open to the recovery key and to the other servers.
+/// A second run finishes the work: its `old` is the recipient of the new server key of the run
+/// that stopped.
+pub async fn replace_server_key(
+    storage: &Storage,
+    opener: &KeyPair,
+    old: Option<&str>,
+    new: &KeyPair,
+) -> Result<(), Error> {
+    let recipients = loop {
+        let (mut meta, known) = match read_meta(storage, &opener.0).await {
+            Err(Error::Decrypt(age::DecryptError::NoMatchingKeys)) => return Err(Error::NoSlot),
+            read => read?,
+        };
+
+        // The recovery key is the second recipient of every vault, and every other one is a
+        // server.
+        let recovery_key = meta.recipients.get(1).cloned();
+        let server_keys: Vec<String> = meta
+            .recipients
+            .iter()
+            .filter(|recipient| Some(*recipient) != recovery_key.as_ref())
+            .cloned()
+            .collect();
+        let old = match (old, server_keys.as_slice()) {
+            (Some(old), _) if server_keys.iter().any(|server_key| server_key == old) => {
+                old.to_owned()
+            }
+            (Some(_), _) => return Err(Error::NoSlot),
+            (None, [only]) => only.clone(),
+            (None, _) => return Err(Error::WhichServerKey(server_keys)),
+        };
+        let opener_recipient = opener.recipient();
+        if Some(&opener_recipient) != recovery_key.as_ref() && opener_recipient != old {
+            return Err(Error::WrongRecoveryKey);
+        }
+
+        let slot = meta
+            .recipients
+            .iter()
+            .position(|recipient| *recipient == old)
+            .expect("the old server key is a recipient of the vault");
+        let mut recipients = known.list.to_vec();
+        recipients[slot] = new.0.to_public();
+        meta.recipients[slot] = new.recipient();
+        let file = seal(&recipients, &meta)?;
+        match write(storage, &meta_path(), file, Some(known.file)).await {
+            Err(Error::Changed) => continue,
+            written => written?,
+        };
+
+        break recipients;
+    };
+
+    while write_files_again(storage, &opener.0, &recipients, Some(&new.0)).await? > 0 {}
+
+    Ok(())
+}
+
+/// Writes every file but `meta.age` again for a list of recipients, with a key pair that has a
+/// slot in it. It skips a file that `done` opens already, and it gives the number of files that
+/// it wrote.
+async fn write_files_again(
+    storage: &Storage,
+    key_pair: &age::pq::Identity,
+    recipients: &[age::pq::Recipient],
+    done: Option<&age::pq::Identity>,
+) -> Result<usize, Error> {
+    let files: Vec<ObjectMeta> = storage
+        .list(Some(&Path::from(FOLDER)))
+        .try_collect()
+        .await?;
+
+    let mut written = 0;
+    for file in files {
+        if file.location == meta_path() {
+            continue;
+        }
+
+        if seal_again(storage, key_pair, &file.location, recipients, done).await? {
+            written += 1;
+        }
+    }
+
+    Ok(written)
+}
+
+/// Writes one file again for a list of recipients, with a key pair that has a slot in it. It
+/// reads a file again that a server changed at the same moment, it leaves a file that is gone,
+/// and it leaves a file that `done` opens already. It says if it wrote the file.
+async fn seal_again(
+    storage: &Storage,
+    key_pair: &age::pq::Identity,
+    path: &Path,
+    recipients: &[age::pq::Recipient],
+    done: Option<&age::pq::Identity>,
+) -> Result<bool, Error> {
+    loop {
+        let result = match storage.get(path).await {
+            Ok(result) => result,
+            Err(object_store::Error::NotFound { .. }) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let read = version_of(&result.meta);
+        let old_file = result.bytes().await?;
+        if done.is_some_and(|done| opens(done, &old_file)) {
+            return Ok(false);
+        }
+        let content = age::decrypt(key_pair, &old_file)?;
+
+        let file = encrypt(recipients, &content)?;
+        match write(storage, path, file, Some(read)).await {
+            Err(Error::Changed) => continue,
+            written => written?,
+        };
+
+        return Ok(true);
+    }
+}
+
+/// True when a key pair has a slot in an `age` file. It reads the header only.
+fn opens(key_pair: &age::pq::Identity, file: &[u8]) -> bool {
+    let Ok(decryptor) = age::Decryptor::new_buffered(file) else {
+        return false;
+    };
+
+    decryptor
+        .decrypt(iter::once(key_pair as &dyn age::Identity))
+        .is_ok()
 }
 
 fn meta_path() -> Path {

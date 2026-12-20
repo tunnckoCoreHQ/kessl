@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Clock, Error, KeyProtection, Server, Tokens, Via};
+use kessl_server::{Clock, Error, KeyProtection, Opener, Server, Tokens, Via};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1359,4 +1359,120 @@ async fn a_second_server_has_a_server_key_and_tokens_of_its_own() {
     assert_ne!(joined.tokens.client, first.tokens.client);
     assert_ne!(joined.tokens.bridge, first.tokens.bridge);
     assert_ne!(joined.tokens.client, joined.tokens.bridge);
+}
+
+/// A protection that cannot seal, as a machine with no TPM.
+struct NoSeal;
+
+impl KeyProtection for NoSeal {
+    fn seal(&self, _: &[u8]) -> io::Result<Vec<u8>> {
+        Err(io::Error::other("this machine seals nothing"))
+    }
+
+    fn unseal(&self, sealed: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(sealed.to_vec())
+    }
+}
+
+/// The recovery key of a new machine as the opener of a recovery.
+fn recovery(text: &str) -> Opener {
+    Opener::RecoveryKey {
+        key: KeyPair::from_text(text).unwrap(),
+        replaces: None,
+    }
+}
+
+#[tokio::test]
+async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_nothing() {
+    let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+    let made = kessl_server::init(storage.clone(), &Plain, None)
+        .await
+        .unwrap();
+    let old = Machine {
+        storage: storage.clone(),
+        sealed_server_key: made.sealed_server_key,
+        tokens: made.tokens,
+        clock: Arc::new(TestClock(AtomicU64::new(NOW * 1000))),
+    };
+    let note = json!({"site": "example.com", "name": "todo", "secret": {"kind": "note", "text": "a note"}});
+    let (_, entry) = old.run().await.post("/v1/entries", note).await;
+
+    let new_key = KeyPair::generate();
+    let opener = recovery(&made.recovery_key);
+    let not_sealed =
+        kessl_server::replace_server_key(storage.clone(), &NoSeal, opener, &new_key, None).await;
+    assert!(matches!(not_sealed, Err(Error::Protection(_))));
+    let opener = recovery(&made.recovery_key);
+    let short_pin =
+        kessl_server::replace_server_key(storage.clone(), &Plain, opener, &new_key, Some("123"))
+            .await;
+    assert!(matches!(short_pin, Err(Error::ShortPin)));
+    assert_eq!(old.run().await.get("/v1/entries").await.1, json!([entry]));
+
+    let opener = recovery(&made.recovery_key);
+    let recovered =
+        kessl_server::replace_server_key(storage.clone(), &Plain, opener, &new_key, Some(PIN))
+            .await
+            .unwrap();
+
+    assert_ne!(recovered.tokens.client, old.tokens.client);
+    assert_ne!(recovered.tokens.bridge, old.tokens.bridge);
+    let recovered = Machine {
+        storage: storage.clone(),
+        sealed_server_key: recovered.sealed_server_key,
+        tokens: recovered.tokens,
+        clock: old.clock.clone(),
+    };
+    let (server, client) = recovered.server(None);
+    assert!(matches!(server.unlock(None).await, Err(Error::PinNeeded)));
+    server.unlock(Some(PIN)).await.unwrap();
+    assert_eq!(client.get("/v1/entries").await.1, json!([entry]));
+    let (shut_out, _) = old.server(None);
+    assert!(matches!(
+        shut_out.unlock(None).await,
+        Err(Error::Vault(kessl_vault::Error::NoSlot))
+    ));
+
+    let rotated_key = KeyPair::generate();
+    let opener = Opener::ServerKey(new_key);
+    let rotated = kessl_server::replace_server_key(storage, &Plain, opener, &rotated_key, None)
+        .await
+        .unwrap();
+    let rotated = Machine {
+        storage: recovered.storage.clone(),
+        sealed_server_key: rotated.sealed_server_key,
+        tokens: rotated.tokens,
+        clock: recovered.clock.clone(),
+    };
+    assert_eq!(
+        rotated.run().await.get("/v1/entries").await.1,
+        json!([entry])
+    );
+    let (shut_out, _) = recovered.server(None);
+    assert!(matches!(
+        shut_out.unlock(Some(PIN)).await,
+        Err(Error::Vault(kessl_vault::Error::NoSlot))
+    ));
+}
+
+#[tokio::test]
+async fn a_text_that_is_no_recovery_key_of_the_vault_recovers_nothing() {
+    let machine = Machine::init().await;
+    let other_key = KeyPair::generate().to_text();
+    let new_key = KeyPair::generate();
+
+    let wrong_key = kessl_server::replace_server_key(
+        machine.storage.clone(),
+        &Plain,
+        recovery(&other_key),
+        &new_key,
+        None,
+    )
+    .await;
+
+    assert!(matches!(
+        wrong_key,
+        Err(Error::Vault(kessl_vault::Error::NoSlot))
+    ));
+    assert_eq!(machine.run().await.get("/v1/entries").await.1, json!([]));
 }
