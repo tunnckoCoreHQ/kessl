@@ -26,4 +26,5 @@ cargo test
 - Every kind of entry is equal. A new kind adds a variant and its use, and it changes no storage code and no other kind.
 - `cargo test` passes on a machine with no `/dev/uhid` and no TPM. A test that needs one of them has `#[ignore]` and says what it needs.
 - A change to behavior, architecture, a term, or a decision updates `docs/` and `GLOSSARY.md` in the same commit.
+- A pull request that changes what a user gets adds a changeset: one file in `.sampo/changesets/` that names every crate. The section "Release" of `docs/development.md` gives the format and says how a release happens.
 - The branch `master` has a merge queue, and the repo has auto-merge. Run `gh pr merge --squash` right after you file a pull request: it enters the queue by itself when its checks pass, and the queue lands it. Never bypass the queue.

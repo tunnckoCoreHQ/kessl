@@ -6,13 +6,14 @@ updated: 2026-12-20
 
 > Last updated: 2026-12-20
 
-This page gives the checks of the repo and says which tests need a real machine. `AGENTS.md` owns the rules of the repo.
+This page gives the checks of the repo, says which tests need a real machine, and says how a change gets its changeset and how kessl gets a release. `AGENTS.md` owns the rules of the repo.
 
 ## Prerequisites
 
 - Rustup. The file `rust-toolchain.toml` picks the stable toolchain with `clippy` and `rustfmt`.
 - To run the server: `systemd-creds` for the user, with a TPM.
 - To run the bridge: read and write access to `/dev/uhid`.
+- To add a changeset with `sampo add`: sampo 0.26.0. A changeset is also a file that you can write by hand.
 
 ## Checks
 
@@ -66,6 +67,54 @@ The branch `master` has a merge queue, and the repo has auto-merge. A pull reque
 
 A pull request needs no rebase before it enters the queue. The jobs `check` and `test` are the required checks, and CI runs them for the queue through the trigger `merge_group` of `.depot/workflows/ci.yml`.
 
+## Release
+
+[Sampo](https://github.com/bruits/sampo) versions kessl from changesets, and CI makes each release. A release is a GitHub release with the binaries `kessl`, `kessl-server`, and `kessl-bridge` for Linux x86_64 and Linux arm64. No crate goes to crates.io: every crate has `publish = false`, so `cargo publish` refuses it.
+
+The four crates take one version from `[workspace.package]` in `Cargo.toml`. The file `.sampo/config.toml` holds them as one fixed group, so Sampo gives them the same version. A release has one tag, `v<version>`.
+
+### Add a changeset
+
+A changeset is one Markdown file in `.sampo/changesets/`. It names the crates with a level, and it gives one line for the changelog. A pull request that changes what a user gets adds one. A pull request that changes only the docs, the tests, or CI adds none.
+
+```md
+---
+cargo/kessl-bridge: patch
+cargo/kessl-cli: patch
+cargo/kessl-server: patch
+cargo/kessl-vault: patch
+---
+
+The command `kessl ls` sorts the entries by site.
+```
+
+- The file has any name that ends in `.md`.
+- The level is `patch` for a fix, `minor` for a new feature, and `major` for a change that breaks a user. Every crate gets the same level.
+- The text says what a user gets. It becomes one line in the notes of the release.
+- A changeset names every crate. The notes of a release come from `crates/kessl-cli/CHANGELOG.md`, and a crate gets the line of a changeset only when the changeset names it.
+
+The command `sampo add` asks for the same things and writes the file. Install it with `cargo install --locked sampo@0.26.0`.
+
+The job `check` fails for a changeset that leaves a crate out. It also fails for a crate that is not in the fixed group of `.sampo/config.toml`, and for a crate with no `publish = false`. Sampo refuses a release when a crate that takes the version of the workspace is outside the group. So a pull request that adds a crate also adds it to the fixed group and to each changeset in `.sampo/changesets/`.
+
+### What a push to `master` does
+
+Four jobs of `.depot/workflows/ci.yml` run on a push to `master` only: `plan`, `binaries`, `release`, and `nightly`. They do not run for a pull request or for the merge queue, and none of them is a required check.
+
+1. **A nightly.** When the push adds a changeset, the job `nightly` builds the version `<version>-nightly.<date>.<count>`, for example `0.1.0-nightly.20261220.31`. The part `<version>` is the version of the release PR, `<date>` is the UTC date of the commit as `YYYYMMDD`, and `<count>` is the number of commits. The job moves the tag `nightly` to a commit that holds that version and its changelog, and it replaces the GitHub prerelease "Nightly" on that tag. The repo has one such prerelease, and it holds the last nightly.
+2. **The release PR.** While a changeset waits in `.sampo/changesets/`, the job `release` opens or updates the pull request "chore: release kessl" from the branch `release/master`. That pull request removes the changesets, sets the new version in `Cargo.toml` and `Cargo.lock`, and writes the `CHANGELOG.md` of each crate. Sampo makes the branch again from `master` on each run, with one commit, and pushes it with force.
+3. **The stable release.** A merge of the release PR makes the release. Merge it as every other pull request, with `gh pr merge <number> --squash`. After the merge, the version of the workspace has a section in `crates/kessl-cli/CHANGELOG.md` and no tag, and the job `plan` reads that as a stable release. The job `release` then pushes the tag `v<version>` and creates the GitHub release `kessl v<version>`, marked as the latest, with that section as its notes.
+
+The job `binaries` builds the binaries of a nightly and of a stable release, each on a sandbox of its own architecture. It runs only on a push that publishes. The stable release and the prerelease "Nightly" have the same three assets:
+
+| Asset | What it holds |
+|-------|---------------|
+| `kessl-x86_64-unknown-linux-gnu.tar.gz` | The three binaries for Linux x86_64, and the `LICENSE`. The server has the cargo feature `s3`. |
+| `kessl-aarch64-unknown-linux-gnu.tar.gz` | The same for Linux arm64 |
+| `badge.json` | The version, in the JSON format of badgen. The stable and nightly badges of the README read it through `badgen.net/https/`. |
+
+The tag tells that a stable release is done. So a stable release that fails before the job `release` pushes the tag runs again on the next push to `master`. A changeset that lands between the last update of the release PR and its merge stays in `.sampo/changesets/`: the release still happens, and that changeset waits for the next release PR.
+
 ## Changes Log
 
 - 2026-12-20: First version.
@@ -81,3 +130,4 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 - 2026-12-20: Added the check of the library of `kessl-server` for WebAssembly, and the clock of the tests.
 - 2026-12-20: The tests that run `kessl-server` give the PIN in the variable `KESSL_PIN`. Added the tests of a `run` with no vault.
 - 2026-12-20: Added the tests of the idle lock. The tests in `api.rs` move a clock of their own, and the test of the timer in `machine.rs` waits for real seconds.
+- 2026-12-20: Added the releases: the changesets, the release PR, the nightly, and the stable release.

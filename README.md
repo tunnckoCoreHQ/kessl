@@ -1,14 +1,18 @@
 # kessl [![license](https://badgen.net/github/license/tunnckoCoreHQ/kessl)](LICENSE)
 
 [![depot ci](https://badgen.net/github/checks/tunnckoCoreHQ/kessl/master?label=depot%20ci&icon=https://depot.dev/favicon-dark/favicon.svg)](https://github.com/tunnckoCoreHQ/kessl/commits/master)
+[![nightly publish](https://badgen.net/github/checks/tunnckoCoreHQ/kessl/master/CI%20%2F%20nightly?label=nightly%20publish)](https://github.com/tunnckoCoreHQ/kessl/releases/tag/nightly)
+[![stable publish](https://badgen.net/github/checks/tunnckoCoreHQ/kessl/master/CI%20%2F%20release?label=stable%20publish)](https://github.com/tunnckoCoreHQ/kessl/releases/latest)
+[![stable](https://badgen.net/https/github.com/tunnckoCoreHQ/kessl/releases/latest/download/badge.json)](https://github.com/tunnckoCoreHQ/kessl/releases/latest)
+[![nightly](https://badgen.net/https/github.com/tunnckoCoreHQ/kessl/releases/download/nightly/badge.json)](https://github.com/tunnckoCoreHQ/kessl/releases/tag/nightly)
 
 A post-quantum vault for passkeys and secrets, in the line of [pass](https://www.passwordstore.org) and [passless](https://github.com/pando85/passless). Each entry is one [age](https://age-encryption.org) file with post-quantum encryption, and the vault is a tree of plain folders and files, on a disk or in a storage with the S3 API. You host it yourself, and kessl shows your computer a security key, so a browser can use the passkeys in the vault.
 
-**Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds.**
+**Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds and releases.**
 
 kessl has two parts. A server holds your encrypted entries and answers requests over HTTP. A bridge shows your computer a security key and passes each request of a browser to the server. An entry is a note, an API key, a password, a TOTP or HOTP key, a passkey, or a seed for derived keys.
 
-kessl is at version 0.1.0 and has no release yet. The section [Status and limits](#status-and-limits) says what the tests prove and what they do not.
+The section [Install](#install) gives the binaries of a release. The section [Status and limits](#status-and-limits) says what the tests prove and what they do not.
 
 ## Highlights
 
@@ -61,15 +65,25 @@ A code has from 6 to 8 digits, with SHA-1, SHA-256, or SHA-512. A derived key co
 
 The generator makes a new secret from a recipe and stores nothing. The recipes are `characters`, `pronounceable`, `mask`, `phrase`, `bip39`, and `uuid`. The page [docs/api.md](docs/api.md) gives every route, every recipe, and every error code.
 
-## Run it
+## Install
 
-kessl runs on a Linux machine with a TPM and `systemd-creds`. It has no release yet, so build it from this repo. The file `rust-toolchain.toml` picks the stable toolchain. On NixOS, the flake of this repo gives both binaries and a module that opens `/dev/uhid` and runs both as user services: see [docs/nix.md](docs/nix.md).
+kessl runs on a Linux machine with a TPM and `systemd-creds`. A release has the binaries `kessl-server`, `kessl-bridge`, and the client `kessl`, for Linux x86_64 and Linux arm64. These commands put the three binaries of the latest release in `~/.local/bin`:
 
 ```sh
-cargo build --release
+mkdir -p ~/.local/bin
+curl -fsSL "https://github.com/tunnckoCoreHQ/kessl/releases/latest/download/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \
+  | tar -xz -C ~/.local/bin kessl kessl-server kessl-bridge
 ```
 
-The binaries are `target/release/kessl-server`, `target/release/kessl-bridge`, and the client `target/release/kessl`. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
+The binaries need glibc 2.39 or newer, and the server of a release has the storage with the S3 API. The page of the [releases](https://github.com/tunnckoCoreHQ/kessl/releases) has the notes of each version.
+
+A merge to `master` that changes what users get builds a nightly, a version such as `0.2.0-nightly.20261220.40`. The prerelease [Nightly](https://github.com/tunnckoCoreHQ/kessl/releases/tag/nightly) always holds the last one, and its notes give the commands.
+
+On NixOS, the flake of this repo gives the three binaries and a module that opens `/dev/uhid` and runs the server and the bridge as user services: see [docs/nix.md](docs/nix.md).
+
+To build kessl from this repo, run `cargo build --release`. The file `rust-toolchain.toml` picks the stable toolchain. The binaries are `target/release/kessl-server`, `target/release/kessl-bridge`, and the client `target/release/kessl`. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
+
+## Run it
 
 ### The first start
 

@@ -19,6 +19,7 @@ kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` an
 | Passkeys | `soft-fido2-ctap` 0.21 and `soft-fido2-transport` 0.21 |
 | Protection of the server key | `systemd-creds --user`, with the TPM of the machine |
 | CI | Depot CI, `.depot/workflows/ci.yml` |
+| Releases | Sampo 0.26 with changesets, `.sampo/config.toml`. A release is a GitHub release with binaries, and no crate goes to crates.io. See [development.md](development.md). |
 
 ## Architecture Style
 
@@ -62,3 +63,4 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - 2026-12-20: Added `Clock` to the names of `kessl_server`.
 - 2026-12-20: The server binary gives every vault a PIN, and `kessl-server run` makes a vault when there is none.
 - 2026-12-20: Added the idle lock.
+- 2026-12-20: Added the releases to the stack.

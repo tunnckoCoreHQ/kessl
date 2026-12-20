@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 
 [features]
 # The storage with the S3 API. The entry of `object_store` for the targets

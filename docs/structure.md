@@ -56,7 +56,8 @@ kessl/
 ├── skills -> docs/skills       # The link to the skills for agents
 ├── GLOSSARY.md                 # The terms
 ├── AGENTS.md                   # The rules for agents, and CLAUDE.md beside it
-├── .depot/                     # Depot CI: workflows/ci.yml and actions/setup/action.yml
+├── .depot/                     # Depot CI: workflows/ci.yml, and the actions setup and nightly-version
+├── .sampo/                     # Sampo: config.toml, and the changesets that wait for a release in changesets/
 ├── README.md
 └── LICENSE                     # AGPL 3.0
 ```
@@ -95,3 +96,4 @@ kessl/
 - 2026-12-20: Added `clock.rs`: the server library takes the time from its host.
 - 2026-12-20: The library of `kessl-server` takes the PIN as a value.
 - 2026-12-20: Added the idle lock to `server.rs` and the idle timer to `main.rs`.
+- 2026-12-20: Added `.sampo/` and the action `nightly-version`.
