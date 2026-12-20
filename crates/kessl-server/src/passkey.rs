@@ -92,15 +92,18 @@ pub struct Answer {
     pub store: Vec<Passkey>,
     /// The passkeys to delete.
     pub delete: Vec<Passkey>,
+    /// Whether the request made a passkey or signed with one.
+    pub used_passkey: bool,
 }
 
 impl Answer {
-    /// The answer to a request that changed nothing.
+    /// The answer to a request that changed nothing and used no passkey.
     fn without_change(response: Option<Vec<u8>>) -> Self {
         Self {
             response,
             store: Vec::new(),
             delete: Vec::new(),
+            used_passkey: false,
         }
     }
 }
@@ -274,6 +277,18 @@ fn runs(request: &[u8]) -> bool {
     }
 }
 
+/// Whether a request makes a passkey or signs with one when it succeeds.
+fn uses_passkey(request: &[u8]) -> bool {
+    let command = request.first().copied().and_then(CommandCode::from_u8);
+
+    matches!(
+        command,
+        Some(
+            CommandCode::MakeCredential | CommandCode::GetAssertion | CommandCode::GetNextAssertion
+        )
+    )
+}
+
 /// Whether a request is the touch request of Chromium: a `makeCredential` for the site `.dummy`.
 fn is_touch_request(request: &[u8]) -> bool {
     let command = request.first().copied().and_then(CommandCode::from_u8);
@@ -362,6 +377,7 @@ impl SecurityKey {
         let result = self.dispatcher.dispatch(request);
         let session = mem::take(&mut *self.callbacks().session());
 
+        let used_passkey = result.is_ok() && uses_passkey(request);
         let response = match result {
             Ok(data) => Some([&[StatusCode::Success.to_u8()], data.as_slice()].concat()),
             Err(StatusCode::NoCredentials) if is_login_with_presence(request) => None,
@@ -372,6 +388,7 @@ impl SecurityKey {
             response,
             store: session.store,
             delete: session.delete,
+            used_passkey,
         }
     }
 

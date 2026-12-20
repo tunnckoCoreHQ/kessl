@@ -104,6 +104,7 @@ struct Derivation {
 
 pub(crate) fn router(server: Server) -> Router {
     let token = middleware::from_fn_with_state(server.clone(), require_token);
+    let idle_lock = middleware::from_fn_with_state(server.clone(), lock_if_idle);
 
     Router::new()
         .route(STATUS_ROUTE, get(status))
@@ -121,7 +122,16 @@ pub(crate) fn router(server: Server) -> Router {
         .fallback(no_such_route)
         .method_not_allowed_fallback(no_such_method)
         .layer(token)
+        .layer(idle_lock)
         .with_state(server)
+}
+
+/// Locks a server whose idle time is over, before any route answers and before the check of the
+/// token. Nothing runs between two requests on every host, so each request looks first.
+async fn lock_if_idle(State(server): State<Server>, request: Request, next: Next) -> Response {
+    server.lock_if_idle().await;
+
+    next.run(request).await
 }
 
 /// Lets a request through when it sent a token that is good for it: the client token for every
@@ -164,8 +174,19 @@ async fn no_such_method() -> ApiError {
     )
 }
 
+/// Says if the server is locked, and when a server with an idle lock locks itself. A request for
+/// the status is no use of an entry.
 async fn status(State(server): State<Server>) -> Json<Value> {
-    Json(json!({"locked": server.is_locked().await}))
+    let Ok(unlocked) = server.unlocked().await else {
+        return Json(json!({"locked": true}));
+    };
+
+    let mut status = json!({"locked": false});
+    if let Some(locks_at) = server.locks_at(&unlocked) {
+        status["locks_at"] = json!(locks_at.as_secs());
+    }
+
+    Json(status)
 }
 
 async fn lock(State(server): State<Server>) -> StatusCode {
@@ -203,6 +224,7 @@ async fn list_entries(
         Some(site) => vault.list(&site).await?,
         None => vault.list_all().await?,
     };
+    server.start_idle_time();
     let listed = entries.iter().map(without_secret).collect();
 
     Ok(Json(Value::Array(listed)))
@@ -220,6 +242,7 @@ async fn add_entry(
         entry.id = hex::encode(passkey.id());
     }
     vault.put(&entry).await?;
+    server.start_idle_time();
 
     Ok((StatusCode::CREATED, Json(without_secret(&entry))))
 }
@@ -231,6 +254,7 @@ async fn get_entry(
     let vault = server.vault().await?;
 
     let entry = vault.get(&site, &id).await?;
+    server.start_idle_time();
     let mut shown = json!(entry);
     if matches!(entry.secret, Secret::Passkey { .. }) {
         shown["secret"] = json!({"kind": "passkey"});
@@ -256,6 +280,7 @@ async fn replace_entry(
     entry.secret = replacement.secret;
     entry.updated = server.now();
     vault.put(&entry).await?;
+    server.start_idle_time();
 
     Ok(Json(without_secret(&entry)))
 }
@@ -267,6 +292,7 @@ async fn delete_entry(
     let vault = server.vault().await?;
 
     vault.delete(&site, &id).await?;
+    server.start_idle_time();
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -278,6 +304,7 @@ async fn next_code(
     let vault = server.vault().await?;
 
     let code = vault.code(&site, &id, server.now()).await?;
+    server.start_idle_time();
 
     Ok(Json(json!({"code": code})))
 }
@@ -293,6 +320,7 @@ async fn derive_key(
     let key = vault
         .derive_key(&site, &id, &derivation.context, derivation.length)
         .await?;
+    server.start_idle_time();
 
     Ok(Json(json!({"key": hex::encode(key)})))
 }
@@ -312,13 +340,22 @@ async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, Api
     let Unlocked {
         vault,
         security_key,
+        ..
     } = &mut *unlocked;
 
-    let Some(answer) = session::answer(vault, security_key, &body, server.now()).await? else {
+    let answer = session::answer(vault, security_key, &body, server.now()).await?;
+    if answer.used_passkey {
+        server.start_idle_time();
+    }
+    let Some(response) = answer.response else {
         return Ok(StatusCode::ACCEPTED.into_response());
     };
 
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], answer).into_response())
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        response,
+    )
+        .into_response())
 }
 
 /// Reads the body of a request. The error for a body that the route does not take quotes no

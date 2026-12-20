@@ -21,6 +21,15 @@ in
         Users that run kessl. Each one joins the group `fido`, which has read and write access to `/dev/uhid`.
       '';
     };
+
+    lockAfter = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "30m";
+      description = ''
+        The idle time of the server, such as `30m` or `8h`. The server locks itself after this long with no use of an entry, and `never` turns the idle lock off. With `null`, the server takes its own default of 10 minutes.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -39,7 +48,9 @@ in
       # `kessl-server run` calls `systemd-creds` to unseal the server key.
       path = [ config.systemd.package ];
       serviceConfig = {
-        ExecStart = "${lib.getExe packages.kessl-server} run";
+        ExecStart =
+          "${lib.getExe packages.kessl-server} run"
+          + lib.optionalString (cfg.lockAfter != null) " --lock-after ${lib.escapeShellArg cfg.lockAfter}";
         Restart = "on-failure";
         RestartSec = "5s";
       };

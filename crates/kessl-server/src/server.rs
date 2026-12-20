@@ -1,8 +1,10 @@
-//! The state of the server: the storage, the key protection, the clock, and the locked and unlocked
-//! state.
+//! The state of the server: the storage, the key protection, the clock, the locked and unlocked
+//! state, and the idle lock.
 
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use kessl_vault::{KeyPair, Storage, Vault};
@@ -70,6 +72,9 @@ pub(crate) struct Locked;
 pub(crate) struct Unlocked {
     pub(crate) vault: Vault,
     pub(crate) security_key: SecurityKey,
+    /// A vault with no PIN has no idle lock, because its server would unlock again by
+    /// itself.
+    has_pin: bool,
 }
 
 /// A server: it holds the vault and answers requests while it is unlocked.
@@ -84,6 +89,10 @@ struct Inner {
     clock: Arc<dyn Clock>,
     sealed_server_key: Vec<u8>,
     tokens: Tokens,
+    idle_time: Option<Duration>,
+    /// The time of the last use of an entry, or of the unlock when no request used one since: the
+    /// nanoseconds since the Unix epoch.
+    last_use: AtomicU64,
     unlocked: Mutex<Option<Unlocked>>,
 }
 
@@ -138,12 +147,15 @@ pub async fn init(
 impl Server {
     /// A locked server on a storage, with the sealed server key and the tokens that `init` left
     /// for it.
+    ///
+    /// With an idle time, the server locks itself after that long with no use of an entry.
     pub fn new(
         storage: Storage,
         protection: Arc<dyn KeyProtection>,
         clock: Arc<dyn Clock>,
         sealed_server_key: Vec<u8>,
         tokens: Tokens,
+        idle_time: Option<Duration>,
     ) -> Self {
         let inner = Inner {
             storage,
@@ -151,6 +163,8 @@ impl Server {
             clock,
             sealed_server_key,
             tokens,
+            idle_time,
+            last_use: AtomicU64::new(0),
             unlocked: Mutex::new(None),
         };
 
@@ -182,7 +196,9 @@ impl Server {
         *unlocked = Some(Unlocked {
             vault: Vault::open(self.inner.storage.clone(), &server_key).await?,
             security_key: SecurityKey::new(),
+            has_pin: KeyPair::is_pin_file(&unsealed),
         });
+        self.start_idle_time();
 
         Ok(())
     }
@@ -192,13 +208,47 @@ impl Server {
         *self.inner.unlocked.lock().await = None;
     }
 
+    /// Locks the server when its idle time is over, and says if it did.
+    ///
+    /// The library starts no timer. The router calls this before it answers each request. A host
+    /// that can run a timer calls it too, so the server key leaves the memory on time there.
+    pub async fn lock_if_idle(&self) -> bool {
+        let mut unlocked = self.inner.unlocked.lock().await;
+        let is_idle = unlocked
+            .as_ref()
+            .and_then(|unlocked| self.locks_at(unlocked))
+            .is_some_and(|locks_at| locks_at <= self.inner.clock.now());
+        if is_idle {
+            *unlocked = None;
+        }
+
+        is_idle
+    }
+
     pub async fn is_locked(&self) -> bool {
         self.inner.unlocked.lock().await.is_none()
     }
 
-    /// The time that the clock of the host gives: the seconds since the Unix epoch.
+    /// The time of the clock of the host, in seconds since the Unix epoch.
     pub(crate) fn now(&self) -> u64 {
-        self.inner.clock.now()
+        self.inner.clock.now().as_secs()
+    }
+
+    /// Starts the idle time again. An unlock calls this, and so does each handler after a use of
+    /// an entry.
+    pub(crate) fn start_idle_time(&self) {
+        let now = u64::try_from(self.inner.clock.now().as_nanos()).unwrap_or(u64::MAX);
+
+        self.inner.last_use.store(now, Ordering::Relaxed);
+    }
+
+    /// The time at which an unlocked server locks itself: its idle time after the last use, as
+    /// the time since the Unix epoch. It gives `None` for a server with no idle lock.
+    pub(crate) fn locks_at(&self, unlocked: &Unlocked) -> Option<Duration> {
+        let idle_time = self.inner.idle_time.filter(|_| unlocked.has_pin)?;
+        let last_use = Duration::from_nanos(self.inner.last_use.load(Ordering::Relaxed));
+
+        Some(last_use.saturating_add(idle_time))
     }
 
     /// Which of the two tokens a request sent, when it sent one of them.

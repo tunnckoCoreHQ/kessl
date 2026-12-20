@@ -80,3 +80,4 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 - 2026-12-20: The repo has auto-merge, so a pull request enters the queue by itself.
 - 2026-12-20: Added the check of the library of `kessl-server` for WebAssembly, and the clock of the tests.
 - 2026-12-20: The tests that run `kessl-server` give the PIN in the variable `KESSL_PIN`. Added the tests of a `run` with no vault.
+- 2026-12-20: Added the tests of the idle lock. The tests in `api.rs` move a clock of their own, and the test of the timer in `machine.rs` waits for real seconds.

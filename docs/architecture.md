@@ -10,7 +10,7 @@ kessl has two kinds of parts. A server holds the encrypted entries and answers r
 
 ## System Overview
 
-A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. A server starts locked, and an unlock loads its server key. The unlock needs the PIN when the vault has one. While the server is unlocked, it opens the entries with its server key and answers without asking the owner. While it is locked, it refuses.
+A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. A server starts locked, and an unlock loads its server key. The unlock needs the PIN when the vault has one. While the server is unlocked, it opens the entries with its server key and answers without asking the owner. While it is locked, it refuses. An unlocked server locks itself after its idle time with no use of an entry.
 
 A client holds no slot and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client: the computer sees it as a security key, and it passes each request of a browser to the server. It sends the bridge token in place of the client token, and that token is good only for this work and for the state of the server.
 
@@ -21,18 +21,18 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Component | Location | Responsibility |
 |-----------|----------|---------------|
 | Vault | `crates/kessl-vault` | Entries, kinds, slots, the storage layout, the generator, the codes, and the derived keys |
-| Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, the locked and unlocked state, and which of the two tokens a request sent |
+| Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, the locked and unlocked state, the idle lock, and which of the two tokens a request sent |
 | HTTP API | `crates/kessl-server/src/api.rs` | The `axum` router, what each token is good for, the handlers, and the error codes |
 | Passkey logic | `crates/kessl-server/src/passkey.rs` | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
 | Session | `crates/kessl-server/src/session.rs` | One CTAP request: load the passkeys of the site, run the request, store, answer |
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
 | Clock | `crates/kessl-server/src/clock.rs` | The trait `Clock` |
-| Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, and `SystemClock` |
+| Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, and the timer of the idle lock |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
 | Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the address file, the bridge token file, and the device on `/dev/uhid` |
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
 
-The server library takes its storage, its key protection, its clock, its two tokens, and the PIN as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, opens no socket, and reads no file, no clock, no variable, and no terminal, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller.
+The server library takes its storage, its key protection, its clock, its two tokens, and the PIN as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, no timer, and no task, opens no socket, and reads no file, no clock, no variable, and no terminal, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller.
 
 ## Storage
 
@@ -110,10 +110,12 @@ Creating a passkey goes the same way. The server stores the new passkey as an en
 
 ```
 Client → HTTP request with the client token
+  → lock_if_idle (api.rs) locks the server when its idle time is over
   → require_token (api.rs) checks the token
     → The handler takes the vault from the mutex of the unlocked state
       → Vault finds the folder of the site by its site hash
         → Vault opens the entry file with the server key
+          → The handler calls Server::start_idle_time, so the idle time starts again
   ← Server returns the secret, a code, or a derived key
 ```
 
@@ -162,12 +164,17 @@ The function `kessl_server::init` in `crates/kessl-server/src/server.rs` makes t
 
 The command `kessl-server init` stops after it made the vault. The command `kessl-server run` listens, and it stops on Ctrl-C. After it made a vault, it unlocks with the PIN of that vault. With a vault in its folder, it starts locked and waits for `POST /v1/unlock`. When the variable `KESSL_PIN` holds the PIN, it unlocks at its start, and a wrong PIN in the variable stops the command.
 
+The command `kessl-server run` gives the server its idle time. The function `idle_time_from` in `crates/kessl-server/src/main.rs` takes it from the flag `--lock-after`, else from the variable `KESSL_LOCK_AFTER`, else it is 10 minutes. The value is a number with a unit, such as `30m` or `8h`, which the crate `humantime` reads, and it is one second at least. The value `never` gives a server with no idle lock. A variable that is empty counts as not set. A value that the command cannot read stops it with an error before it reads a file.
+
+The server looks if its idle time is over only when a request arrives. So the command also starts the task `idle_timer`, which calls `Server::lock_if_idle` once each second. On a Linux machine the server key leaves the memory one second after the idle time at the latest, also when no request comes. The task writes one line to the standard error when it locks the server. The clock is the system clock, so the time that a machine sleeps counts as idle time.
+
 | Setting | Flag | Default |
 |---------|------|---------|
 | The vault name | `--vault` | `default` |
 | The folder of the server's own files | `--dir` | `$XDG_CONFIG_HOME/kessl/<name>`, or `$HOME/.config/kessl/<name>` |
 | The storage of the vault, as a URL | `--store` | `file://$XDG_DATA_HOME/kessl/<name>`, or `file://$HOME/.local/share/kessl/<name>` |
 | The address to listen on | `--listen` | `127.0.0.1:7377` |
+| The idle time | `--lock-after`, then the variable `KESSL_LOCK_AFTER` | `10m` |
 
 An XDG variable that is not set or is empty gives the folder under `$HOME`. Without `HOME` too, the command stops with an error.
 
@@ -191,15 +198,21 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 
 ### The clock
 
-- **What**: One operation, `now`, which gives the seconds since the Unix epoch.
+- **What**: One operation, `now`, which gives the time since the Unix epoch, with its parts of a second.
 - **Where**: The trait `Clock` in `crates/kessl-server/src/clock.rs`. The binary gives `SystemClock` in `crates/kessl-server/src/main.rs`, which reads the system clock.
-- **Why it matters**: The library reads no clock of its own, because the system clock of Rust panics on `wasm32-unknown-unknown`. A handler reads the clock with `Server::now`, and `SecurityKey::answer` takes the time of each request from its caller. So the times of an entry, a TOTP code, the creation time of a passkey, and the 30 seconds of a `getNextAssertion` all come from the host.
+- **Why it matters**: The library reads no clock of its own, because the system clock of Rust panics on `wasm32-unknown-unknown`. A handler reads the clock with `Server::now`, in whole seconds, and `SecurityKey::answer` takes the time of each request from its caller. So the times of an entry, a TOTP code, the creation time of a passkey, and the 30 seconds of a `getNextAssertion` all come from the host. The idle lock reads the clock with its parts of a second.
 
 ### The locked and unlocked state
 
-- **What**: One `tokio` mutex over `Option<Unlocked>` in `Server`. `Unlocked` holds the open `Vault` and the `SecurityKey`. `None` is the locked state, and `Server::new` gives a locked server.
+- **What**: One `tokio` mutex over `Option<Unlocked>` in `Server`. `Unlocked` holds the open `Vault`, the `SecurityKey`, and whether the vault has a PIN. `None` is the locked state, and `Server::new` gives a locked server.
 - **Where**: `crates/kessl-server/src/server.rs`.
 - **Why it matters**: Every entry request and every CTAP request holds this mutex from its start to its answer, so the server runs them one at a time. A lock drops the vault with its server key and the security key together. `Server::unlock` takes the PIN as a value and makes a new security key. An unlock of an unlocked server does nothing: it keeps the vault and the security key as they are, and it does not check the PIN.
+
+### The idle lock
+
+- **What**: The idle time of the server, and the time of the last use in `Inner.last_use`. The function `Server::locks_at` adds the two, and `Server::lock_if_idle` locks the server when that time is over. The server keeps the parts of a second, so it never locks before the whole idle time is over.
+- **Where**: `crates/kessl-server/src/server.rs`. The function `Server::start_idle_time` sets the time of the last use. An unlock calls it, and so does each handler in `crates/kessl-server/src/api.rs` after a use of an entry.
+- **Why it matters**: The library starts no timer. The server looks only when something calls `Server::lock_if_idle`: the middleware `lock_if_idle` before each request, and the timer of the Linux binary. A handler that does not call `Server::start_idle_time` gives a request that does not start the idle time again. A vault with no PIN has no idle lock, because its server would unlock again by itself. The page [api.md](api.md) lists what counts as a use.
 
 ### The security key
 
@@ -243,6 +256,7 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - **The PIN and the machine open the server key**. See [ADR-0006](adr/0006-the-pin-and-the-machine-open-the-server-key.md).
 - **A security key that nobody touched says nothing**. See [ADR-0007](adr/0007-a-security-key-that-nobody-touched-says-nothing.md).
 - **The bridge has a token of its own**. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
+- **An unlocked server locks itself after idle time**. See [ADR-0009](adr/0009-an-unlocked-server-locks-itself-after-idle-time.md).
 
 ## Changes Log
 
@@ -256,3 +270,4 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: Added the bridge token: `init` makes it, the server takes it for `POST /v1/ctap` and `GET /v1/status` only, and the bridge reads `bridge.token`.
 - 2026-12-20: Added the clock: the server library takes the time from its host, and a new passkey takes its creation time from the time of its request.
 - 2026-12-20: The server binary gives every vault a PIN, and `run` makes a vault when there is none. The library still makes and opens a vault with no PIN, for a host that decides so.
+- 2026-12-20: Added the idle lock: the flag `--lock-after` with the variable `KESSL_LOCK_AFTER`, the timer of the Linux binary, and a clock that gives the parts of a second.

@@ -23,7 +23,7 @@ The middleware `require_token` runs before every route, and before the answer fo
 
 | Request | Handler | Answer |
 |---------|---------|--------|
-| `GET /v1/status` | `status` | `200` with `{"locked": false}` |
+| `GET /v1/status` | `status` | `200` with `{"locked": false}`. An unlocked server with an idle lock adds the time of that lock: `{"locked": false, "locks_at": 1766190600}`. |
 | `POST /v1/lock` | `lock` | `204`. The server drops its server key and its security key from memory. |
 | `POST /v1/unlock` | `unlock` | Body `{"pin": "..."}`, or no body for a vault with no PIN. `204`. The server loads its server key again. An unlocked server stays as it is. A vault with a PIN gets `400` with `pin_needed` for no PIN, and `403` with `wrong_pin` for a wrong one. A vault with no PIN ignores the PIN. |
 | `GET /v1/entries` | `list_entries` | `200` with a list of every entry without its secret. With `?site=<site>`, only the entries of that site. |
@@ -75,6 +75,19 @@ A request for an entry and a CTAP request get `423` with the code `locked` while
 
 Every entry request and every CTAP request holds the one mutex of the unlocked state, so the server answers them one at a time.
 
+## Idle lock
+
+A server with an idle time locks itself when no request used an entry for that long. The server starts no timer. The middleware `lock_if_idle` runs first for every request, before the check of the token. It calls `Server::lock_if_idle` in `crates/kessl-server/src/server.rs`, which compares the time of the clock of the host with the time of the last use, and locks the server before any route answers. So the first request after the idle time finds a locked server: a request for an entry gets `423`, and the status says `{"locked": true}`. A host can call the same function between two requests, as the Linux binary does with its timer.
+
+The field `locks_at` of the status is the time of the idle lock in whole seconds since the Unix epoch: the time of the last use plus the idle time. The status has no `locks_at` for a locked server, for a server with no idle time, and for a vault with no PIN, which has no idle lock.
+
+Two kinds of request are a use, and each use starts the idle time again:
+
+- A request for an entry that the server answers with success: every route under `/v1/entries`.
+- A CTAP request that makes a passkey or signs with one: a `makeCredential`, a `getAssertion`, or a `getNextAssertion` with the CTAP status zero.
+
+An unlock of a locked server also starts the idle time. Every other request leaves the time of the idle lock as it is: a request for the status, a request to the generator, an unlock of an unlocked server, a request that gets an error, and a CTAP request that uses no passkey, such as `getInfo`, or that gets an error status or no answer.
+
 ## Error Handling
 
 An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiError` makes it. The codes of the vault come from `kessl_vault::Error` in `crates/kessl-vault/src/error.rs`.
@@ -105,3 +118,4 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 - 2026-12-20: `POST /v1/ctap` answers `202` with no body when the security key stays silent.
 - 2026-12-20: The message of `bad_request` quotes no value of the body.
 - 2026-12-20: A server has two tokens. The bridge token is good for `POST /v1/ctap` and `GET /v1/status` only.
+- 2026-12-20: Added the idle lock: every request looks first if the idle time is over, and the status gives `locks_at`.

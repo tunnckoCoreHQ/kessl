@@ -34,6 +34,7 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - **Server key** and **recovery key**: the two key pairs with a slot in every entry. See [GLOSSARY.md](../GLOSSARY.md).
 - **Locked** and **unlocked**: the two states of a server. See [GLOSSARY.md](../GLOSSARY.md).
 - **PIN**: the secret that the owner gives to unlock a server. See [GLOSSARY.md](../GLOSSARY.md).
+- **Idle lock**: the lock that a server gives itself when its idle time is over. See [GLOSSARY.md](../GLOSSARY.md).
 - **Bridge**: the client that the computer sees as a security key. See [GLOSSARY.md](../GLOSSARY.md).
 - **Client token** and **bridge token**: the two secrets that a server takes with a request. The bridge token is good only for the requests of a security key and for the state of the server. See [GLOSSARY.md](../GLOSSARY.md).
 
@@ -42,7 +43,7 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 | Entry Point | File | Purpose |
 |------------|------|---------|
 | `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, writes the two tokens, and prints the recovery key once |
-| `kessl-server run` | `crates/kessl-server/src/main.rs` | Listens. With no vault, it makes one first and starts unlocked. With a vault, it starts locked. |
+| `kessl-server run` | `crates/kessl-server/src/main.rs` | Listens. With no vault, it makes one first and starts unlocked. With a vault, it starts locked. | An unlocked server locks itself after its idle time.
 | `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
@@ -60,3 +61,4 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - 2026-12-20: Added the bridge token.
 - 2026-12-20: Added `Clock` to the names of `kessl_server`.
 - 2026-12-20: The server binary gives every vault a PIN, and `kessl-server run` makes a vault when there is none.
+- 2026-12-20: Added the idle lock.

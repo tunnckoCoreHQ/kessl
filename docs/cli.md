@@ -39,7 +39,7 @@ An entry is named `<site>/<name>`, split at the first `/`. The function `find_en
 
 | Command | Standard input | Standard output | With `--json` |
 |---------|----------------|-----------------|---------------|
-| `kessl status` | | `locked` or `unlocked` | `{"locked": false}` |
+| `kessl status` | | `locked` or `unlocked`. A tab and the time until the idle lock follow for a server that has one. | `{"locked": false}`, with `locks_at` for a server with an idle lock |
 | `kessl lock` | | | `{"locked": true}` |
 | `kessl unlock` | The PIN, when the vault has one and `KESSL_PIN` is not set | | `{"locked": false}` |
 | `kessl ls [site]` | | One line for each entry: `<site>/<name>`, the kind, and the id, with a tab between | The list of the entries without their secrets |
@@ -51,6 +51,10 @@ An entry is named `<site>/<name>`, split at the first `/`. The function `find_en
 | `kessl derive <entry> <context> [--length 32]` | | The derived key of a `seed` entry, as hex | `{"key": "<hex>"}` |
 | `kessl gen` | | A new random secret | `{"value": "<text>"}` |
 | `kessl vault` | | The vault name and where it comes from, with a tab between | `{"vault", "source", "file"}` |
+
+### The status of the server
+
+The first field of `kessl status` is `locked` or `unlocked`. For an unlocked server with an idle lock, a tab and the time until that lock follow, such as `locks in 9m 58s`. The function `time_until` in `crates/kessl-cli/src/main.rs` computes that time from the field `locks_at` of the server and from the clock of the client. With `--json`, the answer is the status as the server gives it, and the page [api.md](api.md) owns it. A request for the status is no use of an entry, so it does not move the time of the idle lock.
 
 ### The secret value of each kind
 
@@ -108,3 +112,4 @@ The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the clie
 - 2026-12-20: First version.
 - 2026-12-20: `kessl unlock` takes the PIN, and it is the only command that may prompt.
 - 2026-12-20: The client uses no HTTP proxy of the environment.
+- 2026-12-20: The command `kessl status` shows the time until the idle lock.

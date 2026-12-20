@@ -6,11 +6,12 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::LazyLock;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::sync::{LazyLock, mpsc};
+use std::thread::{self, sleep};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kessl-server");
@@ -57,7 +58,8 @@ fn run(dir: &Path, store: &str) -> Running {
         .args(["run", "--dir"])
         .arg(dir)
         .args(["--store", store])
-        .env("KESSL_PIN", PIN);
+        .env("KESSL_PIN", PIN)
+        .env("KESSL_LOCK_AFTER", "never");
 
     serve(command)
 }
@@ -170,8 +172,8 @@ impl Home {
         self.folder.path().join("data")
     }
 
-    /// One command of the binary, with the XDG folders of this home, no key protection, and the
-    /// PIN in the variable.
+    /// One command of the binary, with the XDG folders of this home, no key protection, the PIN in
+    /// the variable, and no idle lock.
     fn command(&self, name: &str) -> Command {
         let path = env::var_os("PATH").unwrap();
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
@@ -182,7 +184,8 @@ impl Home {
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.data())
             .env("PATH", env::join_paths(folders).unwrap())
-            .env("KESSL_PIN", PIN);
+            .env("KESSL_PIN", PIN)
+            .env("KESSL_LOCK_AFTER", "never");
 
         command
     }
@@ -510,4 +513,111 @@ fn a_wrong_pin_in_the_variable_stops_run() {
     let reason = String::from_utf8_lossy(&wrong.stderr);
     assert!(!wrong.status.success());
     assert!(reason.contains("the PIN is wrong"), "{reason}");
+}
+
+#[test]
+fn run_takes_the_idle_time_from_the_flag_then_the_variable_then_ten_minutes() {
+    let home = Home::new();
+    home.init(&[]);
+    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let never: &[&str] = &["--lock-after", "never"];
+    let half_an_hour: &[&str] = &["--lock-after", "30m"];
+
+    for (flags, variable, idle_time) in [
+        (&[][..], None, Some(10 * 60)),
+        (&[], Some(""), Some(10 * 60)),
+        (&[], Some("1h"), Some(60 * 60)),
+        (&[], Some("never"), None),
+        (half_an_hour, Some("1h"), Some(30 * 60)),
+        (never, Some("1h"), None),
+    ] {
+        let mut command = home.command("run");
+        command.args(flags).env_remove("KESSL_LOCK_AFTER");
+        if let Some(variable) = variable {
+            command.env("KESSL_LOCK_AFTER", variable);
+        }
+        let server = serve(command);
+
+        let status: Value = serde_json::from_str(&status_of(&server, &token)).unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let time_left = status["locks_at"]
+            .as_u64()
+            .map(|locks_at| locks_at - now.as_secs());
+        assert_eq!(status["locked"], false, "{flags:?} {variable:?}");
+        match idle_time {
+            Some(idle_time) => assert!(
+                time_left.is_some_and(|left| (idle_time - 30..=idle_time).contains(&left)),
+                "{flags:?} {variable:?}: {status}"
+            ),
+            None => assert_eq!(status, json!({"locked": false}), "{flags:?} {variable:?}"),
+        }
+    }
+}
+
+#[test]
+fn run_refuses_an_idle_time_that_it_cannot_read_and_makes_no_vault() {
+    let home = Home::new();
+
+    for idle_time in ["soon", "30", "0s", "500ms", ""] {
+        let by_flag = home
+            .command("run")
+            .arg(format!("--lock-after={idle_time}"))
+            .output()
+            .unwrap();
+        let reason = String::from_utf8_lossy(&by_flag.stderr);
+        assert_eq!(by_flag.status.code(), Some(2), "{idle_time:?}: {reason}");
+        assert!(reason.contains("--lock-after"), "{idle_time:?}: {reason}");
+    }
+
+    for idle_time in ["soon", "0s"] {
+        let by_variable = home
+            .command("run")
+            .env("KESSL_LOCK_AFTER", idle_time)
+            .output()
+            .unwrap();
+        let reason = String::from_utf8_lossy(&by_variable.stderr);
+        assert_eq!(
+            by_variable.status.code(),
+            Some(1),
+            "{idle_time:?}: {reason}"
+        );
+        assert!(
+            reason.contains("KESSL_LOCK_AFTER"),
+            "{idle_time:?}: {reason}"
+        );
+    }
+    assert!(!home.config().exists());
+    assert!(!home.data().exists());
+}
+
+#[test]
+fn run_locks_an_idle_server_with_its_timer_when_no_request_comes() {
+    let home = Home::new();
+    home.init(&[]);
+    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let mut command = home.command("run");
+    command.args(["--lock-after", "1s"]).stderr(Stdio::piped());
+    let mut server = serve(command);
+
+    let notes = BufReader::new(server.process.stderr.take().unwrap());
+    let (send, notes_of_server) = mpsc::channel();
+    thread::spawn(move || {
+        for note in notes.lines().map_while(Result::ok) {
+            if send.send(note).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        let note = notes_of_server
+            .recv_timeout(time_left)
+            .expect("the timer locks no server");
+        if note.contains("the idle time is over") {
+            break;
+        }
+    }
+
+    assert_eq!(status_of(&server, &token), r#"{"locked":true}"#);
 }
