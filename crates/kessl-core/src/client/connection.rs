@@ -6,9 +6,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::Serialize;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
 use ureq::{Agent, RequestBuilder};
 
+use crate::api::{ClientAccess, ErrorBody};
 use crate::client::{Address, Error, Pairing, pair_here, pairing_file};
 use crate::settings::{Machine, Program, Setting, Source};
 
@@ -160,8 +163,8 @@ fn pair_over_socket(
     };
     let file = file?;
     let access = match program {
-        Program::Bridge => "sign",
-        Program::Client | Program::Server => "full",
+        Program::Bridge => ClientAccess::Sign,
+        Program::Client | Program::Server => ClientAccess::Full,
     };
 
     let pairing = pair_here(address, program.name(), access, timeout)?;
@@ -170,16 +173,20 @@ fn pair_over_socket(
     Ok(pairing.token)
 }
 
-/// What a request sends.
-pub enum Request<'a> {
+/// What a request sends: its method, and the JSON of its body.
+pub(crate) enum Request {
     Get,
     Delete,
-    Post(Option<&'a Value>),
-    Put(&'a Value),
+    Post(Option<String>),
+    Put(String),
 }
 
 /// The CLI or the bridge with its token: the address of its server, the token that it sends, and
 /// the agent of its requests.
+///
+/// Each request sends the token, and its body as JSON. Each gives the answer as the type that
+/// the route answers with, from [`crate::api`], or [`Error::Refused`] for a status other than
+/// `2xx`.
 pub struct Connection {
     agent: Agent,
     address: Address,
@@ -202,25 +209,50 @@ impl Connection {
         self.paired_now
     }
 
-    /// Sends one request with the token, and gives the JSON of the answer, or `Null` for an
-    /// answer with no body. An answer with a status other than `2xx` is [`Error::Refused`].
-    pub fn request(&self, request: Request, path: &str) -> Result<Value, Error> {
+    pub fn get<A: DeserializeOwned>(&self, path: &str) -> Result<A, Error> {
+        self.send(Request::Get, path)
+    }
+
+    /// Sends a request with no body.
+    pub fn post_empty<A: DeserializeOwned>(&self, path: &str) -> Result<A, Error> {
+        self.send(Request::Post(None), path)
+    }
+
+    pub fn post<A: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<A, Error> {
+        self.send(Request::Post(Some(json_of(body))), path)
+    }
+
+    pub fn put<A: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<A, Error> {
+        self.send(Request::Put(json_of(body)), path)
+    }
+
+    /// Sends a request whose answer has no body that the client reads.
+    pub fn delete(&self, path: &str) -> Result<(), Error> {
+        self.send::<IgnoredAny>(Request::Delete, path).map(|_| ())
+    }
+
+    fn send<A: DeserializeOwned>(&self, request: Request, path: &str) -> Result<A, Error> {
         exchange(&self.agent, &self.address, Some(&self.token), request, path)
     }
 }
 
+/// The JSON of a body. Every body of [`crate::api`] turns to JSON.
+pub(crate) fn json_of(body: &impl Serialize) -> String {
+    serde_json::to_string(body).expect("a body of the HTTP API turns to JSON")
+}
+
 /// Sends one request, with the token when there is one, and decodes the answer: the JSON of an
-/// answer with the status `2xx`, else the error code and the message of the HTTP API.
-pub(crate) fn exchange(
+/// answer with the status `2xx` as `A`, else the error code and the message of the HTTP API. An
+/// answer with no body is `null`.
+pub(crate) fn exchange<A: DeserializeOwned>(
     agent: &Agent,
     address: &Address,
     token: Option<&str>,
     request: Request,
     path: &str,
-) -> Result<Value, Error> {
+) -> Result<A, Error> {
     let url = address.url(path);
     let authorization = token.map(|token| format!("Bearer {token}"));
-    let json = |body: &Value| body.to_string();
     let not_reachable = |error: ureq::Error| Error::NotReachable {
         address: address.to_string(),
         reason: error.to_string(),
@@ -232,30 +264,45 @@ pub(crate) fn exchange(
         Request::Post(None) => with(authorization.as_deref(), agent.post(&url)).send_empty(),
         Request::Post(Some(body)) => with(authorization.as_deref(), agent.post(&url))
             .header("Content-Type", "application/json")
-            .send(json(body)),
+            .send(body),
         Request::Put(body) => with(authorization.as_deref(), agent.put(&url))
             .header("Content-Type", "application/json")
-            .send(json(body)),
+            .send(body),
     };
     let mut answer = answer.map_err(not_reachable)?;
     let status = answer.status().as_u16();
     let text = answer.body_mut().read_to_string().map_err(not_reachable)?;
-    let body = serde_json::from_str(&text).unwrap_or(Value::Null);
 
-    if (200..300).contains(&status) {
-        return Ok(body);
+    if !(200..300).contains(&status) {
+        return Err(refused(status, &text));
     }
 
-    let message = match body["message"].as_str() {
-        Some(message) => message.to_owned(),
-        None => format!("the server answered with the status {status}"),
+    // The error quotes no part of the answer, because an answer can hold a secret.
+    let body = serde_json::from_str(&text).unwrap_or(Value::Null);
+    serde_json::from_value(body).map_err(|_| Error::Answer {
+        address: address.to_string(),
+    })
+}
+
+// @lat: [[overview#The contract of the HTTP API]]
+/// The error of an answer with a status other than `2xx`: the code and the message of its body,
+/// or the status alone for a field that the body does not have.
+fn refused(status: u16, text: &str) -> Error {
+    let body: ErrorBody = serde_json::from_str(text).unwrap_or_default();
+    let code = match body.error.is_empty() {
+        true => "failed".to_owned(),
+        false => body.error,
+    };
+    let message = match body.message.is_empty() {
+        true => format!("the server answered with the status {status}"),
+        false => body.message,
     };
 
-    Err(Error::Refused {
+    Error::Refused {
         status,
-        code: body["error"].as_str().unwrap_or("failed").to_owned(),
+        code,
         message,
-    })
+    }
 }
 
 /// The request with the header `Authorization` when there is a token.

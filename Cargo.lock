@@ -1615,6 +1615,7 @@ name = "kessl-cli"
 version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
+ "base64",
  "clap",
  "humantime",
  "kessl-core",

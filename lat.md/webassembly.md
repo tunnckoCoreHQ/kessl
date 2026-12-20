@@ -4,7 +4,7 @@ The server on Cloudflare Workers is the server library built for `wasm32-unknown
 
 ## What compiles
 
-The modules `vault` and `settings` of `kessl-core`, the module `passkey` of `kessl-fido`, and the library of `kessl-server` with the Worker compile for this target. The job `wasm` of [[.depot/workflows/ci.yml]] checks them.
+The modules `vault`, `settings`, and `api` of `kessl-core`, the module `passkey` of `kessl-fido`, and the library of `kessl-server` with the Worker compile for this target. The job `wasm` of [[.depot/workflows/ci.yml]] checks them.
 
 No test of CI runs on this target. The test in [[crates/kessl-server/tests/worker.rs]] builds the Worker and runs it on the local Workers runtime, and it has `#[ignore]`, because it needs `wrangler` and `worker-build`.
 

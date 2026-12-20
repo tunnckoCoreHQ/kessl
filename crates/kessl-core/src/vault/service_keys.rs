@@ -6,6 +6,8 @@
 
 // @lat: [[storage#The file of a service key]]
 
+use std::fmt;
+
 use age::secrecy::ExposeSecret;
 use futures_util::TryStreamExt;
 use object_store::{ObjectMeta, ObjectStoreExt, path::Path};
@@ -34,8 +36,18 @@ impl Access {
     }
 }
 
+/// The access as JSON writes it: `read` or `write`.
+impl fmt::Display for Access {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        })
+    }
+}
+
 /// A service key as a list shows it: without the key itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceKey {
     /// The lowercase hex of the first 16 bytes of SHA-256 over the public text of the key.
     pub id: String,

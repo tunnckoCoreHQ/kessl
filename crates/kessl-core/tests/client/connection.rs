@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
-use kessl_core::client::{Address, Client, Connection, Error, Request};
+use kessl_core::client::{Address, Client, Connection, Error};
 use kessl_core::settings::{Environment, Machine, Program, Setting};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -342,7 +342,7 @@ fn a_client_with_no_token_pairs_over_the_socket_once_and_then_uses_its_pairing()
         assert_eq!(second.token(), "a-new-token");
         assert!(!second.paired_now());
         // The next request that the server gets is the one of the second connection.
-        second.request(Request::Get, "/v1/status").unwrap();
+        second.get::<Value>("/v1/status").unwrap();
         let status = requests.recv_timeout(TIMEOUT).unwrap();
         assert_eq!(status.path, "/v1/status");
         assert_eq!(status.authorization.as_deref(), Some("Bearer a-new-token"));
@@ -382,13 +382,9 @@ fn each_request_sends_the_token_and_its_json_body() {
         .unwrap();
     let body = json!({"name": "mail"});
 
-    connection
-        .request(Request::Put(&body), "/v1/entries/1")
-        .unwrap();
-    connection.request(Request::Post(None), "/v1/lock").unwrap();
-    connection
-        .request(Request::Delete, "/v1/entries/1")
-        .unwrap();
+    connection.put::<Value>("/v1/entries/1", &body).unwrap();
+    connection.post_empty::<Value>("/v1/lock").unwrap();
+    connection.delete("/v1/entries/1").unwrap();
 
     let put = requests.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(
@@ -438,7 +434,7 @@ fn an_answer_gives_its_json_and_an_error_answer_gives_its_status_code_and_messag
             .connect(Program::Client, &[], &[("KESSL_TOKEN", "a-token")])
             .unwrap();
 
-        let got = connection.request(Request::Get, "/v1/status");
+        let got = connection.get::<Value>("/v1/status");
 
         match (got, expected) {
             (Ok(body), Ok(expected)) => assert_eq!(body, expected, "{status}"),
@@ -465,7 +461,7 @@ fn a_socket_with_no_server_is_not_reachable() {
         .connect(Program::Client, &[], &[("KESSL_TOKEN", "a-token")])
         .unwrap();
 
-    let error = connection.request(Request::Get, "/v1/status").unwrap_err();
+    let error = connection.get::<Value>("/v1/status").unwrap_err();
 
     let reason = format!("cannot reach the server at {}: ", socket.display());
     assert!(matches!(error, Error::NotReachable { .. }), "{error:?}");

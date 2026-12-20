@@ -395,16 +395,12 @@ async fn clients(flags: Flags, command: Option<ClientsCommand>) -> Result<(), Bo
 
 async fn list_clients(clients: &Clients) -> Result<(), Box<dyn Error>> {
     for client in clients.list().await? {
-        let access = match client.access {
-            ClientAccess::Full => "full",
-            ClientAccess::Sign => "sign",
-        };
         let state = match client.paired {
             Some(_) => "paired",
             None => "waiting",
         };
 
-        println!("{}\t{}\t{access}\t{state}", client.id, client.name);
+        println!("{}\t{}\t{}\t{state}", client.id, client.name, client.access);
     }
 
     Ok(())
@@ -419,7 +415,7 @@ async fn add_client(
     address: &str,
 ) -> Result<(), Box<dyn Error>> {
     let made = clients.pairing_code(name, access).await?;
-    let url = format!("{}/#{}", address.trim().trim_end_matches('/'), made.code);
+    let url = kessl_core::api::pairing_url(address, &made.code);
 
     println!("{url}");
     if io::stderr().is_terminal() {

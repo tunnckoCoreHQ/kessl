@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use kessl_core::api::ClientAccess;
 use kessl_core::vault::{
     Access, Error as VaultError, KeyPair, KeyProtection, Storage, Vault, seal_server_key,
 };
@@ -18,7 +19,7 @@ use kessl_fido::passkey::SecurityKey;
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 
 use self::pin::UserPin;
-use crate::clients::{ClientAccess, Clients};
+use crate::clients::Clients;
 use crate::{Clock, Prompt};
 
 /// What can go wrong when a server makes or opens its vault.

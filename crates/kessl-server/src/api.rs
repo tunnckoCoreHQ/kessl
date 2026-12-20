@@ -1,4 +1,5 @@
-//! The HTTP API of the server.
+//! The HTTP API of the server: the route table, the check of the token, and the handlers. The
+//! bodies of the requests and of the answers are in `kessl_core::api`.
 
 use std::sync::Arc;
 
@@ -10,15 +11,18 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::{Json, Router};
-use kessl_core::vault::{Access, Entry, Recipe, Secret};
+use kessl_core::api::{
+    Client, ClientAccess, Derivation, DerivedKey, ErrorBody, ErrorCode, Generated, ListedEntry,
+    MadeServiceKey, NewClient, NewEntry, NewServiceKey, NextCode, Pair, Paired, PairingCode,
+    Replacement, ShownEntry, Status, Unlock,
+};
+use kessl_core::vault::{Access, Entry, Recipe, Secret, ServiceKey};
 #[cfg(feature = "passkey")]
 use kessl_fido::passkey::Passkey;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
-use serde_json::{Value, json};
 
-use crate::clients::ClientAccess;
 use crate::server::{Bearer, Error, Locked, Refusal, Server, Via};
 #[cfg(feature = "passkey")]
 use crate::{server::Unlocked, session};
@@ -184,17 +188,15 @@ fn fits(route_path: &str, path: &str) -> bool {
             })
 }
 
-/// An error of the API: a status, and the JSON `{"error": "<code>", "message": "<text>"}`.
+/// An error of the API: its code, which gives its status, and its message.
 pub(crate) struct ApiError {
-    status: StatusCode,
-    code: &'static str,
+    code: ErrorCode,
     message: String,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
-            status,
             code,
             message: message.into(),
         }
@@ -203,32 +205,32 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({"error": self.code, "message": self.message});
+        let status = StatusCode::from_u16(self.code.status()).expect("an error code has a status");
 
-        (self.status, Json(body)).into_response()
+        (status, Json(ErrorBody::new(self.code, self.message))).into_response()
     }
 }
 
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
-        let (status, code) = match error {
-            Error::ClientName => (StatusCode::BAD_REQUEST, "invalid_name"),
-            Error::WrongCode => (StatusCode::FORBIDDEN, "wrong_code"),
-            Error::NoClient => (StatusCode::NOT_FOUND, "not_found"),
-            Error::PinNeeded => (StatusCode::BAD_REQUEST, "pin_needed"),
-            Error::WrongPin => (StatusCode::FORBIDDEN, "wrong_pin"),
-            Error::NotConfirmed => (StatusCode::FORBIDDEN, "not_confirmed"),
-            Error::PinInRequest => (StatusCode::BAD_REQUEST, "bad_request"),
-            _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        let code = match error {
+            Error::ClientName => ErrorCode::InvalidName,
+            Error::WrongCode => ErrorCode::WrongCode,
+            Error::NoClient => ErrorCode::NotFound,
+            Error::PinNeeded => ErrorCode::PinNeeded,
+            Error::WrongPin => ErrorCode::WrongPin,
+            Error::NotConfirmed => ErrorCode::NotConfirmed,
+            Error::PinInRequest => ErrorCode::BadRequest,
+            _ => ErrorCode::Internal,
         };
 
-        Self::new(status, code, error.to_string())
+        Self::new(code, error.to_string())
     }
 }
 
 impl From<Locked> for ApiError {
     fn from(_: Locked) -> Self {
-        Self::new(StatusCode::LOCKED, "locked", "the server is locked")
+        Self::new(ErrorCode::Locked, "the server is locked")
     }
 }
 
@@ -245,74 +247,28 @@ impl From<kessl_core::vault::Error> for ApiError {
     fn from(error: kessl_core::vault::Error) -> Self {
         use kessl_core::vault::Error;
 
-        let (status, code) = match error {
-            Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
-            Error::Exists => (StatusCode::CONFLICT, "exists"),
-            Error::Changed => (StatusCode::CONFLICT, "changed"),
-            Error::InvalidId => (StatusCode::BAD_REQUEST, "invalid_id"),
-            Error::WrongKind => (StatusCode::BAD_REQUEST, "wrong_kind"),
-            Error::InvalidSecret(_) => (StatusCode::BAD_REQUEST, "invalid_secret"),
-            Error::InvalidLength => (StatusCode::BAD_REQUEST, "invalid_length"),
-            Error::InvalidRecipe(_) => (StatusCode::BAD_REQUEST, "invalid_recipe"),
-            Error::NoServiceKey => (StatusCode::NOT_FOUND, "not_found"),
-            Error::NameTaken => (StatusCode::CONFLICT, "name_taken"),
-            _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        let code = match error {
+            Error::NotFound => ErrorCode::NotFound,
+            Error::Exists => ErrorCode::Exists,
+            Error::Changed => ErrorCode::Changed,
+            Error::InvalidId => ErrorCode::InvalidId,
+            Error::WrongKind => ErrorCode::WrongKind,
+            Error::InvalidSecret(_) => ErrorCode::InvalidSecret,
+            Error::InvalidLength => ErrorCode::InvalidLength,
+            Error::InvalidRecipe(_) => ErrorCode::InvalidRecipe,
+            Error::NoServiceKey => ErrorCode::NotFound,
+            Error::NameTaken => ErrorCode::NameTaken,
+            _ => ErrorCode::Internal,
         };
 
-        Self::new(status, code, error.to_string())
+        Self::new(code, error.to_string())
     }
 }
 
+/// The query of `GET /v1/entries`: the site of the entries to list, or none for every site.
 #[derive(Deserialize)]
 struct Filter {
     site: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct NewEntry {
-    site: String,
-    name: String,
-    secret: Secret,
-}
-
-#[derive(Deserialize)]
-struct Replacement {
-    name: String,
-    secret: Secret,
-}
-
-#[derive(Deserialize)]
-struct Unlock {
-    pin: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Derivation {
-    context: String,
-    length: usize,
-}
-
-#[derive(Deserialize)]
-struct NewClient {
-    name: String,
-    access: ClientAccess,
-}
-
-/// A request of pairing: a pairing code, or, over the socket of the vault only, the name and the
-/// access of a client that pairs itself.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Pairing {
-    Code { code: String },
-    Here { name: String, access: ClientAccess },
-}
-
-/// A request for a new service key. A server whose host gives no prompt takes the PIN here.
-#[derive(Deserialize)]
-struct NewServiceKey {
-    name: String,
-    access: Access,
-    pin: Option<String>,
 }
 
 /// The router of the route table. Two rows with one path and two methods share one route of
@@ -380,8 +336,7 @@ async fn require_token(
         // Nothing has shown yet who asks, so the answer quotes no error of the storage.
         Err(_) => {
             return ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
+                ErrorCode::Internal,
                 "the server cannot check the client token or the service key",
             )
             .into_response();
@@ -390,8 +345,7 @@ async fn require_token(
 
     let Some(bearer) = bearer.filter(|bearer| needs.allow(bearer)) else {
         return ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
+            ErrorCode::Unauthorized,
             "the request has no token that is good for it",
         )
         .into_response();
@@ -402,30 +356,34 @@ async fn require_token(
 }
 
 async fn no_such_route() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such route")
+    ApiError::new(ErrorCode::NotFound, "no such route")
 }
 
 async fn no_such_method() -> ApiError {
     ApiError::new(
-        StatusCode::METHOD_NOT_ALLOWED,
-        "method_not_allowed",
+        ErrorCode::MethodNotAllowed,
         "the route does not take this method",
     )
 }
 
 /// Says if the server is locked, and when a server with an idle lock locks itself. A request for
 /// the status is no use of an entry.
-async fn status(State(server): State<Server>) -> Json<Value> {
+async fn status(State(server): State<Server>) -> Json<Status> {
     let Ok(unlocked) = server.unlocked().await else {
-        return Json(json!({"locked": true}));
+        return Json(Status {
+            locked: true,
+            locks_at: None,
+        });
     };
 
-    let mut status = json!({"locked": false});
-    if let Some(locks_at) = server.locks_at(&unlocked) {
-        status["locks_at"] = json!(locks_at.as_secs());
-    }
+    let locks_at = server
+        .locks_at(&unlocked)
+        .map(|locks_at| locks_at.as_secs());
 
-    Json(status)
+    Json(Status {
+        locked: false,
+        locks_at,
+    })
 }
 
 async fn lock(State(server): State<Server>) -> StatusCode {
@@ -441,13 +399,13 @@ async fn unlock(State(server): State<Server>, body: Bytes) -> Result<StatusCode,
     };
 
     server.unlock(pin.as_deref()).await.map_err(|error| {
-        let (status, code) = match error {
-            Error::PinNeeded => (StatusCode::BAD_REQUEST, "pin_needed"),
-            Error::WrongPin => (StatusCode::FORBIDDEN, "wrong_pin"),
-            _ => (StatusCode::INTERNAL_SERVER_ERROR, "unlock_failed"),
+        let code = match error {
+            Error::PinNeeded => ErrorCode::PinNeeded,
+            Error::WrongPin => ErrorCode::WrongPin,
+            _ => ErrorCode::UnlockFailed,
         };
 
-        ApiError::new(status, code, error.to_string())
+        ApiError::new(code, error.to_string())
     })?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -457,7 +415,7 @@ async fn list_entries(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
     Query(filter): Query<Filter>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Vec<ListedEntry>>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
     let entries = match filter.site {
@@ -465,16 +423,15 @@ async fn list_entries(
         None => vault.list_all().await?,
     };
     server.used_by(&bearer);
-    let listed = entries.iter().map(without_secret).collect();
 
-    Ok(Json(Value::Array(listed)))
+    Ok(Json(entries.iter().map(ListedEntry::of).collect()))
 }
 
 async fn add_entry(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
     body: Bytes,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<(StatusCode, Json<ListedEntry>), ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let new: NewEntry = read_json(&body)?;
 
@@ -485,24 +442,20 @@ async fn add_entry(
     vault.put(&entry).await?;
     server.used_by(&bearer);
 
-    Ok((StatusCode::CREATED, Json(without_secret(&entry))))
+    Ok((StatusCode::CREATED, Json(ListedEntry::of(&entry))))
 }
 
 async fn get_entry(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<ShownEntry>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
     let entry = vault.get(&site, &id).await?;
     server.used_by(&bearer);
-    let mut shown = json!(entry);
-    if matches!(entry.secret, Secret::Passkey { .. }) {
-        shown["secret"] = json!({"kind": "passkey"});
-    }
 
-    Ok(Json(shown))
+    Ok(Json(ShownEntry::of(entry)))
 }
 
 async fn replace_entry(
@@ -510,7 +463,7 @@ async fn replace_entry(
     Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
     body: Bytes,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<ListedEntry>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let replacement: Replacement = read_json(&body)?;
     let id_of_passkey = passkey_id(&site, &replacement.secret)?;
@@ -535,7 +488,7 @@ async fn replace_entry(
     };
     server.used_by(&bearer);
 
-    Ok(Json(without_secret(&entry)))
+    Ok(Json(ListedEntry::of(&entry)))
 }
 
 async fn delete_entry(
@@ -555,13 +508,13 @@ async fn next_code(
     State(server): State<Server>,
     Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<NextCode>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
     let code = vault.code(&site, &id, server.now()).await?;
     server.used_by(&bearer);
 
-    Ok(Json(json!({"code": code})))
+    Ok(Json(NextCode { code }))
 }
 
 async fn derive_key(
@@ -569,7 +522,7 @@ async fn derive_key(
     Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
     body: Bytes,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<DerivedKey>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let derivation: Derivation = read_json(&body)?;
 
@@ -578,15 +531,17 @@ async fn derive_key(
         .await?;
     server.used_by(&bearer);
 
-    Ok(Json(json!({"key": hex::encode(key)})))
+    Ok(Json(DerivedKey {
+        key: hex::encode(key),
+    }))
 }
 
-async fn generate(body: Bytes) -> Result<Json<Value>, ApiError> {
+async fn generate(body: Bytes) -> Result<Json<Generated>, ApiError> {
     let recipe: Recipe = read_json(&body)?;
 
     let value = kessl_core::vault::generate(&recipe)?;
 
-    Ok(Json(json!({"value": value})))
+    Ok(Json(Generated { value }))
 }
 
 /// Pairs the new client that sends a pairing code, and gives its client token. A client that
@@ -597,53 +552,49 @@ async fn pair(
     State(server): State<Server>,
     Extension(via): Extension<Via>,
     body: Bytes,
-) -> Result<Json<Value>, ApiError> {
-    let pairing: Pairing = read_json(&body)?;
+) -> Result<Json<Paired>, ApiError> {
+    let pair: Pair = read_json(&body)?;
 
-    let paired = match (pairing, via) {
-        (Pairing::Code { code }, _) => server.clients().pair(&code).await,
-        (Pairing::Here { name, access }, Via::Socket) => {
+    let paired = match (pair, via) {
+        (Pair::Code { code }, _) => server.clients().pair(&code).await,
+        (Pair::Here { name, access }, Via::Socket) => {
             server.clients().pair_here(&name, access).await
         }
-        (Pairing::Here { .. }, Via::Network) => {
+        (Pair::Here { .. }, Via::Network) => {
             let message = "a client pairs with no pairing code only over the socket";
-            return Err(ApiError::new(StatusCode::FORBIDDEN, "wrong_code", message));
+            return Err(ApiError::new(ErrorCode::WrongCode, message));
         }
     };
     // Nobody has shown who asks yet, so the answer quotes no error of the storage.
     let paired = paired.map_err(|error| match error {
         Error::WrongCode | Error::ClientName => ApiError::from(error),
-        _ => ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "the server cannot pair the client",
-        ),
+        _ => ApiError::new(ErrorCode::Internal, "the server cannot pair the client"),
     })?;
 
-    Ok(Json(json!(paired)))
+    Ok(Json(paired))
 }
 
 /// Lists the clients. A paired client obeys the lock, so the three routes of the clients need an
 /// unlocked server, and a locked server asks its user for the PIN first, as for an entry.
-async fn list_clients(State(server): State<Server>) -> Result<Json<Value>, ApiError> {
+async fn list_clients(State(server): State<Server>) -> Result<Json<Vec<Client>>, ApiError> {
     let _unlocked = server.unlocked_or_ask().await?;
 
     let clients = server.clients().list().await?;
 
-    Ok(Json(json!(clients)))
+    Ok(Json(clients))
 }
 
 /// Makes a pairing code for a new client.
 async fn add_client(
     State(server): State<Server>,
     body: Bytes,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<(StatusCode, Json<PairingCode>), ApiError> {
     let _unlocked = server.unlocked_or_ask().await?;
     let new: NewClient = read_json(&body)?;
 
     let pairing_code = server.clients().pairing_code(&new.name, new.access).await?;
 
-    Ok((StatusCode::CREATED, Json(json!(pairing_code))))
+    Ok((StatusCode::CREATED, Json(pairing_code)))
 }
 
 async fn remove_client(
@@ -657,12 +608,14 @@ async fn remove_client(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_service_keys(State(server): State<Server>) -> Result<Json<Value>, ApiError> {
+async fn list_service_keys(
+    State(server): State<Server>,
+) -> Result<Json<Vec<ServiceKey>>, ApiError> {
     let vault = server.vault().await?;
 
     let keys = vault.service_keys().await?;
 
-    Ok(Json(json!(keys)))
+    Ok(Json(keys))
 }
 
 /// Makes a service key that the user confirmed with the PIN, and shows it once, in the field
@@ -672,19 +625,21 @@ async fn list_service_keys(State(server): State<Server>) -> Result<Json<Value>, 
 async fn add_service_key(
     State(server): State<Server>,
     body: Bytes,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<(StatusCode, Json<MadeServiceKey>), ApiError> {
     let new: NewServiceKey = read_json(&body)?;
     let vault = server
         .vault_for_new_service_key(&new.name, new.access, new.pin.as_deref())
         .await?;
 
-    let (made, key) = vault
+    let (service_key, key) = vault
         .add_service_key(&new.name, new.access, server.now())
         .await?;
-    let mut shown = json!(made);
-    shown["key"] = json!(key.to_text());
+    let made = MadeServiceKey {
+        service_key,
+        key: key.to_text(),
+    };
 
-    Ok((StatusCode::CREATED, Json(shown)))
+    Ok((StatusCode::CREATED, Json(made)))
 }
 
 async fn remove_service_key(
@@ -746,7 +701,7 @@ fn read_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
             _ => text,
         };
 
-        ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+        ApiError::new(ErrorCode::BadRequest, message)
     })
 }
 
@@ -777,8 +732,7 @@ fn passkey_id(_: &str, secret: &Secret) -> Result<Option<String>, ApiError> {
 
 fn invalid_passkey() -> ApiError {
     ApiError::new(
-        StatusCode::BAD_REQUEST,
-        "invalid_secret",
+        ErrorCode::InvalidSecret,
         "the credential is no passkey of this site and id",
     )
 }
@@ -786,22 +740,7 @@ fn invalid_passkey() -> ApiError {
 #[cfg(not(feature = "passkey"))]
 fn no_passkeys() -> ApiError {
     ApiError::new(
-        StatusCode::NOT_IMPLEMENTED,
-        "no_passkeys",
+        ErrorCode::NoPasskeys,
         "the server has no passkey logic: it is built without the cargo feature `passkey`",
     )
-}
-
-/// An entry as a list shows it: `id`, `site`, `name`, `kind`, `created`, and `updated`.
-fn without_secret(entry: &Entry) -> Value {
-    let entry = json!(entry);
-
-    json!({
-        "id": entry["id"],
-        "site": entry["site"],
-        "name": entry["name"],
-        "kind": entry["secret"]["kind"],
-        "created": entry["created"],
-        "updated": entry["updated"],
-    })
 }

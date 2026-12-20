@@ -1,5 +1,5 @@
-//! The pairing of a client with a server: the pairing URL, the request that sends its pairing
-//! code, and the file where the client keeps what pairing gave it.
+//! The pairing of a client with a server: the request that sends its pairing code or pairs it
+//! over the socket, and the file where the client keeps what pairing gave it.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-use crate::client::connection::{Request, exchange};
+use crate::api::{self, ClientAccess, Pair, Paired};
+use crate::client::connection::{Request, exchange, json_of};
 use crate::client::{Address, Error};
 use crate::settings::{Machine, Setting, Source, Value};
 
@@ -28,8 +28,7 @@ pub struct Pairing {
     pub token: String,
     pub id: String,
     pub name: String,
-    /// `full` or `sign`.
-    pub access: String,
+    pub access: ClientAccess,
 }
 
 impl Pairing {
@@ -127,20 +126,16 @@ pub fn pairing_file(settings: &Machine) -> Result<PathBuf, Error> {
         .join(format!("{}.json", settings.program().name())))
 }
 
-/// The pairing URL of a pairing code: the address of the server, then `/#` and the code. A
-/// browser sends no fragment of a URL, so a pairing URL that someone opens there gives the code
-/// to nobody.
-pub fn pairing_url(address: &str, code: &str) -> String {
-    format!("{}/#{code}", address.trim_end_matches('/'))
-}
-
 /// Sends the pairing code of a pairing URL to its server, and gives the pairing that the client
 /// keeps. A request that takes longer than `timeout` counts as no answer.
 pub fn pair(url: &str, timeout: Duration) -> Result<Pairing, Error> {
-    let (address, code) = address_and_code(url)?;
+    let (address, code) = api::split_pairing_url(url).ok_or(Error::Url)?;
     let address = Address::Url(address.to_owned());
 
-    let paired = send(&address, json!({"code": code}), timeout)?;
+    let body = Pair::Code {
+        code: code.to_owned(),
+    };
+    let paired = send(&address, &body, timeout)?;
 
     Ok(Pairing {
         server: Some(address.to_string()),
@@ -153,52 +148,28 @@ pub fn pair(url: &str, timeout: Duration) -> Result<Pairing, Error> {
 pub fn pair_here(
     address: &Address,
     name: &str,
-    access: &str,
+    access: ClientAccess,
     timeout: Duration,
 ) -> Result<Pairing, Error> {
-    send(address, json!({"name": name, "access": access}), timeout)
+    let body = Pair::Here {
+        name: name.to_owned(),
+        access,
+    };
+
+    send(address, &body, timeout)
 }
 
 /// Sends one request of pairing, and gives the pairing that its answer holds, with no address.
-fn send(address: &Address, body: serde_json::Value, timeout: Duration) -> Result<Pairing, Error> {
+fn send(address: &Address, body: &Pair, timeout: Duration) -> Result<Pairing, Error> {
     let agent = address.client_agent(timeout);
-    let answer = exchange(
-        &agent,
-        address,
-        None,
-        Request::Post(Some(&body)),
-        "/v1/pair",
-    )?;
-
-    let field = |name: &str| {
-        let no_pairing = || Error::Answer {
-            address: address.to_string(),
-        };
-
-        answer[name]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(no_pairing)
-    };
+    let request = Request::Post(Some(json_of(body)));
+    let paired: Paired = exchange(&agent, address, None, request, "/v1/pair")?;
 
     Ok(Pairing {
         server: None,
-        token: field("token")?,
-        id: field("id")?,
-        name: field("name")?,
-        access: field("access")?,
+        token: paired.token,
+        id: paired.client.id,
+        name: paired.client.name,
+        access: paired.client.access,
     })
-}
-
-/// The address of the server and the pairing code of a pairing URL.
-fn address_and_code(url: &str) -> Result<(&str, &str), Error> {
-    let (address, code) = url.trim().split_once('#').ok_or(Error::Url)?;
-    let address = address.trim_end_matches('/');
-
-    let is_http = address.starts_with("http://") || address.starts_with("https://");
-    if !is_http || code.is_empty() {
-        return Err(Error::Url);
-    }
-
-    Ok((address, code))
 }

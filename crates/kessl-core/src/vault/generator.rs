@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use diceware_wordlists::EFF_LONG_WORDLIST;
 use rand::{Rng, RngExt, seq::SliceRandom};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::vault::Error;
 
@@ -19,7 +19,7 @@ const VOWELS: &str = "aeiou";
 const MAX_LENGTH: usize = 1024;
 
 /// What the generator makes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "recipe", rename_all = "snake_case")]
 pub enum Recipe {
     /// Random characters from the chosen sets, with one of each set at least.
@@ -41,7 +41,7 @@ pub enum Recipe {
     Uuid,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CharacterSet {
     Lowercase,

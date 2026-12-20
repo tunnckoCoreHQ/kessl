@@ -45,7 +45,8 @@ pub enum Error {
         message: String,
     },
 
-    #[error("the answer of the server at {address} is no pairing")]
+    /// The text quotes no part of the answer, because an answer can hold a secret.
+    #[error("the answer of the server at {address} is not what the HTTP API gives")]
     Answer { address: String },
 
     #[error("HOME is not set, so the client has no folder for its pairing")]
