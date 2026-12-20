@@ -42,6 +42,8 @@ The check of the server has `--lib`, because the binary `kessl-server` is the st
 | `s3://bucket/folder` | Compiles with the feature `s3`. The HTTP calls go through `reqwest`, which uses `fetch` on this target. |
 | `file:///folder` | Not a storage. `object_store` has no local folder on `wasm32`, and `storage_from_url` gives `Error::Storage`. |
 
+A storage of a server on this target must take a put with `PutMode::Create` and with `PutMode::Update`, and it must give a tag or a version for each file, because the vault writes a file only when the storage still holds the file that it read. The storage of the Worker, `R2Storage` in `crates/kessl-worker/src/storage.rs`, gives both puts with the conditions of R2: `etagDoesNotMatch: "*"` and `etagMatches`.
+
 ## What does not work yet
 
 - **Signed requests to the S3 API.** `object_store` signs each request with a `CryptoProvider`. The two that it has are `aws-lc-rs` and `ring`, and neither is on for this target. Without one, `object_store` gives the error `NotSupported` when it signs. A server on this target must give a `CryptoProvider` to the S3 builder of `object_store`, and `storage_from_url` has no argument for it.
@@ -52,3 +54,4 @@ The check of the server has `--lib`, because the binary `kessl-server` is the st
 - 2026-12-20: First version.
 - 2026-12-20: The library of `kessl-server` compiles for this target.
 - 2026-12-20: The crate `kessl-settings` compiles for this target.
+- 2026-12-20: Added what a storage must give for the write that knows about another writer.

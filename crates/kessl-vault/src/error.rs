@@ -11,6 +11,10 @@ pub enum Error {
     InvalidRecipient,
     #[error("the vault holds no such entry")]
     NotFound,
+    #[error("the vault already holds an entry with this id")]
+    Exists,
+    #[error("another writer changed the entry: read it again")]
+    Changed,
     #[error("the id of an entry is lowercase hex")]
     InvalidId,
     #[error("the entry has another kind")]

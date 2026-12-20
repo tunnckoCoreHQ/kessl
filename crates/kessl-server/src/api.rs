@@ -81,6 +81,8 @@ impl From<kessl_vault::Error> for ApiError {
 
         let (status, code) = match error {
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            Error::Exists => (StatusCode::CONFLICT, "exists"),
+            Error::Changed => (StatusCode::CONFLICT, "changed"),
             Error::InvalidId => (StatusCode::BAD_REQUEST, "invalid_id"),
             Error::WrongKind => (StatusCode::BAD_REQUEST, "wrong_kind"),
             Error::InvalidSecret(_) => (StatusCode::BAD_REQUEST, "invalid_secret"),
@@ -336,11 +338,21 @@ async fn replace_entry(
         return Err(invalid_passkey());
     }
 
-    let mut entry = vault.get(&site, &id).await?;
-    entry.name = replacement.name;
-    entry.secret = replacement.secret;
-    entry.updated = server.now();
-    vault.put(&entry).await?;
+    // Another server can change the entry between the read and the write. Then the vault
+    // refuses the write, and the replacement goes on the entry as it is now.
+    let entry = loop {
+        let mut entry = vault.get(&site, &id).await?;
+        entry.name = replacement.name.clone();
+        entry.secret = replacement.secret.clone();
+        entry.updated = server.now();
+
+        match vault.put(&entry).await {
+            Err(kessl_vault::Error::Changed) => continue,
+            stored => stored?,
+        }
+
+        break entry;
+    };
     server.used_by(&bearer);
 
     Ok(Json(without_secret(&entry)))

@@ -20,9 +20,10 @@ const STORE: &str = "R2";
 
 /// An R2 bucket as a storage of the vault.
 ///
-/// It has the operations that the vault uses: get, put, put only when absent, head, delete, and
-/// list. The binding is a value of JavaScript, which is not `Send`. A Worker has one thread, so
-/// the `Send` helpers of `worker` wrap the binding and every future that uses it.
+/// It has the operations that the vault uses: get, put, put only when absent, put only when
+/// the file is still the one that the writer read, head, delete, and list. The binding is a
+/// value of JavaScript, which is not `Send`. A Worker has one thread, so the `Send` helpers of
+/// `worker` wrap the binding and every future that uses it.
 #[derive(Debug)]
 pub(crate) struct R2Storage(SendWrapper<Bucket>);
 
@@ -46,6 +47,7 @@ impl ObjectStore for R2Storage {
         payload: PutPayload,
         options: PutOptions,
     ) -> Result<PutResult> {
+        let is_update = matches!(options.mode, PutMode::Update(_));
         let put = self.0.put(location.as_ref(), Bytes::from(payload).to_vec());
         let put = match options.mode {
             PutMode::Overwrite => put,
@@ -53,11 +55,21 @@ impl ObjectStore for R2Storage {
                 etag_does_not_match: Some("*".to_owned()),
                 ..Conditional::default()
             }),
-            PutMode::Update(_) => return Err(not_implemented("put_opts with a version")),
+            PutMode::Update(read) => put.only_if(Conditional {
+                etag_matches: Some(read.e_tag.clone().ok_or_else(|| no_tag(location))?),
+                ..Conditional::default()
+            }),
         };
 
         // R2 gives no object when the condition of a put does not hold.
         let Some(stored) = SendFuture::new(put.execute()).await.map_err(failed)? else {
+            if is_update {
+                return Err(Error::Precondition {
+                    path: location.to_string(),
+                    source: "another writer changed the file".into(),
+                });
+            }
+
             return Err(Error::AlreadyExists {
                 path: location.to_string(),
                 source: "the bucket holds this file".into(),
@@ -213,6 +225,13 @@ fn failed(error: worker::Error) -> Error {
     Error::Generic {
         store: STORE,
         source: error.to_string().into(),
+    }
+}
+
+fn no_tag(location: &Path) -> Error {
+    Error::Generic {
+        store: STORE,
+        source: format!("the write of the changed file {location} needs its tag").into(),
     }
 }
 

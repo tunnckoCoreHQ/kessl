@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::TryStreamExt;
 use hmac::{Hmac, KeyInit, Mac};
-use object_store::{ObjectMeta, ObjectStoreExt, PutMode, path::Path};
+use object_store::{ObjectMeta, ObjectStoreExt, PutMode, UpdateVersion, path::Path};
 use rand::RngExt;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
@@ -23,7 +23,7 @@ const FOLDER: &str = "vault";
 const META_FILE: &str = "meta.age";
 
 /// One item of the vault.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry<S = Secret> {
     /// Lowercase hex. The id of a passkey is the hex of its credential id.
     pub id: String,
@@ -34,6 +34,9 @@ pub struct Entry<S = Secret> {
     /// The seconds since the Unix epoch.
     pub updated: u64,
     pub secret: S,
+    /// The file of the storage that the entry was read from. A new entry has none.
+    #[serde(skip)]
+    file: Option<UpdateVersion>,
 }
 
 impl<S> Entry<S> {
@@ -48,9 +51,24 @@ impl<S> Entry<S> {
             created: now,
             updated: now,
             secret,
+            file: None,
         }
     }
 }
+
+/// Two entries are equal when they hold the same. The file that one was read from does not count.
+impl<S: PartialEq> PartialEq for Entry<S> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.site == other.site
+            && self.name == other.name
+            && self.created == other.created
+            && self.updated == other.updated
+            && self.secret == other.secret
+    }
+}
+
+impl<S: Eq> Eq for Entry<S> {}
 
 /// An open vault: a storage, and the server key that opens its files.
 ///
@@ -67,8 +85,8 @@ pub struct Vault<S = Secret> {
 /// The list of recipients, as `meta.age` held it when the vault looked last.
 struct Recipients {
     list: Arc<[age::pq::Recipient]>,
-    /// The tag that the storage gave for that `meta.age`. A new tag is a file that changed.
-    e_tag: Option<String>,
+    /// The `meta.age` that the list came from. Another one in the storage is a list that changed.
+    file: UpdateVersion,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,13 +118,9 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         };
 
         let file = seal(&recipients, &meta)?;
-        let written = storage
-            .put_opts(&meta_path(), file.into(), PutMode::Create.into())
-            .await;
-        let e_tag = match written {
-            Ok(written) => written.e_tag,
-            Err(object_store::Error::AlreadyExists { .. }) => return Err(Error::VaultExists),
-            Err(error) => return Err(error.into()),
+        let file = match write(&storage, &meta_path(), file, None).await {
+            Err(Error::Exists) => return Err(Error::VaultExists),
+            written => written?,
         };
 
         Ok(Self {
@@ -115,7 +129,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             site_key: meta.site_key,
             recipients: Mutex::new(Recipients {
                 list: recipients.into(),
-                e_tag,
+                file,
             }),
             secrets: PhantomData,
         })
@@ -137,20 +151,35 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         })
     }
 
-    /// Writes the file of an entry. An entry with the same site and id is replaced.
+    /// Writes the file of an entry, only when the storage still holds what the entry was read
+    /// from, so the write of another server is never lost with no error.
+    ///
+    /// A new entry needs a path with no file, else it gives [`Error::Exists`]. An entry that
+    /// the vault gave needs its file as it was, else it gives [`Error::Changed`]. Then the
+    /// caller reads the entry again and repeats its change.
+    ///
+    /// When the list of recipients changes during the write, the vault writes the file again
+    /// for the new list. When another writer changed the file before that second write, the
+    /// first write already landed, and the change of the other writer is the later one.
     pub async fn put(&self, entry: &Entry<S>) -> Result<(), Error> {
         let path = self.entry_path(&entry.site, &entry.id)?;
+        let mut read = entry.file.clone();
 
         // A recipient can get its slot between the look at the list and the write. So the
         // vault looks again after the write, and it writes the file again for a new list.
         loop {
             let recipients = self.recipients().await?;
             let file = seal(&recipients, entry)?;
-            self.storage.put(&path, file.into()).await?;
+            let is_again = read.is_some() && read != entry.file;
+            let written = match write(&self.storage, &path, file, read).await {
+                Err(Error::Changed) if is_again => return Ok(()),
+                written => written?,
+            };
 
             if recipients == self.recipients().await? {
                 return Ok(());
             }
+            read = Some(written);
         }
     }
 
@@ -196,17 +225,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
     pub async fn add_recipient(&self, recipient: &str) -> Result<(), Error> {
         let recipient: age::pq::Recipient =
             recipient.parse().map_err(|_| Error::InvalidRecipient)?;
-        let mut recipients = self.recipients().await?.to_vec();
-        if !recipients.contains(&recipient) {
-            recipients.push(recipient);
-        }
-
-        let meta = Meta {
-            site_key: self.site_key,
-            recipients: recipients.iter().map(ToString::to_string).collect(),
-        };
-        let meta_file = seal(&recipients, &meta)?;
-        self.storage.put(&meta_path(), meta_file.into()).await?;
+        let recipients = self.write_recipient(recipient).await?;
 
         let files: Vec<ObjectMeta> = self
             .storage
@@ -218,22 +237,73 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
                 continue;
             }
 
-            let old_file = self.storage.get(&file.location).await?.bytes().await?;
-            let content = age::decrypt(&self.server_key, &old_file)?;
-            let new_file = encrypt(&recipients, &content)?;
-            self.storage.put(&file.location, new_file.into()).await?;
+            self.seal_again(&file.location, &recipients).await?;
         }
 
         Ok(())
     }
 
+    /// Writes `meta.age` with one more recipient in its list, and gives the new list. When
+    /// another command changes `meta.age` at the same moment, it reads the list again.
+    async fn write_recipient(
+        &self,
+        recipient: age::pq::Recipient,
+    ) -> Result<Vec<age::pq::Recipient>, Error> {
+        loop {
+            let (meta, known) = read_meta(&self.storage, &self.server_key).await?;
+            let mut recipients = known.list.to_vec();
+            if !recipients.contains(&recipient) {
+                recipients.push(recipient.clone());
+            }
+
+            let meta = Meta {
+                site_key: meta.site_key,
+                recipients: recipients.iter().map(ToString::to_string).collect(),
+            };
+            let file = seal(&recipients, &meta)?;
+            match write(&self.storage, &meta_path(), file, Some(known.file)).await {
+                Err(Error::Changed) => continue,
+                written => written?,
+            };
+
+            return Ok(recipients);
+        }
+    }
+
+    /// Writes one file again for a list of recipients. It reads a file again that a server
+    /// changed at the same moment, and it leaves a file that is gone.
+    async fn seal_again(
+        &self,
+        path: &Path,
+        recipients: &[age::pq::Recipient],
+    ) -> Result<(), Error> {
+        loop {
+            let result = match self.storage.get(path).await {
+                Ok(result) => result,
+                Err(object_store::Error::NotFound { .. }) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            let read = version_of(&result.meta);
+            let content = age::decrypt(&self.server_key, &result.bytes().await?)?;
+
+            let file = encrypt(recipients, &content)?;
+            match write(&self.storage, path, file, Some(read)).await {
+                Err(Error::Changed) => continue,
+                written => written?,
+            };
+
+            return Ok(());
+        }
+    }
+
     /// The list of recipients of the vault now. Another server can get a slot while this one
     /// runs, so the vault looks at `meta.age` and reads it again when it changed.
     pub(crate) async fn recipients(&self) -> Result<Arc<[age::pq::Recipient]>, Error> {
-        let stored = self.storage.head(&meta_path()).await?.e_tag;
+        let stored = version_of(&self.storage.head(&meta_path()).await?);
         {
             let known = self.known_recipients();
-            if stored.is_some() && stored == known.e_tag {
+            let is_named = stored.e_tag.is_some() || stored.version.is_some();
+            if is_named && stored == known.file {
                 return Ok(known.list.clone());
             }
         }
@@ -266,12 +336,14 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
     }
 
     async fn read(&self, path: &Path) -> Result<Entry<S>, Error> {
-        let file = match self.storage.get(path).await {
-            Ok(result) => result.bytes().await?,
+        let result = match self.storage.get(path).await {
+            Ok(result) => result,
             Err(object_store::Error::NotFound { .. }) => return Err(Error::NotFound),
             Err(error) => return Err(error.into()),
         };
-        let entry: Entry<S> = unseal(&self.server_key, &file)?;
+        let read = version_of(&result.meta);
+        let mut entry: Entry<S> = unseal(&self.server_key, &result.bytes().await?)?;
+        entry.file = Some(read);
 
         // Who can write to the storage can move a file. An entry counts only
         // at the path that its own site and id give.
@@ -316,7 +388,7 @@ async fn read_meta(
         Err(object_store::Error::NotFound { .. }) => return Err(Error::NoVault),
         Err(error) => return Err(error.into()),
     };
-    let e_tag = result.meta.e_tag.clone();
+    let file = version_of(&result.meta);
     let meta: Meta = unseal(server_key, &result.bytes().await?)?;
 
     let list = meta
@@ -326,7 +398,41 @@ async fn read_meta(
         .collect::<Result<_, _>>()
         .map_err(|reason: &str| Error::InvalidFile(reason.to_owned()))?;
 
-    Ok((meta, Recipients { list, e_tag }))
+    Ok((meta, Recipients { list, file }))
+}
+
+/// The name that a storage gives a file that it holds: its tag, and its version when the
+/// storage keeps versions. Another name at the same path is another file.
+fn version_of(file: &ObjectMeta) -> UpdateVersion {
+    UpdateVersion {
+        e_tag: file.e_tag.clone(),
+        version: file.version.clone(),
+    }
+}
+
+/// Writes a file only when the storage still holds the file that the writer read. `read` is
+/// that file, or `None` for a path that held no file. It gives the file that it wrote.
+///
+/// A file that is there against `None` gives `Error::Exists`. A file that another writer
+/// changed or took away gives `Error::Changed`.
+async fn write(
+    storage: &Storage,
+    path: &Path,
+    file: Vec<u8>,
+    read: Option<UpdateVersion>,
+) -> Result<UpdateVersion, Error> {
+    let mode = match read {
+        Some(read) => PutMode::Update(read),
+        None => PutMode::Create,
+    };
+
+    match storage.put_opts(path, file.into(), mode.into()).await {
+        Ok(written) => Ok(written.into()),
+        Err(object_store::Error::AlreadyExists { .. }) => Err(Error::Exists),
+        Err(object_store::Error::Precondition { .. }) => Err(Error::Changed),
+        Err(object_store::Error::NotFound { .. }) => Err(Error::Changed),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Makes the `age` file of a value: its JSON, encrypted to every recipient.

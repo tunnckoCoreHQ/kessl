@@ -166,7 +166,7 @@ async fn a_vault_that_is_open_writes_for_a_recipient_that_got_its_slot_later() {
             .unwrap();
         let after = note("written after the slot");
         running.put(&after).await.unwrap();
-        let mut changed = before.clone();
+        let mut changed = running.get("example.com", &before.id).await.unwrap();
         changed.name = "bob".to_owned();
         running.put(&changed).await.unwrap();
 
@@ -209,18 +209,14 @@ async fn a_recipient_that_gets_its_slot_during_a_write_still_opens_the_entry() {
 }
 
 #[tokio::test]
-async fn a_storage_that_gives_no_tag_takes_a_write_and_a_new_recipient() {
+async fn a_storage_that_gives_no_tag_takes_a_new_entry() {
     let storage = without_tags(kessl_vault::storage_from_url("memory:///", []).unwrap());
-    let first_key = KeyPair::generate();
-    let second_key = KeyPair::generate();
-    let first: Vault = Vault::create(storage.clone(), &first_key, &KeyPair::generate())
+    let vault: Vault = Vault::create(storage, &KeyPair::generate(), &KeyPair::generate())
         .await
         .unwrap();
     let entry = note("a note");
 
-    first.put(&entry).await.unwrap();
-    first.add_recipient(&second_key.recipient()).await.unwrap();
+    vault.put(&entry).await.unwrap();
 
-    let second = open(&storage, &second_key).await;
-    assert_eq!(second.list_all().await.unwrap(), [entry]);
+    assert_eq!(vault.list_all().await.unwrap(), [entry]);
 }

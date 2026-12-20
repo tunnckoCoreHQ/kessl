@@ -37,6 +37,10 @@ async-trait = "0.1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt"] }
 
+# The storage of a local folder takes a lock of the operating system, in `src/storage.rs`.
+[target.'cfg(unix)'.dependencies]
+async-trait = "0.1"
+
 # `getrandom` has no source of random bytes on `wasm32-unknown-unknown` by
 # default. The feature `wasm_js` takes them from the Web Crypto API.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
