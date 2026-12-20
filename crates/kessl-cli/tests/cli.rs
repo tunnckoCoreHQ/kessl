@@ -2,6 +2,7 @@
 
 use std::fs::{self, Permissions};
 use std::io::Write;
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -701,4 +702,42 @@ fn a_vault_with_a_passphrase_starts_locked_until_an_unlock_gives_the_passphrase(
     by_variable.env("KESSL_PASSPHRASE", "correct horse");
     assert_eq!(run(&mut by_variable, "").json(), json!({"locked": false}));
     assert_eq!(home.value(&["status"]), "unlocked\n");
+}
+
+#[test]
+fn a_proxy_of_the_environment_gets_no_request_of_the_client() {
+    let home = Home::serving(&["default"]);
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_address = format!("http://{}", proxy.local_addr().unwrap());
+
+    let mut status = home.kessl(&["status"]);
+    for variable in ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"] {
+        status.env(variable, &proxy_address);
+    }
+    status.env_remove("NO_PROXY").env_remove("no_proxy");
+    let ran = run(&mut status, "");
+
+    assert_eq!(ran.out, "unlocked\n", "{ran:?}");
+    proxy.set_nonblocking(true).unwrap();
+    assert!(proxy.accept().is_err(), "the proxy got a request");
+}
+
+#[test]
+fn a_secret_that_the_server_cannot_read_stays_out_of_the_error() {
+    let home = Home::serving(&["default"]);
+    home.value_with(&["add", "example.com/pin", "--kind", "note"], "a note");
+
+    for command in ["add", "set"] {
+        for secret in [r#""hunter2""#, r#"{"kind": "note", "text": 271828}"#] {
+            let refused = run(
+                &mut home.kessl(&[command, "example.com/pin", "--json"]),
+                secret,
+            );
+
+            assert_eq!((refused.exit, refused.out.as_str()), (1, ""), "{refused:?}");
+            assert_eq!(refused.error()["error"], "bad_request");
+            assert!(!refused.err.contains("hunter2"), "{refused:?}");
+            assert!(!refused.err.contains("271828"), "{refused:?}");
+        }
+    }
 }

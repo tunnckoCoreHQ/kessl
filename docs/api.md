@@ -72,6 +72,8 @@ Every entry request and every CTAP request holds the one mutex of the unlocked s
 
 An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiError` makes it. The codes of the vault come from `kessl_vault::Error` in `crates/kessl-vault/src/error.rs`.
 
+The message of `bad_request` quotes no value of the body, because a body can hold a secret or the passphrase. The function `read_json` gives the line and the column of a value that the route does not take, and it names a field that is missing.
+
 | Status | Code | When |
 |--------|------|------|
 | `400` | `bad_request` | The body is not the JSON that the route takes |
@@ -94,3 +96,4 @@ An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiEr
 - 2026-12-20: First version, from `crates/kessl-server/src/api.rs`. It takes the HTTP API from `architecture.md`.
 - 2026-12-20: `POST /v1/unlock` takes the passphrase, with the codes `passphrase_needed` and `wrong_passphrase`.
 - 2026-12-20: `POST /v1/ctap` answers `202` with no body when the security key stays silent.
+- 2026-12-20: The message of `bad_request` quotes no value of the body.

@@ -85,8 +85,11 @@ pub struct Server {
 impl Server {
     /// A request that takes longer than `timeout` counts as no answer.
     pub fn new(address: &str, client_token: &str, timeout: Duration) -> Self {
+        // Without `proxy(None)`, `ureq` takes a proxy from the environment, and that proxy gets
+        // the client token and every CTAP request in plain text.
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
+            .proxy(None)
             .build();
 
         Self {
