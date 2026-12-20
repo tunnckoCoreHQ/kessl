@@ -225,6 +225,80 @@ async fn a_request_without_the_client_token_gets_401() {
     }
 }
 
+/// Each request of the API, with the bearers that get past the check of the token: `none` for a
+/// request with no token, `full` and `sign` for a paired client with that access, and `read` and
+/// `write` for a service key with that access. Every other bearer gets `401`.
+#[tokio::test]
+async fn each_route_lets_through_only_the_bearers_that_it_names() {
+    let machine = Machine::init().await;
+    let user = machine.run().await;
+    let clients = Clients::new(machine.storage.clone(), machine.clock.clone());
+    let pairing_code = clients
+        .pairing_code("bridge", ClientAccess::Sign)
+        .await
+        .unwrap();
+    let bridge_token = clients.pair(&pairing_code.code).await.unwrap().token;
+
+    let mut bearers = vec![
+        ("none", None),
+        ("full", Some(machine.token.clone())),
+        ("sign", Some(bridge_token)),
+    ];
+    for access in ["read", "write"] {
+        let new = json!({"name": access, "access": access});
+        let (status, made) = user.post("/v1/service-keys", new).await;
+        assert_eq!(status, StatusCode::CREATED, "{access}");
+        bearers.push((access, Some(made["key"].as_str().unwrap().to_owned())));
+    }
+
+    let table = [
+        ("GET /v1/status", "full sign read write"),
+        ("POST /v1/lock", "full"),
+        ("POST /v1/unlock", "full"),
+        ("POST /v1/pair", "none full sign read write"),
+        ("GET /v1/clients", "full"),
+        ("POST /v1/clients", "full"),
+        ("DELETE /v1/clients/00", "full"),
+        ("GET /v1/entries", "full read write"),
+        ("POST /v1/entries", "full write"),
+        ("GET /v1/entries/example.com/00", "full read write"),
+        ("PUT /v1/entries/example.com/00", "full write"),
+        ("DELETE /v1/entries/example.com/00", "full write"),
+        ("POST /v1/entries/example.com/00/code", "full read write"),
+        ("POST /v1/entries/example.com/00/derive", "full read write"),
+        ("POST /v1/generate", "full read write"),
+        ("GET /v1/service-keys", "full"),
+        ("POST /v1/service-keys", "full"),
+        ("DELETE /v1/service-keys/00", "full"),
+        ("POST /v1/ctap", "full sign"),
+        // A request that no route takes needs what a route that names no access needs.
+        ("GET /v1/nothing", "full"),
+        ("PUT /v1/status", "full"),
+        ("PATCH /v1/entries", "full"),
+    ];
+    for (request, lets_through) in table {
+        let (method, path) = request.split_once(' ').unwrap();
+        let method = Method::from_bytes(method.as_bytes()).unwrap();
+        for (name, token) in &bearers {
+            let client = Client {
+                router: user.router.clone(),
+                token: token.clone(),
+            };
+            let (status, body) = client
+                .send(method.clone(), path, "application/json", Body::empty())
+                .await;
+
+            let let_through = lets_through.split(' ').any(|bearer| bearer == *name);
+            let request = format!("{request} with {name}");
+            assert_eq!(status != StatusCode::UNAUTHORIZED, let_through, "{request}");
+            if !let_through {
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["error"], "unauthorized", "{request}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_locked_server_refuses_every_request_for_an_entry_until_it_is_unlocked() {
     let machine = Machine::init().await;

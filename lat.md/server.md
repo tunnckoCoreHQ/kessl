@@ -68,6 +68,12 @@ A request sends the client token of a paired client or a service key. A service 
 
 The handler of an entry asks [[crates/kessl-server/src/server.rs#Server#vault_for]] for its vault. A client token gets the vault of the unlocked state, and a service key gets its own. Both hold the one mutex, so the server still answers one request at a time. See [[0013-a-service-key-opens-the-vault-with-no-user-there]].
 
+## The route table
+
+One table in [[crates/kessl-server/src/api.rs#routes]] names each route with its method, its path, its handler, and the access that a paired client and a service key need. The router and the token check both read it.
+
+Each path is written once, so the router and the token check cannot disagree. A row that names no access is for a client with the access `full` and for no service key, so a new route is closed to every other bearer until its row says otherwise. A request that no route takes gets the same default: only a client with the access `full` sees `404` or `405`, and every other bearer gets `401`. The test [[crates/kessl-server/tests/api.rs#each_route_lets_through_only_the_bearers_that_it_names]] runs every route against every kind of bearer.
+
 ## On a Linux machine
 
 The command `kessl server` of the CLI runs the pieces of the module `machine`. It makes no vault without a PIN, and it listens on a socket that only its account can open.
