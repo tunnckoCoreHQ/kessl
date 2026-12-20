@@ -27,7 +27,7 @@ Every request has the header `Authorization: Bearer <client token>`. The middlew
 | `POST /v1/entries/{site}/{id}/code` | `next_code` | `200` with `{"code": "123456"}` for a `totp` or `hotp` entry |
 | `POST /v1/entries/{site}/{id}/derive` | `derive_key` | Body `{"context": "<text>", "length": 32}`. `200` with `{"key": "<hex>"}` for a `seed` entry. |
 | `POST /v1/generate` | `generate` | Body: a recipe. `200` with `{"value": "<text>"}` |
-| `POST /v1/ctap` | `ctap` | Body: one CTAP request. `200` with the CTAP response. |
+| `POST /v1/ctap` | `ctap` | Body: one CTAP request. `200` with the CTAP response, or `202` with no body when the security key stays silent. |
 
 ## Route details
 
@@ -60,7 +60,7 @@ Every request has the header `Authorization: Bearer <client token>`. The middlew
 
 ### CTAP
 
-`POST /v1/ctap` takes the CTAP command byte, then the CBOR parameters, and answers with the content type `application/octet-stream`: the status byte, then the CBOR data. A CTAP error is a `200` with a status byte that is not zero. The page [architecture.md](architecture.md) gives the contract of the bridge and what a browser sees.
+`POST /v1/ctap` takes the CTAP command byte, then the CBOR parameters, and answers with the content type `application/octet-stream`: the status byte, then the CBOR data. A CTAP error is a `200` with a status byte that is not zero. Two requests get `202` with no body: a login that asks for user presence and finds no passkey, and the touch request of Chromium. Then the security key stays silent, and the bridge writes no answer to the browser. The page [architecture.md](architecture.md) gives the contract of the bridge and what a browser sees.
 
 ## Locked server
 
@@ -93,3 +93,4 @@ An error is the JSON `{"error": "<code>", "message": "<text>"}`. The type `ApiEr
 
 - 2026-12-20: First version, from `crates/kessl-server/src/api.rs`. It takes the HTTP API from `architecture.md`.
 - 2026-12-20: `POST /v1/unlock` takes the passphrase, with the codes `passphrase_needed` and `wrong_passphrase`.
+- 2026-12-20: `POST /v1/ctap` answers `202` with no body when the security key stays silent.

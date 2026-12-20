@@ -263,21 +263,25 @@ mod browser {
     }
 
     impl Client {
-        /// Sends one CTAP command as the bridge does, and returns the CBOR data of the answer.
-        async fn ctap(&self, command: u8, parameters: Option<Value>) -> Value {
+        /// Sends one CTAP command as the bridge does, and returns the HTTP answer as it is.
+        async fn answer_to(&self, command: u8, parameters: Option<Value>) -> (StatusCode, Vec<u8>) {
             let mut message = vec![command];
             if let Some(parameters) = parameters {
                 message.extend(cbor::encode(&parameters).unwrap());
             }
 
-            let (status, answer) = self
-                .send(
-                    Method::POST,
-                    "/v1/ctap",
-                    "application/octet-stream",
-                    Body::from(message),
-                )
-                .await;
+            self.send(
+                Method::POST,
+                "/v1/ctap",
+                "application/octet-stream",
+                Body::from(message),
+            )
+            .await
+        }
+
+        /// Sends one CTAP command as the bridge does, and returns the CBOR data of the answer.
+        async fn ctap(&self, command: u8, parameters: Option<Value>) -> Value {
+            let (status, answer) = self.answer_to(command, parameters).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(answer[0], CTAP_SUCCESS, "the CTAP status of {command:#04x}");
             if answer.len() == 1 {
@@ -285,6 +289,22 @@ mod browser {
             }
 
             cbor::decode(&answer[1..]).unwrap()
+        }
+
+        /// Sends a login without a list of passkeys, and returns the HTTP answer as it is.
+        pub async fn answer_to_login(
+            &self,
+            site: &str,
+            user_presence: bool,
+        ) -> (StatusCode, Vec<u8>) {
+            let options = Value::Map(vec![(text("up"), Value::Bool(user_presence))]);
+            let parameters = Value::Map(vec![
+                (int(1), text(site)),
+                (int(2), Value::Bytes(vec![0x11; 32])),
+                (int(5), options),
+            ]);
+
+            self.answer_to(GET_ASSERTION, Some(parameters)).await
         }
 
         pub async fn create_passkey(&self, algorithm: i128) -> NewPasskey {
@@ -419,6 +439,18 @@ mod browser {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_login_that_finds_no_passkey_gets_202_with_no_body_and_a_probe_keeps_its_answer() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+
+    let login = client.answer_to_login("no-passkey.example", true).await;
+    let probe = client.answer_to_login("no-passkey.example", false).await;
+
+    assert_eq!(login, (StatusCode::ACCEPTED, Vec::new()));
+    assert_eq!(probe, (StatusCode::OK, vec![0x2e]));
 }
 
 #[tokio::test]

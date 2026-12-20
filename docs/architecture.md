@@ -10,7 +10,7 @@ kessl has two kinds of parts. A server holds the encrypted entries and answers r
 
 ## System Overview
 
-A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. While the server is unlocked, it opens the entries with its server key and answers every request at once, with no PIN and no prompt. While it is locked, it refuses.
+A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. While the server is unlocked, it opens the entries with its server key and answers with no PIN and no prompt. While it is locked, it refuses.
 
 A client holds no slot and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client: the computer sees it as a security key, and it passes each request of a browser to the server.
 
@@ -125,7 +125,9 @@ The page [api.md](api.md) gives every route, every answer, and every error code.
 
 - The bridge sends `POST /v1/ctap` with the body of one CTAPHID `CBOR` message: the CTAP command byte, then the CBOR parameters. The content type is `application/octet-stream`.
 - The server answers `200` with the CTAP response: the status byte, then the CBOR data.
-- On any other answer, and when the server does not answer in 10 seconds, the bridge gives the browser the one byte `0x7F` as the data of a CTAPHID `CBOR` answer. So the browser reads it as the CTAP status `CTAP1_ERR_OTHER`, and not as a CTAPHID error. Chromium drops a security key that is silent for 20 seconds, so the bridge gives up before that.
+- The server answers `202` with no body when the security key stays silent. The bridge then writes no answer, and the channel of the request is silent: the bridge sends a CTAPHID keepalive packet with the status "user presence needed" on it every 100 milliseconds. Only a CTAPHID cancel on that channel ends the silence. Then the bridge gives the browser the one byte `0x2D` as the data of a CTAPHID `CBOR` answer, which is the CTAP status `KeepaliveCancel`. Every other packet runs as usual, and several channels can be silent at once. The bridge acts on the HTTP status alone.
+- A silence has no deadline. When a touch request fails or its keepalive packets stop, Chromium ends the login for every security key of the computer. So only the cancel of the browser ends a silence, and a browser that stops without a cancel leaves its channel silent until the bridge stops.
+- On any other answer, and when the server does not answer in 10 seconds, the bridge gives the browser the one byte `0x7F` as the data of a CTAPHID `CBOR` answer. So the browser reads it as the CTAP status `CTAP1_ERR_OTHER`, and not as a CTAPHID error. Chromium drops a security key that writes no packet for 20 seconds, so the bridge gives up before that.
 - The bridge passes only CTAPHID `CBOR` messages to the server. The CTAPHID handler of `soft-fido2-transport` answers `INIT` and `PING` itself. The bridge refuses every other command, such as a U2F `MSG` message, with a CTAPHID error and without a call to the server.
 - An answer of the server that is too long for CTAPHID gives the CTAPHID error `0x7F`.
 - The bridge holds only the address of the server and the client token.
@@ -137,8 +139,11 @@ These facts hold for every request, and Chromium needs each one. The function `c
 - The security key has no PIN, and it reports built-in user verification that is always on: the options `rk`, `up`, `uv`, and `alwaysUv` are true. While the server is unlocked, user presence and user verification are always given. So a browser shows no PIN dialog, and the PRF output of a passkey never changes.
 - It lists the extensions `credProtect` and `hmac-secret`, and the PIN/UV protocol 2 for the key agreement that `hmac-secret` needs.
 - It lists the algorithms ML-DSA-65, ML-DSA-44, EdDSA, and ES256, in this order. The website picks by its own order.
-- Every passkey is stored in the vault and is discoverable. One request is the exception: Chromium asks a key for a touch by making an ES256 passkey for the site `.dummy`. The security key answers it with success and stores nothing.
-- For a site with no passkey in the vault, the security key answers `NoCredentials` at once. Chromium reads that answer as a touch and ends the login for every security key of the computer.
+- Every passkey is stored in the vault and is discoverable.
+- The security key gives no answer to two requests, because a security key that nobody touched says nothing: a login that asks for user presence and finds no passkey in the vault, and the touch request of Chromium. Chromium keeps a security key that sends keepalive packets, and it sends CTAPHID cancel when the login ends. See [ADR-0007](adr/0007-a-security-key-that-nobody-touched-says-nothing.md).
+- Chromium reads the answer `NoCredentials` to a login that asks for user presence as a touch, and it ends the login for every security key of the computer. Then a passkey on a phone or on another security key cannot log in. The function `is_login_with_presence` in `crates/kessl-server/src/passkey.rs` reads the option `up` of the request.
+- The touch request is a `makeCredential` for the site `.dummy`, and the function `is_touch_request` finds it. Chromium sends it only to report a failure after the touch: after probes that found no passkey, and when the security key cannot run the request of the website. It sends every request that the security key can run directly, so no touch is needed to pick the security key.
+- A probe keeps its answer. A probe is a login with `up` false, and Chromium expects `NoCredentials` for it at once. Chromium probes when the website lists two or more passkeys, because the security key reports no `maxCredentialCountInList`. After probes that find no passkey, it sends the touch request.
 - The use counter of a passkey is always zero. See `docs/adr/0004-passkey-use-counters-are-always-zero.md`.
 - A new passkey is marked as able to be backed up, because a recovery key and later a second server can open it.
 - The security key runs five requests: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`, and the `clientPIN` subcommand that gives the key agreement. The function `runs` refuses every other request with the one status byte `OperationDenied`: the reset command, credential management, and every other PIN request. The HTTP API deletes entries.
@@ -223,6 +228,7 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - **Passkey use counters are always zero**. See [ADR-0004](adr/0004-passkey-use-counters-are-always-zero.md).
 - **The license is AGPL**. See [ADR-0005](adr/0005-the-license-is-agpl.md).
 - **The passphrase and the machine open the server key**. See [ADR-0006](adr/0006-the-passphrase-and-the-machine-open-the-server-key.md).
+- **A security key that nobody touched says nothing**. See [ADR-0007](adr/0007-a-security-key-that-nobody-touched-says-nothing.md).
 
 ## Changes Log
 
@@ -231,3 +237,4 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: Added the vault name: the flag `--vault`, the default folders that it picks, and the name of the device of the bridge.
 - 2026-12-20: Added the file `server.address` that the server writes and that the bridge and the client read, and the client binary.
 - 2026-12-20: Added the passphrase: `init` encrypts the server key with it before the seal, and `run` starts locked for a vault that has one.
+- 2026-12-20: A login that asks for user presence and finds no passkey, and the touch request of Chromium, get no answer: the server answers `202`, and the bridge sends keepalive packets until the browser cancels.

@@ -72,7 +72,7 @@ The part that holds the vault, opens entries with its server key, and answers re
 A part that asks a server. A client holds no slot and opens no entry.
 
 **Bridge**:
-The client that the computer sees as a security key. It passes each request of a browser to a server and returns the answer.
+The client that the computer sees as a security key. It passes each request of a browser to a server and returns the answer, or stays silent when the server gives none.
 _Avoid_: Authenticator, virtual key, proxy
 
 **Security key**:
@@ -92,6 +92,17 @@ The kind whose secret is a WebAuthn credential. The server signs with it and nev
 
 **PRF output**:
 A value that a passkey gives for an input of a website. The same passkey and the same input always give the same value.
+
+**Probe**:
+A login that asks for no user presence. A browser sends it to learn if the security key holds a passkey of a list.
+_Avoid_: Silent probe, silent request
+
+**Touch request**:
+A request that a browser sends to a security key only to wait for a touch.
+
+**Silence**:
+No answer to a request, the way a security key that nobody touched gives none. The security key stays silent for a login that finds no passkey and for a touch request.
+_Avoid_: Timeout
 
 **Seed**:
 The kind whose secret is random bytes that derived keys come from.
