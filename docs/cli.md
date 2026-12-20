@@ -6,7 +6,7 @@ updated: 2026-12-20
 
 > Last updated: 2026-12-20
 
-The binary `kessl` is the command-line client, in `crates/kessl-cli`. It asks a running server over the [HTTP API](api.md) with the client token. It holds no key and opens no entry. It is made for agents first: every command works in a pipe.
+The binary `kessl` is the command-line client, in `crates/kessl-cli`. It asks a running server over the [HTTP API](api.md) with the client token, or with the service key of an agent. It opens no entry. It is made for agents first: every command works in a pipe.
 
 ## Rules of every command
 
@@ -16,6 +16,7 @@ The binary `kessl` is the command-line client, in `crates/kessl-cli`. It asks a 
 - A value goes out on the standard output alone, with one line end after it. An error goes to the standard error, and the standard output stays empty.
 - `--json` gives the answer as JSON on the standard output, and an error as the JSON `{"error", "message"}` on the standard error.
 - Each kind of failure has its own exit code.
+- With a service key in the variable `KESSL_SERVICE_KEY`, no command prompts, and the commands for entries work while the server is locked. The section [Service keys](#service-keys) gives them.
 
 ## Exit codes
 
@@ -29,7 +30,7 @@ The constants are in `crates/kessl-cli/src/failure.rs`.
 | `3` | `not_found` | The vault holds no such entry |
 | `4` | `more_than_one` | More than one entry of the site has the name. The error lists their ids, and `--json` has them in `ids`. |
 | `5` | `locked` | The server is locked, and no prompt of the server unlocked it |
-| `6` | `unauthorized`, or `no_token` | The server refuses the client token, or the client finds no client token |
+| `6` | `unauthorized`, or `no_token` | The server refuses the client token or the service key for this request, or the client finds no client token |
 | `7` | `not_reachable` | No server answers at the address |
 
 ## The name of an entry
@@ -51,6 +52,9 @@ An entry is named `<site>/<name>`, split at the first `/`. The function `find_en
 | `kessl code <entry>` | | The next code of a `totp` or `hotp` entry | `{"code": "123456"}` |
 | `kessl derive <entry> <context> [--length 32]` | | The derived key of a `seed` entry, as hex | `{"key": "<hex>"}` |
 | `kessl gen` | | A new random secret | `{"value": "<text>"}` |
+| `kessl service-key add <name> [--access read]` | | The new service key, which the server shows once | `{"id", "name", "access", "created", "key"}` |
+| `kessl service-key ls` | | One line for each service key: the name, the access, and the id, with a tab between | The list of the service keys without the keys |
+| `kessl service-key rm <name>` | | | The removed service key without the key |
 | `kessl vault` | | The vault name and where it comes from, with a tab between | `{"vault", "source", "file"}` |
 | `kessl settings` | | One line for each setting of each of the three programs: the program, the name, the value, and the place that gave the value, with a tab between | A list of `{"program", "name", "value", "source", "file", "reason", "variable"}` |
 
@@ -89,6 +93,26 @@ A flag that the kind does not take is a usage failure. With `--json`, `add` and 
 
 `kessl gen | kessl add <entry>` stores a new password, and `add` prints the id. An empty standard input is a usage failure, so a `gen` that fails stores no entry.
 
+## Service keys
+
+A service key lets an agent use the vault with no owner there. The owner makes it, and the agent holds it. The page [api.md](api.md) owns what each access gives.
+
+The owner runs these commands with the client token, on an unlocked server:
+
+- `kessl service-key add <name>` makes a service key and prints it: a text that starts with `AGE-SECRET-KEY-PQ-1`. The server shows it this one time. `--access` is `read`, the default, or `write`, which includes `read`. A name that a service key already has fails with the exit code `1` and the code `name_taken`.
+- `kessl service-key ls` lists the service keys, the oldest first.
+- `kessl service-key rm <name>` removes the service key with this id, else the one with this name. A name that no service key has fails with the exit code `3`.
+
+The agent has the service key in the variable `KESSL_SERVICE_KEY`. Then the client sends the service key in place of the client token, and it reads no client token: not from `--client-token-file`, not from `KESSL_TOKEN`, and not from the file `client.token`. So an agent needs only the address of the server and the service key.
+
+| Command with a service key | Access |
+|----------------------------|--------|
+| `status`, `ls`, `show`, `code`, `derive`, `gen` | `read` |
+| `add`, `set`, `rm` | `write` |
+| `lock`, `unlock`, `service-key` | None. The command fails with the exit code `6`. |
+
+These commands work while the server is locked, and the server stays locked: `kessl status` still prints `locked`. No command with a service key gets the exit code `5`. A command that the access does not give fails with the exit code `6`, and so does every command after the owner removed the service key. `kessl unlock` with a service key fails before it reads or asks for a PIN.
+
 ## Which vault, server, and client token
 
 The client takes four settings: `vault`, `dir`, `server`, and `client-token-file`. Each one comes from its flag, then its variable, then the config file `config.toml` in the folder of the vault, then its default. The page [settings.md](settings.md) gives the names, the order, and the defaults of every setting. Every command takes the flags `--vault`, `--dir`, `--server`, `--client-token-file`, and `--json`, before or after its name. A variable that is empty counts as not set.
@@ -98,6 +122,7 @@ The client takes four settings: `vault`, `dir`, `server`, and `client-token-file
 | The vault name | `--vault`, then the variable `KESSL_VAULT`, then the nearest file `.kessl` from the current folder upward, then `default` |
 | The address of the server | `--server`, then `KESSL_SERVER`, then the key `server` of the config file, then the file `server.address` in the folder of the vault, then `http://127.0.0.1:7377` |
 | The client token | The file of `--client-token-file`, then `KESSL_TOKEN`, which holds the token itself, then the file that the setting `client-token-file` names, which is `client.token` in the folder of the vault by default. The function `client_token` in `crates/kessl-cli/src/settings.rs` reads it. |
+| The service key | The variable `KESSL_SERVICE_KEY`, which holds the key itself. It is a secret and so no setting, and it wins over every source of the client token. The function `service_key` in `crates/kessl-cli/src/settings.rs` reads it. |
 
 The file `.kessl` holds the vault name on its first line. The folder of the vault is the setting `dir`, and `$XDG_CONFIG_HOME/kessl/<name>` or `$HOME/.config/kessl/<name>` by default: the default folder of the own files of the server. The command `kessl-server run` writes its address to `server.address` there, so a vault name alone finds the server and the client token. A server with its own `--dir` needs the same `--dir` or `KESSL_DIR` for the client. A client on a machine with no server needs no file of a server: its folder holds its own `config.toml`, and the key `server` gives the address.
 
@@ -119,3 +144,4 @@ The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the clie
 - 2026-12-20: The command `kessl status` shows the time until the idle lock.
 - 2026-12-20: A command waits two minutes for the server, because a locked server can ask its owner for the PIN first.
 - 2026-12-20: The client takes its settings from a flag, a variable, the config file, or a default. Added `kessl settings` and `--dir`, and `--token-file` is now `--client-token-file`.
+- 2026-12-20: Added the commands `service-key add`, `ls`, and `rm`, and the variable `KESSL_SERVICE_KEY`.

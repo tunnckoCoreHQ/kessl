@@ -24,7 +24,7 @@ kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` an
 
 ## Architecture Style
 
-A cargo workspace of six crates: a library for the vault, a server with a library and a binary, a bridge with a library and a binary, a command-line client with a binary, a library for the settings of the three binaries, and the server on Cloudflare Workers. The server is one process with one HTTP API. Each client is a separate process that holds only the address of the server and one token: the bridge holds the bridge token, and every other client holds the client token. kessl wraps existing crates and has no cryptography of its own.
+A cargo workspace of six crates: a library for the vault, a server with a library and a binary, a bridge with a library and a binary, a command-line client with a binary, a library for the settings of the three binaries, and the server on Cloudflare Workers. The server is one process with one HTTP API. Each client is a separate process that holds only the address of the server and one token: the bridge holds the bridge token, and every other client holds the client token. An agent holds a service key in place of a token. kessl wraps existing crates and has no cryptography of its own.
 
 ## Key Concepts
 
@@ -41,6 +41,7 @@ A cargo workspace of six crates: a library for the vault, a server with a librar
 - **Prompt**: what a host shows to the owner to get the PIN, when a request needs an entry and the server is locked. See [GLOSSARY.md](../GLOSSARY.md).
 - **Bridge**: the client that the computer sees as a security key. See [GLOSSARY.md](../GLOSSARY.md).
 - **Client token** and **bridge token**: the two secrets that a server takes with a request. The bridge token is good only for the requests of a security key and for the state of the server. See [GLOSSARY.md](../GLOSSARY.md).
+- **Service key** and **access**: the key pair that the owner makes for an agent, and what it gives. A request with a service key gets the entries with no owner there, also while the server is locked. See [GLOSSARY.md](../GLOSSARY.md).
 
 ## Entry Points
 
@@ -54,7 +55,7 @@ A cargo workspace of six crates: a library for the vault, a server with a librar
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
 | `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `join`, `open_server_key`, `check_pin`, `Tokens`, `KeyProtection`, `Clock`, `Prompt`, `Answer`, and the module `passkey` |
-| `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `Storage`, `Recipe`, and `generate` |
+| `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `ServiceKey`, `Access`, `Storage`, `Recipe`, and `generate` |
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 | `kessl_settings` | `crates/kessl-settings/src/lib.rs` | `Setting`, `Program`, `Value`, `Source`, `ConfigFile`, `Machine`, and `Environment`. See [settings.md](settings.md). |
 
@@ -73,3 +74,4 @@ A cargo workspace of six crates: a library for the vault, a server with a librar
 - 2026-12-20: Added the second server: the commands `join` and `add-server`, and the recipient.
 - 2026-12-20: Added the prompt: a locked server asks its owner for the PIN.
 - 2026-12-20: Added the crate `kessl-settings`.
+- 2026-12-20: Added the service key and its access.

@@ -1,20 +1,20 @@
 //! The HTTP API of the server.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use kessl_vault::{Entry, Recipe, Secret};
+use kessl_vault::{Access, Entry, Recipe, Secret};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
 use serde_json::{Value, json};
 
 use crate::passkey::Passkey;
-use crate::server::{Error, Locked, Server, Token, Unlocked};
+use crate::server::{Bearer, Error, Locked, Server, Unlocked};
 use crate::session;
 
 const STATUS_ROUTE: &str = "/v1/status";
@@ -23,6 +23,26 @@ const CTAP_ROUTE: &str = "/v1/ctap";
 /// The requests that the bridge token is good for. Every other request needs the client token.
 const BRIDGE_TOKEN_REQUESTS: [(Method, &str); 2] =
     [(Method::POST, CTAP_ROUTE), (Method::GET, STATUS_ROUTE)];
+
+/// The access that a request needs from a service key. It gives `None` for every request that
+/// no service key is good for: lock, unlock, the service keys themselves, and a CTAP request.
+fn service_key_access(method: &Method, path: &str) -> Option<Access> {
+    use Access::{Read, Write};
+
+    let parts: Vec<&str> = path.split('/').skip(1).collect();
+    let access = match (method.as_str(), parts.as_slice()) {
+        ("GET", ["v1", "status"]) => Read,
+        ("GET", ["v1", "entries"]) => Read,
+        ("GET", ["v1", "entries", _site, _id]) => Read,
+        ("POST", ["v1", "entries", _site, _id, "code" | "derive"]) => Read,
+        ("POST", ["v1", "generate"]) => Read,
+        ("POST", ["v1", "entries"]) => Write,
+        ("PUT" | "DELETE", ["v1", "entries", _site, _id]) => Write,
+        _ => return None,
+    };
+
+    Some(access)
+}
 
 /// An error of the API: a status, and the JSON `{"error": "<code>", "message": "<text>"}`.
 pub(crate) struct ApiError {
@@ -66,6 +86,8 @@ impl From<kessl_vault::Error> for ApiError {
             Error::InvalidSecret(_) => (StatusCode::BAD_REQUEST, "invalid_secret"),
             Error::InvalidLength => (StatusCode::BAD_REQUEST, "invalid_length"),
             Error::InvalidRecipe(_) => (StatusCode::BAD_REQUEST, "invalid_recipe"),
+            Error::NoServiceKey => (StatusCode::NOT_FOUND, "not_found"),
+            Error::NameTaken => (StatusCode::CONFLICT, "name_taken"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
 
@@ -102,6 +124,12 @@ struct Derivation {
     length: usize,
 }
 
+#[derive(Deserialize)]
+struct NewServiceKey {
+    name: String,
+    access: Access,
+}
+
 pub(crate) fn router(server: Server) -> Router {
     let token = middleware::from_fn_with_state(server.clone(), require_token);
     let idle_lock = middleware::from_fn_with_state(server.clone(), lock_if_idle);
@@ -118,6 +146,11 @@ pub(crate) fn router(server: Server) -> Router {
         .route("/v1/entries/{site}/{id}/code", post(next_code))
         .route("/v1/entries/{site}/{id}/derive", post(derive_key))
         .route("/v1/generate", post(generate))
+        .route(
+            "/v1/service-keys",
+            get(list_service_keys).post(add_service_key),
+        )
+        .route("/v1/service-keys/{id}", delete(remove_service_key))
         .route(CTAP_ROUTE, post(ctap))
         .fallback(no_such_route)
         .method_not_allowed_fallback(no_such_method)
@@ -134,31 +167,55 @@ async fn lock_if_idle(State(server): State<Server>, request: Request, next: Next
     next.run(request).await
 }
 
-/// Lets a request through when it sent a token that is good for it: the client token for every
-/// request, and the bridge token for the requests in `BRIDGE_TOKEN_REQUESTS`.
-async fn require_token(State(server): State<Server>, request: Request, next: Next) -> Response {
+/// Lets a request through when it sent a token or a service key that is good for it: the client
+/// token for every request, the bridge token for the requests in `BRIDGE_TOKEN_REQUESTS`, and a
+/// service key for the requests that `service_key_access` gives to its access.
+///
+/// The handler gets what the request sent as a `Bearer`.
+async fn require_token(State(server): State<Server>, mut request: Request, next: Next) -> Response {
     let sent = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::to_owned);
+    let bearer = match sent {
+        Some(sent) => server.bearer(&sent).await,
+        None => Ok(None),
+    };
+    let bearer = match bearer {
+        Ok(bearer) => bearer,
+        // Nothing has shown yet who asks, so the answer quotes no error of the storage.
+        Err(_) => {
+            return ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the server cannot check the service key",
+            )
+            .into_response();
+        }
+    };
 
-    let allowed = match sent.and_then(|sent| server.which_token(sent)) {
-        Some(Token::Client) => true,
-        Some(Token::Bridge) => BRIDGE_TOKEN_REQUESTS
+    let (asked_method, asked_path) = (request.method(), request.uri().path());
+    let allowed = match &bearer {
+        Some(Bearer::ClientToken) => true,
+        Some(Bearer::BridgeToken) => BRIDGE_TOKEN_REQUESTS
             .iter()
-            .any(|(method, path)| method == request.method() && *path == request.uri().path()),
+            .any(|(method, path)| method == asked_method && *path == asked_path),
+        Some(Bearer::ServiceKey { access, .. }) => service_key_access(asked_method, asked_path)
+            .is_some_and(|needed| access.includes(needed)),
         None => false,
     };
-    if !allowed {
+    let Some(bearer) = bearer.filter(|_| allowed) else {
         return ApiError::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
             "the request has no token that is good for it",
         )
         .into_response();
-    }
+    };
 
+    request.extensions_mut().insert(bearer);
     next.run(request).await
 }
 
@@ -216,15 +273,16 @@ async fn unlock(State(server): State<Server>, body: Bytes) -> Result<StatusCode,
 
 async fn list_entries(
     State(server): State<Server>,
+    Extension(bearer): Extension<Bearer>,
     Query(filter): Query<Filter>,
 ) -> Result<Json<Value>, ApiError> {
-    let vault = server.vault().await?;
+    let vault = server.vault_for(&bearer).await?;
 
     let entries = match filter.site {
         Some(site) => vault.list(&site).await?,
         None => vault.list_all().await?,
     };
-    server.start_idle_time();
+    server.used_by(&bearer);
     let listed = entries.iter().map(without_secret).collect();
 
     Ok(Json(Value::Array(listed)))
@@ -232,9 +290,10 @@ async fn list_entries(
 
 async fn add_entry(
     State(server): State<Server>,
+    Extension(bearer): Extension<Bearer>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let vault = server.vault().await?;
+    let vault = server.vault_for(&bearer).await?;
     let new: NewEntry = read_json(&body)?;
 
     let mut entry = Entry::new(&new.site, &new.name, new.secret, server.now());
@@ -242,19 +301,20 @@ async fn add_entry(
         entry.id = hex::encode(passkey.id());
     }
     vault.put(&entry).await?;
-    server.start_idle_time();
+    server.used_by(&bearer);
 
     Ok((StatusCode::CREATED, Json(without_secret(&entry))))
 }
 
 async fn get_entry(
     State(server): State<Server>,
+    Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    let vault = server.vault().await?;
+    let vault = server.vault_for(&bearer).await?;
 
     let entry = vault.get(&site, &id).await?;
-    server.start_idle_time();
+    server.used_by(&bearer);
     let mut shown = json!(entry);
     if matches!(entry.secret, Secret::Passkey { .. }) {
         shown["secret"] = json!({"kind": "passkey"});
@@ -265,10 +325,11 @@ async fn get_entry(
 
 async fn replace_entry(
     State(server): State<Server>,
+    Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let vault = server.vault().await?;
+    let vault = server.vault_for(&bearer).await?;
     let replacement: Replacement = read_json(&body)?;
     let passkey = passkey_in(&site, &replacement.secret)?;
     if passkey.is_some_and(|passkey| hex::encode(passkey.id()) != id) {
@@ -280,47 +341,50 @@ async fn replace_entry(
     entry.secret = replacement.secret;
     entry.updated = server.now();
     vault.put(&entry).await?;
-    server.start_idle_time();
+    server.used_by(&bearer);
 
     Ok(Json(without_secret(&entry)))
 }
 
 async fn delete_entry(
     State(server): State<Server>,
+    Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let vault = server.vault().await?;
+    let vault = server.vault_for(&bearer).await?;
 
     vault.delete(&site, &id).await?;
-    server.start_idle_time();
+    server.used_by(&bearer);
 
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn next_code(
     State(server): State<Server>,
+    Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    let vault = server.vault().await?;
+    let vault = server.vault_for(&bearer).await?;
 
     let code = vault.code(&site, &id, server.now()).await?;
-    server.start_idle_time();
+    server.used_by(&bearer);
 
     Ok(Json(json!({"code": code})))
 }
 
 async fn derive_key(
     State(server): State<Server>,
+    Extension(bearer): Extension<Bearer>,
     Path((site, id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let vault = server.vault().await?;
+    let vault = server.vault_for(&bearer).await?;
     let derivation: Derivation = read_json(&body)?;
 
     let key = vault
         .derive_key(&site, &id, &derivation.context, derivation.length)
         .await?;
-    server.start_idle_time();
+    server.used_by(&bearer);
 
     Ok(Json(json!({"key": hex::encode(key)})))
 }
@@ -331,6 +395,42 @@ async fn generate(body: Bytes) -> Result<Json<Value>, ApiError> {
     let value = kessl_vault::generate(&recipe)?;
 
     Ok(Json(json!({"value": value})))
+}
+
+async fn list_service_keys(State(server): State<Server>) -> Result<Json<Value>, ApiError> {
+    let vault = server.vault().await?;
+
+    let keys = vault.service_keys().await?;
+
+    Ok(Json(json!(keys)))
+}
+
+/// Makes a service key and shows it once, in the field `key` of the answer. No file holds it.
+async fn add_service_key(
+    State(server): State<Server>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let vault = server.vault().await?;
+    let new: NewServiceKey = read_json(&body)?;
+
+    let (made, key) = vault
+        .add_service_key(&new.name, new.access, server.now())
+        .await?;
+    let mut shown = json!(made);
+    shown["key"] = json!(key.to_text());
+
+    Ok((StatusCode::CREATED, Json(shown)))
+}
+
+async fn remove_service_key(
+    State(server): State<Server>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let vault = server.vault().await?;
+
+    vault.remove_service_key(&id).await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Answers one CTAP request of the bridge: `200` with the status byte, then the CBOR data. When the

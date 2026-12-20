@@ -5,7 +5,7 @@ use crate::Error;
 /// The first bytes of every `age` file.
 const AGE_FILE_START: &[u8] = b"age-encryption.org/";
 
-/// A key pair of `age::pq`. The server key and the recovery key are key pairs.
+/// A key pair of `age::pq`. The server key, the recovery key, and each service key are key pairs.
 pub struct KeyPair(pub(crate) age::pq::Identity);
 
 impl KeyPair {

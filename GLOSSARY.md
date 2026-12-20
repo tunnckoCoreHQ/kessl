@@ -63,6 +63,14 @@ _Avoid_: API key, password
 The secret that the bridge sends with each request in place of the client token. It is good only for the requests of a security key and for the state of the server, so it gives the secret of no entry.
 _Avoid_: Bridge key, scoped token
 
+**Service key**:
+A key pair that the owner makes for one agent. It opens the vault for each request that sends it, with no owner there and also while the server is locked.
+_Avoid_: Agent token, API key, service token, service account
+
+**Access**:
+What a service key gives: `read`, or `write`, which includes `read`.
+_Avoid_: Scope, permission, role
+
 **Key protection**:
 What seals the server key to the machine for a locked server and unseals it for an unlock. Each host gives its own.
 _Avoid_: Keystore, wrapper
@@ -96,7 +104,7 @@ The device that a browser asks for a passkey. The bridge shows it to the compute
 _Avoid_: Authenticator, token
 
 **Locked**:
-The state in which a server holds no server key in memory, so it opens no entry. A request for an entry makes it show its prompt, and with no prompt it refuses the request.
+The state in which a server holds no server key in memory, so it opens no entry with its own key. A request for an entry with a token makes it show its prompt, and with no prompt it refuses the request. A request with a service key gets its answer and shows no prompt.
 
 **Unlocked**:
 The state in which a server holds its server key in memory and answers without asking the owner.

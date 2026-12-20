@@ -24,15 +24,16 @@ kessl/
 │   │   │   ├── secret.rs       # Secret: one variant for each kind
 │   │   │   ├── uses.rs         # The codes and the derived keys
 │   │   │   ├── generator.rs    # Recipe and generate
-│   │   │   ├── keys.rs         # KeyPair: a server key or a recovery key
+│   │   │   ├── keys.rs         # KeyPair: a server key, a recovery key, or a service key
+│   │   │   ├── service_keys.rs # ServiceKey, Access: the file of each service key
 │   │   │   ├── storage.rs      # Storage and storage_from_url
 │   │   │   ├── error.rs        # Error
 │   │   │   └── utils.rs        # Bytes as base64 text in JSON
-│   │   └── tests/              # entries, generator, keys, recipients, storage, uses, vault, and common/
+│   │   └── tests/              # entries, generator, keys, recipients, service_keys, storage, uses, vault, and common/
 │   ├── kessl-server/           # The server: a library and the binary kessl-server
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
-│   │   │   ├── server.rs       # Server, init, the locked and unlocked state, the idle lock
+│   │   │   ├── server.rs       # Server, init, the locked and unlocked state, the idle lock, the bearer of a request
 │   │   │   ├── clock.rs        # The trait Clock
 │   │   │   ├── api.rs          # The router, the handlers, the error codes
 │   │   │   ├── passkey.rs      # SecurityKey, Passkey: the passkey logic
@@ -41,7 +42,7 @@ kessl/
 │   │   │   ├── prompt.rs       # The trait Prompt
 │   │   │   ├── pinentry.rs     # Pinentry: the prompt of the binary, with a pinentry program
 │   │   │   └── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer
-│   │   └── tests/              # api, passkey, prompt, chain, and machine (needs a TPM)
+│   │   └── tests/              # api, passkey, prompt, service_keys, chain, and machine (needs a TPM)
 │   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
 │   │   ├── src/
 │   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
@@ -59,7 +60,7 @@ kessl/
 │   └── kessl-cli/              # The client: the binary kessl
 │       ├── src/
 │       │   ├── main.rs         # The commands, the name of an entry, the answers
-│       │   ├── settings.rs     # The client token
+│       │   ├── settings.rs     # The client token and the service key
 │       │   ├── server.rs       # The calls to the HTTP API
 │       │   └── failure.rs      # Failure and the exit codes
 │       └── tests/              # cli: the binary kessl against a real kessl-server
@@ -80,6 +81,7 @@ kessl/
 | `crates/kessl-vault/src/vault.rs` | The storage code. It knows no kind. |
 | `crates/kessl-vault/src/secret.rs` | The kinds. A new kind adds a variant here. |
 | `crates/kessl-vault/src/uses.rs` | What the vault does with a secret: `Vault::code` and `Vault::derive_key` |
+| `crates/kessl-vault/src/service_keys.rs` | The service keys: the file that gives each one the server key |
 | `crates/kessl-server/src/server.rs` | The state of the server, the mutex of the unlocked state, and the mutex of the prompt |
 | `crates/kessl-server/src/api.rs` | The HTTP API |
 | `crates/kessl-server/src/passkey.rs` | What a browser sees of the security key |
@@ -113,3 +115,4 @@ kessl/
 - 2026-12-20: Added the test `recipients` of the vault.
 - 2026-12-20: Added `prompt.rs`, `pinentry.rs`, and the test `prompt` of the server.
 - 2026-12-20: Added the crate `kessl-settings`, which the three binaries use.
+- 2026-12-20: Added `service_keys.rs` in the vault crate, and the tests `service_keys` of the vault and of the server.

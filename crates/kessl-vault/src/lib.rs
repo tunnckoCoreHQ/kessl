@@ -6,7 +6,9 @@
 //! - [`Secret`] has one variant for each kind. [`Vault::code`] and
 //!   [`Vault::derive_key`] are the uses that need no passkey logic.
 //! - [`generate`] makes a new random secret from a [`Recipe`].
-//! - [`KeyPair`] is a server key or a recovery key.
+//! - [`KeyPair`] is a server key, a recovery key, or a service key.
+//! - [`Vault::add_service_key`] makes a [`ServiceKey`] for an agent, and
+//!   [`Vault::open_with_service_key`] opens the vault with it alone.
 //!
 //! The crate takes the current time from its caller. It has no HTTP and no
 //! process calls.
@@ -15,6 +17,7 @@ mod error;
 mod generator;
 mod keys;
 mod secret;
+mod service_keys;
 mod storage;
 mod uses;
 mod utils;
@@ -24,5 +27,6 @@ pub use error::Error;
 pub use generator::{CharacterSet, Recipe, generate};
 pub use keys::KeyPair;
 pub use secret::{Algorithm, Secret};
+pub use service_keys::{Access, ServiceKey};
 pub use storage::{Storage, storage_from_url};
 pub use vault::{Entry, Vault};

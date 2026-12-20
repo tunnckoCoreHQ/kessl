@@ -28,12 +28,13 @@ The section [Install](#install) gives the binaries of a release. The section [St
 - **A server that locks itself.** After 10 minutes with no use of an entry, the server drops the server key from memory and waits for the PIN again. The flag `--lock-after` sets another idle time, or `never`.
 - **A stable PRF output.** A passkey gives a PRF output for an input of a website. The same passkey and the same input give the same value, also after a restart of the server.
 - **Seven kinds of entries, stored the same way.** The server returns a note, an API key, or a password, computes a TOTP or HOTP code, signs with a passkey, and derives a key from a seed. A generator makes new secrets from six recipes.
+- **Service keys for agents.** You make a service key for an agent, with the access `read` or `write`. The agent then uses the vault with no owner there, also while the server is locked.
 
 ## How it works
 
-The server holds the vault and the server key. It starts locked, and the PIN unlocks it. While it is unlocked, it opens entries with the server key and answers without asking the owner. While it is locked, a request for an entry makes it ask you for the PIN in a window of a pinentry program, and then it goes on with the same request. With no pinentry program, it refuses the request. After its idle time with no use of an entry, it locks itself.
+The server holds the vault and the server key. It starts locked, and the PIN unlocks it. While it is unlocked, it opens entries with the server key and answers without asking the owner. While it is locked, a request for an entry makes it ask you for the PIN in a window of a pinentry program, and then it goes on with the same request. With no pinentry program, it refuses the request. A request with a service key gets its answer while the server is locked, and it shows no prompt. After its idle time with no use of an entry, it locks itself.
 
-A client holds no key and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client, and it has a token of its own: the bridge token, which is good only for the requests of a security key and for the state of the server.
+A client opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client, and it has a token of its own: the bridge token, which is good only for the requests of a security key and for the state of the server.
 
 A passkey login goes this way:
 
@@ -229,10 +230,32 @@ An entry is named `<site>/<name>`. When a site has several entries with that nam
 | `3` | The vault holds no such entry |
 | `4` | More than one entry of the site has the name |
 | `5` | The server is locked |
-| `6` | The server refuses the client token, or the client finds none |
+| `6` | The server refuses the client token or the service key for this request, or the client finds no client token |
 | `7` | No server answers at the address |
 
 The client picks its vault from `--vault`, then the variable `KESSL_VAULT`, then a file `.kessl` from the current folder upward that holds the name on one line, then `default`. It picks the server from `--server`, then `KESSL_SERVER`, then the key `server` of `config.toml`, then the file `server.address` of the vault, and the client token from `--client-token-file`, then `KESSL_TOKEN`, then the file `client.token` of the vault. The page [docs/cli.md](docs/cli.md) gives every command, every flag, and the JSON of each answer. The file [docs/skills/kessl/SKILL.md](docs/skills/kessl/SKILL.md) is a skill for an agent that uses the client.
+
+### Service keys for agents
+
+An agent that works alone cannot unlock the server. A service key lets it use the vault with no owner there: a request with a service key gets its answer while the server is locked, and the server stays locked for every other client. You make the key once, on an unlocked server:
+
+```sh
+kessl service-key add ci                        # prints the service key, once
+kessl service-key add deploy --access write
+kessl service-key ls                            # ci  read  <id>
+kessl service-key rm ci
+```
+
+The access `read` gives `status`, `ls`, `show`, `code`, `derive`, and `gen`. The access `write` adds `add`, `set`, and `rm`. A service key never gives `lock`, `unlock`, the service keys themselves, or the work of the security key.
+
+The agent has the key in the variable `KESSL_SERVICE_KEY`, and the client sends it in place of the client token:
+
+```sh
+export KESSL_SERVICE_KEY=AGE-SECRET-KEY-PQ-1...
+kessl show example.com/alice                    # the password, also while the server is locked
+```
+
+A lock does not stop a service key, and `kessl service-key rm` does. The section [Who can open what](#who-can-open-what) says what a service key gives to whoever holds it.
 
 ### Other clients
 
@@ -259,7 +282,8 @@ The vault has three layers of keys.
 | The recovery key | With you, offline | Every entry, with `age` alone |
 | The client token | In the file `client.token`, and in each client but the bridge | The answers of an unlocked server. It opens no file. |
 | The bridge token | In the file `bridge.token`, and in the bridge | The answers of the security key of an unlocked server, and whether the server is locked. It gives the secret of no entry. |
-| A copy of the storage | Wherever the storage is | No entry |
+| A service key | With the agent that you gave it to. No file holds it. | The answers for entries that its access allows, also from a locked server. With a copy of the storage, it gives the server key. |
+| A copy of the storage | Wherever the storage is | No entry, without a service key |
 
 **The server key.** Two things together open it: the PIN and the machine. The PIN encrypts the text of the server key with the `scrypt` recipient of `age`. The command `systemd-creds --user` seals that result, which binds the sealed bytes to the TPM, to the installation, and to the user. So the file `server.key` on another machine opens nothing, and the machine without the PIN opens nothing. The request `POST /v1/lock` drops the server key from memory, and `POST /v1/unlock` with the PIN loads it again. See [ADR-0006](docs/adr/0006-the-pin-and-the-machine-open-the-server-key.md).
 
@@ -271,9 +295,11 @@ The variable `KESSL_PIN` is for a machine that must start with no person there. 
 
 **The bridge token.** The bridge holds it in place of the client token. The server takes it for `POST /v1/ctap` and `GET /v1/status` only, and it answers `401` to every other request with it. So whoever holds the bridge token and reaches the address of the server gets what a security key gives for a site that the request names: the id of each passkey of that site, a signed login with each one, a new passkey, and a new passkey in place of the one of the same site and user. It gets the secret of no entry, no entry of another kind, and no list of the sites, and it neither locks nor unlocks the server. See [ADR-0008](docs/adr/0008-the-bridge-has-a-token-of-its-own.md).
 
+**A service key.** The storage holds one file for each service key, `service-keys/<id>.age`, beside the vault. That file holds the server key, encrypted to the service key. So a request with the service key gives the server what it needs for that one request, and a locked server answers it and stays locked. Whoever holds a service key and reaches the address of the server gets what the access allows: `read` gives the secret of every entry but the credential of a passkey, a code, and a derived key, and `write` also adds, changes, and deletes entries. The access is a rule of the HTTP API: whoever holds a service key and a copy of the storage opens that file with `age` and has the server key. A lock does not stop a service key. Removing it does, and so does a new server key. See [ADR-0013](docs/adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
+
 The server folder has the mode `0700`, and the three files in it have the mode `0600`: `server.key`, `client.token`, and `bridge.token`. A process that runs as the same user can read all three, so the bridge token limits what a leaked token gives, and not what such a process can do.
 
-**A copy of the storage.** It shows the file `vault/meta.age`, one folder for each site, and one file for each entry. So it shows how many sites and entries the vault has, the id of each entry, and the size of each file. The id of a passkey is its credential id. It shows no site name, no entry name, no kind, and no secret. The key of the site hash is in `meta.age`, which is encrypted as every other file.
+**A copy of the storage.** It shows the file `vault/meta.age`, one folder for each site, one file for each entry, and one file for each service key. So it shows how many sites, entries, and service keys the vault has, the id of each entry, and the size of each file. The id of a passkey is its credential id. It shows no site name, no entry name, no kind, and no secret. The key of the site hash is in `meta.age`, which is encrypted as every other file.
 
 ## Status and limits
 
@@ -281,8 +307,9 @@ The server folder has the mode `0700`, and the three files in it have the mode `
 
 - The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. A second server key gets its slots, and a server that runs writes for it with no restart. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site.
 - The codes, the derived keys, and every recipe of the generator.
-- The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server with no prompt refuses every request for an entry, and a vault with a PIN unlocks only with the PIN. A locked server with a prompt asks for the PIN, shows one prompt at a time, and goes on with the same request. Every kind goes through every route for an entry.
+- The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server with no prompt refuses every request for an entry with a token, and a vault with a PIN unlocks only with the PIN. A locked server with a prompt asks for the PIN, shows one prompt at a time, and goes on with the same request. Every kind goes through every route for an entry.
 - The idle lock, with a clock that the tests move. A server locks itself after its idle time, only a use of an entry starts that time again, and the timer of the binary locks an idle server when no request comes.
+- The service keys. A server that never held the server key answers a request with a service key, and it stays locked for the client token. The access `read` adds, replaces, and deletes no entry. A service key gets `401` for a lock, an unlock, a CTAP request, and the service keys themselves, and for every request after it is removed. A use with a service key does not start the idle time again.
 - The passkey logic, with CTAP requests that the tests build as a browser does. An independent verifier accepts the signatures of ML-DSA-65, EdDSA, and ES256 passkeys. A passkey gives the same PRF output after a restart, and it signs nothing for another site.
 - The bridge, on a device in memory and against a fake server. A request of several packets reaches the server as one body. An answer of 92 packets comes back complete and in order. A server that is down or does not answer gives the browser an error. While the server works, the bridge sends keepalive packets, and a cancel of the browser ends the call.
 - The server binary and the client, with a `systemd-creds` of the test that seals nothing. The first start makes the vault and listens unlocked. A later start is locked until `kessl unlock` gives the PIN, or until a pinentry program of the test gives it for a request.

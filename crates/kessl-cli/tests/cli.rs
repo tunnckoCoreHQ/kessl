@@ -181,6 +181,7 @@ impl Home {
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.folder.path().join("data"))
             .env_remove("KESSL_TOKEN")
+            .env_remove("KESSL_SERVICE_KEY")
             .env_remove("KESSL_PIN");
         without_the_variables_of_the_settings(&mut command);
 
@@ -641,6 +642,172 @@ fn a_vault_name_alone_finds_the_server_and_the_client_token_of_that_vault() {
         home.run(&["show", "example.com/alice", "--vault", "default"])
             .exit,
         3
+    );
+}
+
+#[test]
+fn the_owner_makes_lists_and_removes_a_service_key() {
+    let home = Home::serving(&["default"]);
+    assert_eq!(home.value(&["service-key", "ls"]), "");
+
+    let key = home.value(&["service-key", "add", "ci"]);
+    assert!(key.starts_with("AGE-SECRET-KEY-PQ-1"), "the key alone");
+    let made = home.run(&[
+        "service-key",
+        "add",
+        "deploy",
+        "--access",
+        "write",
+        "--json",
+    ]);
+    let made = made.json();
+    let deploy_id = made["id"].as_str().unwrap();
+    assert_eq!(made["name"], "deploy");
+    assert_eq!(made["access"], "write");
+    assert!(
+        made["key"]
+            .as_str()
+            .unwrap()
+            .starts_with("AGE-SECRET-KEY-PQ-1")
+    );
+
+    let listed = home.value(&["service-key", "ls"]);
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines.len(), 2, "{listed}");
+    assert!(lines[0].starts_with("ci\tread\t"), "{listed}");
+    assert_eq!(lines[1], format!("deploy\twrite\t{deploy_id}"));
+    let listed = home.run(&["service-key", "ls", "--json"]).json();
+    assert_eq!(listed[0]["name"], "ci");
+    assert_eq!(listed[0]["key"], Value::Null, "a list shows no key");
+
+    let taken = home.run(&["service-key", "add", "ci", "--json"]);
+    assert_eq!(
+        (taken.exit, &taken.error()["error"]),
+        (1, &json!("name_taken"))
+    );
+    let no_access = home.run(&["service-key", "add", "other", "--access", "admin"]);
+    assert_eq!(no_access.exit, 2, "{no_access:?}");
+
+    assert_eq!(home.value(&["service-key", "rm", "ci"]), "");
+    let removed = home.run(&["service-key", "rm", deploy_id, "--json"]).json();
+    assert_eq!(removed["name"], "deploy");
+    assert_eq!(home.value(&["service-key", "ls"]), "");
+    let none = home.run(&["service-key", "rm", "ci", "--json"]);
+    assert_eq!(
+        (none.exit, &none.error()["error"]),
+        (3, &json!("not_found"))
+    );
+}
+
+#[test]
+fn a_service_key_in_the_variable_works_on_a_locked_server_and_wins_over_the_client_token() {
+    let home = Home::serving(&["default"]);
+    home.value_with(&["add", "example.com/alice"], "hunter2");
+    let read_key = home.value(&["service-key", "add", "reader"]);
+    let write_key = home.value(&["service-key", "add", "writer", "--access", "write"]);
+    let agent = |key: &str, arguments: &[&str], stdin: &str| {
+        let mut command = home.kessl(arguments);
+        command.env("KESSL_SERVICE_KEY", key.trim());
+
+        run(&mut command, stdin)
+    };
+
+    assert_eq!(home.value(&["lock"]), "");
+    assert_eq!(home.run(&["show", "example.com/alice"]).exit, 5);
+    let shown = agent(&read_key, &["show", "example.com/alice"], "");
+    assert_eq!(
+        (shown.exit, shown.out.as_str(), shown.err.as_str()),
+        (0, "hunter2\n", "")
+    );
+    let listed = agent(&read_key, &["ls", "example.com"], "");
+    assert!(
+        listed.out.starts_with("example.com/alice\tpassword\t"),
+        "{listed:?}"
+    );
+    assert_eq!(
+        agent(&read_key, &["gen", "--recipe", "uuid"], "").out.len(),
+        37
+    );
+
+    // The server stays locked: the agent sees it, and the client token opens no entry.
+    assert_eq!(agent(&read_key, &["status"], "").out, "locked\n");
+    assert_eq!(home.run(&["show", "example.com/alice"]).exit, 5);
+
+    // The access `read` adds, replaces, and removes no entry, and the access `write` does.
+    for arguments in [
+        &["add", "example.com/bob", "--json"][..],
+        &["set", "example.com/alice", "--json"],
+        &["rm", "example.com/alice", "--json"],
+    ] {
+        let refused = agent(
+            &read_key,
+            arguments,
+            "{\"kind\": \"note\", \"text\": \"no\"}",
+        );
+        assert_eq!(
+            (refused.exit, &refused.error()["error"]),
+            (6, &json!("unauthorized")),
+            "{arguments:?}"
+        );
+    }
+    assert_eq!(
+        agent(&write_key, &["add", "example.com/bob"], "of bob").exit,
+        0
+    );
+    assert_eq!(
+        agent(&write_key, &["set", "example.com/bob"], "changed").exit,
+        0
+    );
+    assert_eq!(
+        agent(&read_key, &["show", "example.com/bob"], "").out,
+        "changed\n"
+    );
+    assert_eq!(agent(&write_key, &["rm", "example.com/bob"], "").exit, 0);
+    assert_eq!(agent(&write_key, &["show", "example.com/bob"], "").exit, 3);
+
+    // The service key wins over the client token of the file, of the variable, and of the flag.
+    // So a command of the owner fails, and `unlock` reads no PIN and unlocks nothing.
+    let own_token = home.vault_file("default", "client.token");
+    for arguments in [
+        &["unlock"][..],
+        &["lock"],
+        &["service-key", "ls"],
+        &["service-key", "add", "more"],
+        &["unlock", "--client-token-file", own_token.to_str().unwrap()],
+    ] {
+        let mut command = home.kessl(arguments);
+        command
+            .env("KESSL_SERVICE_KEY", write_key.trim())
+            .env("KESSL_TOKEN", home.read("default", "client.token"));
+        let refused = run(&mut command, "a PIN that nothing reads\n");
+        assert_eq!(
+            (refused.exit, refused.out.as_str()),
+            (6, ""),
+            "{arguments:?}"
+        );
+    }
+    assert_eq!(home.value(&["status"]), "locked\n");
+
+    // An agent has no file of the server: the address and the service key are enough.
+    let mut no_files = home.kessl(&["show", "example.com/alice"]);
+    no_files
+        .env("XDG_CONFIG_HOME", "/no-config-home")
+        .env("KESSL_SERVER", home.read("default", "server.address"))
+        .env("KESSL_SERVICE_KEY", read_key.trim());
+    assert_eq!(run(&mut no_files, "").out, "hunter2\n");
+
+    // A lock does not stop a service key, and removing it does.
+    assert_eq!(home.value_with(&["unlock"], PIN), "");
+    assert_eq!(home.value(&["service-key", "rm", "reader"]), "");
+    assert_eq!(home.value(&["lock"]), "");
+    let removed = agent(&read_key, &["show", "example.com/alice", "--json"], "");
+    assert_eq!(
+        (removed.exit, &removed.error()["error"]),
+        (6, &json!("unauthorized"))
+    );
+    assert_eq!(
+        agent(&write_key, &["show", "example.com/alice"], "").out,
+        "hunter2\n"
     );
 }
 

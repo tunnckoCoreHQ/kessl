@@ -10,9 +10,11 @@ kessl has two kinds of parts. A server holds the encrypted entries and answers r
 
 ## System Overview
 
-A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. A server starts locked, and an unlock loads its server key. The unlock needs the PIN when the vault has one. While the server is unlocked, it opens the entries with its server key and answers without asking the owner. While it is locked, a request for an entry makes it ask its owner for the PIN with the prompt of its host. With the right PIN it unlocks and goes on with the same request. With no prompt, it refuses. An unlocked server locks itself after its idle time with no use of an entry.
+A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. A server starts locked, and an unlock loads its server key. The unlock needs the PIN when the vault has one. While the server is unlocked, it opens the entries with its server key and answers without asking the owner. While it is locked, a request for an entry makes it ask its owner for the PIN with the prompt of its host. With the right PIN it unlocks and goes on with the same request. With no prompt, it refuses. A request with a service key gets its answer while the server is locked, and it shows no prompt. An unlocked server locks itself after its idle time with no use of an entry.
 
 A client holds no slot and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client: the computer sees it as a security key, and it passes each request of a browser to the server. It sends the bridge token in place of the client token, and that token is good only for this work and for the state of the server.
+
+An agent is a client that sends a service key in place of the client token. The owner makes the service key once, with the access `read` or `write`. After that the server answers the agent with no owner there, also while it is locked, and it stays locked for every other client.
 
 Every kind of entry goes the same way through the storage and the encryption. A kind decides only what the secret holds and what the server does with it.
 
@@ -20,9 +22,9 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 
 | Component | Location | Responsibility |
 |-----------|----------|---------------|
-| Vault | `crates/kessl-vault` | Entries, kinds, slots, the storage layout, the generator, the codes, and the derived keys |
-| Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, `join`, the locked and unlocked state, the idle lock, and which of the two tokens a request sent |
-| HTTP API | `crates/kessl-server/src/api.rs` | The `axum` router, what each token is good for, the handlers, and the error codes |
+| Vault | `crates/kessl-vault` | Entries, kinds, slots, the storage layout, the service keys, the generator, the codes, and the derived keys |
+| Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, `join`, the locked and unlocked state, the idle lock, and what a request sent: one of the two tokens, or a service key |
+| HTTP API | `crates/kessl-server/src/api.rs` | The `axum` router, what each token and each service key is good for, the handlers, and the error codes |
 | Passkey logic | `crates/kessl-server/src/passkey.rs` | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
 | Session | `crates/kessl-server/src/session.rs` | One CTAP request: load the passkeys of the site, run the request, store, answer |
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
@@ -46,6 +48,8 @@ vault/
   meta.age
   <site hash>/
     <entry id>.age
+service-keys/
+  <service key id>.age
 ```
 
 - Every file is an `age` file in the binary format, encrypted to every recipient of the vault. Each recipient is one slot. The recipients are `age::pq` recipients.
@@ -78,6 +82,21 @@ A recipient is the public text of a key pair, which `KeyPair::recipient` gives. 
 `Vault::open` with a key pair that has no slot gives `Error::NoSlot`.
 
 The storage code in `crates/kessl-vault/src/vault.rs` knows no kind: `Vault<S>` takes any secret that turns to and from JSON. The kinds are the variants of `Secret` in `crates/kessl-vault/src/secret.rs`.
+
+### The file of a service key
+
+Each service key has one file, `service-keys/<id>.age`, beside the folder `vault/` in the same storage. So a server on any host finds it, and the folder of the server's own files holds no service key. The code is in `crates/kessl-vault/src/service_keys.rs`.
+
+- The service key is a key pair of `age::pq`, as the server key and the recovery key are. Its text starts with `AGE-SECRET-KEY-PQ-1`, and no file holds it.
+- The file is an `age` file with a slot for the service key and a slot for each recipient of the vault. So the service key alone opens it, and the server key opens it for a list.
+- The file holds this JSON: `{"version": 1, "name": "ci", "access": "read", "created": 1766188800, "server_key": "AGE-SECRET-KEY-PQ-1..."}`. The `server_key` is the text of the server key.
+- The id is the lowercase hex of the first 16 bytes of SHA-256 over the public text of the service key, which starts with `age1pq1`. A request holds only the service key, and the id gives the path of its file.
+- `Vault::add_service_key` makes the key pair and writes the file. It refuses a name that a service key already has with `Error::NameTaken`.
+- `Vault::open_with_service_key` reads the file with the service key and opens the vault with the server key in it. It gives `Error::NoServiceKey` for a key with no file, for a file with no slot for the key, and for a file whose server key no longer opens the vault. So a new server key makes every service key useless.
+- `Vault::service_keys` lists the files that the server key opens, the oldest first, and `Vault::remove_service_key` deletes one file.
+- With two servers on one vault, the file holds the server key of the server that made the service key, and every server answers a request with it. A server that got its slot after that does not list the service key: the owner manages it on the server that made it.
+
+The access is a rule of the HTTP API and not of the encryption. A service key and a copy of the storage together give the server key, and so every entry, whatever the access is. See [ADR-0013](adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
 
 ## Kinds
 
@@ -129,6 +148,21 @@ Client → HTTP request with the client token
           → The handler calls Server::start_idle_time, so the idle time starts again
   ← Server returns the secret, a code, or a derived key
 ```
+
+### A request with a service key
+
+```
+Agent → HTTP request with a service key
+  → require_token (api.rs) asks Server::bearer (server.rs) what the request sent
+    → Vault::open_with_service_key reads service-keys/<id>.age with the service key
+      → The file gives the server key, and Vault::open opens the vault with it
+    ← Bearer::ServiceKey holds that vault and the access of the service key
+  → require_token checks the request against service_key_access (api.rs)
+    → The handler takes the vault of the request with Server::vault_for, and the mutex of the unlocked state
+  ← Server returns the secret, a code, or a derived key
+```
+
+The vault of the request leaves the memory with the request, and the server key in it too. The unlocked state does not change, so a locked server stays locked.
 
 ## Contracts
 
@@ -242,8 +276,14 @@ New server:     kessl-server run           → Vault::open with its own server k
 ### The idle lock
 
 - **What**: The idle time of the server, and the time of the last use in `Inner.last_use`. The function `Server::locks_at` adds the two, and `Server::lock_if_idle` locks the server when that time is over. The server keeps the parts of a second, so it never locks before the whole idle time is over.
-- **Where**: `crates/kessl-server/src/server.rs`. The function `Server::start_idle_time` sets the time of the last use. An unlock calls it, and so does each handler in `crates/kessl-server/src/api.rs` after a use of an entry.
+- **Where**: `crates/kessl-server/src/server.rs`. The function `Server::start_idle_time` sets the time of the last use. An unlock calls it, and so does each handler in `crates/kessl-server/src/api.rs` after a use of an entry. A handler for an entry calls it through `Server::used_by`, which leaves the time as it is for a request with a service key.
 - **Why it matters**: The library starts no timer. The server looks only when something calls `Server::lock_if_idle`: the middleware `lock_if_idle` before each request, and the timer of the Linux binary. A handler that does not call `Server::start_idle_time` gives a request that does not start the idle time again. A vault with no PIN has no idle lock, because its server would unlock again by itself. The page [api.md](api.md) lists what counts as a use.
+
+### The bearer of a request
+
+- **What**: `Bearer`, what a request sent in its header `Authorization`: the client token, the bridge token, or a service key with its access and the vault that it opened.
+- **Where**: `crates/kessl-server/src/server.rs`. The function `Server::bearer` makes it, and the middleware `require_token` in `crates/kessl-server/src/api.rs` gives it to the handler.
+- **Why it matters**: A handler for an entry asks `Server::vault_for` for its vault. A token gets the vault of the unlocked state, or `423`. A service key gets the vault that it opened, also while the server is locked. Both hold the one mutex, so the server still answers one request at a time. Every other handler uses the unlocked state only, so no service key reaches it.
 
 ### The security key
 
@@ -292,6 +332,7 @@ New server:     kessl-server run           → Vault::open with its own server k
 - **Each server has its own server key**. See [ADR-0010](adr/0010-each-server-has-its-own-server-key.md).
 - **A locked server asks its owner for the PIN**. See [ADR-0011](adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
 - **Every setting comes from four places, and a secret is no setting**. See [ADR-0012](adr/0012-every-setting-comes-from-four-places-and-a-secret-is-no-setting.md).
+- **A service key opens the vault with no owner there**. See [ADR-0013](adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
 
 ## Changes Log
 
@@ -309,3 +350,4 @@ New server:     kessl-server run           → Vault::open with its own server k
 - 2026-12-20: Added the second server: the commands `join` and `add-server`, `Vault::add_recipient`, and the look of `Vault::put` at the list of recipients before and after each write.
 - 2026-12-20: Added the prompt: a locked server asks its owner for the PIN when a request needs an entry, the binary runs a pinentry program, and the bridge sends keepalive packets while its call to the server runs.
 - 2026-12-20: Every program takes its settings from a flag, a variable, the config file, or a default, through the crate `kessl-settings`. The settings moved to `settings.md`.
+- 2026-12-20: Added the service keys: the file of each one beside the vault, the flow of a request with a service key, and the bearer of a request.
