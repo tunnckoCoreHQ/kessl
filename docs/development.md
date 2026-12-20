@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # Development
-
-> Last updated: 2026-12-20
 
 This page gives the checks of the repo, says which tests need a real machine, and says how a change gets its changeset and how kessl gets a release. `AGENTS.md` owns the rules of the repo.
 
@@ -121,25 +115,3 @@ The job `binaries` builds the binaries of a nightly and of a stable release, eac
 | `badge.json` | The version, in the JSON format of badgen. The stable and nightly badges of the README read it through `badgen.net/https/`. |
 
 The tag tells that a stable release is done. So a stable release that fails before the job `release` pushes the tag runs again on the next push to `master`. A changeset that lands between the last update of the release PR and its merge stays in `.sampo/changesets/`: the release still happens, and that changeset waits for the next release PR.
-
-## Changes Log
-
-- 2026-12-20: First version.
-- 2026-12-20: Added the tests of the vault name, which run the two binaries.
-- 2026-12-20: Added the tests of the client, which run `kessl` and `kessl-server`.
-- 2026-12-20: Added the test of the whole chain: the binary of the server and the loop of the bridge together.
-- 2026-12-20: Added the check of `kessl-vault` for WebAssembly.
-- 2026-12-20: The chain has a second test: a login for a site with no passkey.
-- 2026-12-20: Added the test of the bridge with an HTTP proxy in the environment.
-- 2026-12-20: Added the merge queue of `master`.
-- 2026-12-20: The tests of the server and of the whole chain use the bridge token.
-- 2026-12-20: The repo has auto-merge, so a pull request enters the queue by itself.
-- 2026-12-20: Added the check of the library of `kessl-server` for WebAssembly, and the clock of the tests.
-- 2026-12-20: The tests that run `kessl-server` give the PIN in the variable `KESSL_PIN`. Added the tests of a `run` with no vault.
-- 2026-12-20: Added the tests of the idle lock. The tests in `api.rs` move a clock of their own, and the test of the timer in `machine.rs` waits for real seconds.
-- 2026-12-20: Added the releases: the changesets, the release PR, the nightly, and the stable release.
-- 2026-12-20: Added the tests of the prompt. Every test that runs the binary `kessl-server` has a `pinentry` of the test first on its path, which shows no prompt, so no test shows a prompt of this machine.
-- 2026-12-20: Added the tests of `kessl-settings`, and its check for WebAssembly.
-- 2026-12-20: Added the tests of the service keys.
-- 2026-12-20: The release jobs moved to their own workflow, `.depot/workflows/release.yml`, which runs on a push to `master` only and calls `ci.yml` first.
-- 2026-12-20: The tests reach the server over the socket of its vault, and the crate `kessl-client` has the tests of the transport over a Unix socket.

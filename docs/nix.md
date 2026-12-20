@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # Nix
-
-> Last updated: 2026-12-20
 
 This page says how to build kessl with Nix and how to run it on NixOS.
 
@@ -67,14 +61,3 @@ The option `programs.kessl.lockAfter` sets the idle time of the server, such as 
 The module takes the two packages from this flake, so it builds them with the `nixpkgs` of this flake and not with the one of the system.
 
 The group and the udev rule are the same as in the module `programs.passless` of nixpkgs, so the two modules work on one machine.
-
-## Changes Log
-
-- 2026-12-20: First version.
-- 2026-12-20: Added the PIN to the steps after the first switch.
-- 2026-12-20: The bridge service reads `bridge.token`, which `kessl-server init` writes.
-- 2026-12-20: Every vault has a PIN, so the service makes no vault itself and starts locked.
-- 2026-12-20: Added the option `lockAfter` for the idle time of the server.
-- 2026-12-20: The service of the module shows no prompt for the PIN, because its path holds no pinentry program.
-- 2026-12-20: The two services take their settings from the config file of the vault.
-- 2026-12-20: The server service listens on the socket of the vault `default`, and on no TCP address.

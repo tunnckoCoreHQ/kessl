@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # Client
-
-> Last updated: 2026-12-20
 
 The binary `kessl` is the command-line client, in `crates/kessl-cli`. It asks a running server over the [HTTP API](api.md) with the client token, or with the service key of an agent. It opens no entry. It is made for agents first: every command works in a pipe.
 
@@ -137,14 +131,3 @@ The client uses no HTTP proxy. The function `Server::new` in `crates/kessl-cli/s
 ## Skill for agents
 
 The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the client. The link `skills` at the root of the repo points to `docs/skills`.
-
-## Changes Log
-
-- 2026-12-20: First version.
-- 2026-12-20: `kessl unlock` takes the PIN, and it is the only command that may prompt.
-- 2026-12-20: The client uses no HTTP proxy of the environment.
-- 2026-12-20: The command `kessl status` shows the time until the idle lock.
-- 2026-12-20: A command waits two minutes for the server, because a locked server can ask its owner for the PIN first.
-- 2026-12-20: The client takes its settings from a flag, a variable, the config file, or a default. Added `kessl settings` and `--dir`, and `--token-file` is now `--client-token-file`.
-- 2026-12-20: Added the commands `service-key add`, `ls`, and `rm`, and the variable `KESSL_SERVICE_KEY`.
-- 2026-12-20: The client uses the socket of its vault. `--server` and `KESSL_SERVER` give a TCP address, and the file `server.address` is gone.

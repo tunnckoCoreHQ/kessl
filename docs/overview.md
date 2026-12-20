@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # kessl
-
-> Last updated: 2026-12-20
 
 kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` and passless. Each entry is one `age` file with post-quantum encryption, and the vault is a tree of plain folders and files, on a disk or in a storage with the S3 API. People host it themselves: a server holds the encrypted entries and answers requests over HTTP, and a bridge shows the computer a security key, so a browser can use the passkeys in the vault.
 
@@ -60,22 +54,3 @@ A cargo workspace of seven crates: a library for the vault, a server with a libr
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 | `kessl_settings` | `crates/kessl-settings/src/lib.rs` | `Setting`, `Program`, `Value`, `Source`, `ConfigFile`, `Machine`, and `Environment`. See [settings.md](settings.md). |
 | `kessl_client` | `crates/kessl-client/src/lib.rs` | `Address` |
-
-## Changes Log
-
-- 2026-12-20: First version.
-- 2026-12-20: Added the vault name and `device_name`.
-- 2026-12-20: Added the client `kessl`.
-- 2026-12-20: The opening says what kessl is: a post-quantum vault in the line of `pass` and passless.
-- 2026-12-20: `kessl-server run` starts locked for a vault with a PIN.
-- 2026-12-20: Added the bridge token.
-- 2026-12-20: Added `Clock` to the names of `kessl_server`.
-- 2026-12-20: The server binary gives every vault a PIN, and `kessl-server run` makes a vault when there is none.
-- 2026-12-20: Added the idle lock.
-- 2026-12-20: Added the releases to the stack.
-- 2026-12-20: Added the second server: the commands `join` and `add-server`, and the recipient.
-- 2026-12-20: Added the prompt: a locked server asks its owner for the PIN.
-- 2026-12-20: Added the crate `kessl-settings`.
-- 2026-12-20: Added the service key and its access.
-- 2026-12-20: The release has its own workflow, `release.yml`.
-- 2026-12-20: The server listens on the socket of its vault. Added the socket and the crate `kessl-client`.

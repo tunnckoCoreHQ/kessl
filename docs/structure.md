@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # Project Structure
-
-> Last updated: 2026-12-20
 
 The repo is one cargo workspace with seven crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
 
@@ -107,21 +101,3 @@ kessl/
 - `kessl-client` → `kessl-settings`, for the address of the server. It has the `ureq` agent for that address, and it knows no route of the HTTP API.
 - `kessl-bridge` → `kessl-settings` for its settings, and `kessl-client` for the address of the server. It talks to the server only over `POST /v1/ctap`.
 - `kessl-cli` → `kessl-settings` for its settings, and `kessl-client` for the address of the server. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
-
-## Changes Log
-
-- 2026-12-20: First version.
-- 2026-12-20: Added the crate `kessl-cli`, the skill, and the link `skills`.
-- 2026-12-20: Added the test of the whole chain, `chain`, and the test dependency of `kessl-server` on `kessl-bridge`.
-- 2026-12-20: Added the test `proxy` of the bridge.
-- 2026-12-20: The bridge reads the bridge token file.
-- 2026-12-20: Added `clock.rs`: the server library takes the time from its host.
-- 2026-12-20: The library of `kessl-server` takes the PIN as a value.
-- 2026-12-20: Added the idle lock to `server.rs` and the idle timer to `main.rs`.
-- 2026-12-20: Added `.sampo/` and the action `nightly-version`.
-- 2026-12-20: Added the test `recipients` of the vault.
-- 2026-12-20: Added `prompt.rs`, `pinentry.rs`, and the test `prompt` of the server.
-- 2026-12-20: Added the crate `kessl-settings`, which the three binaries use.
-- 2026-12-20: Added `service_keys.rs` in the vault crate, and the tests `service_keys` of the vault and of the server.
-- 2026-12-20: Added the workflow `release.yml`.
-- 2026-12-20: Added the crate `kessl-client`, which the bridge and the client use to reach a server.

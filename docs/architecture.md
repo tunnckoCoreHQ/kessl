@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # Architecture
-
-> Last updated: 2026-12-20
 
 kessl has two kinds of parts. A server holds the encrypted entries and answers requests. A client asks a server. This page says what each crate owns, how a request flows, and the contracts between the crates. `GLOSSARY.md` owns the terms, and [api.md](api.md) owns the HTTP API of the server.
 
@@ -359,23 +353,3 @@ New server:     kessl-server run           → Vault::open with its own server k
 - **Every setting comes from four places, and a secret is no setting**. See [ADR-0012](adr/0012-every-setting-comes-from-four-places-and-a-secret-is-no-setting.md).
 - **A service key opens the vault with no owner there**. See [ADR-0013](adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
 - **A server listens on a Unix socket, and on TCP only when asked**. See [ADR-0014](adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
-
-## Changes Log
-
-- 2026-12-20: First version, written before the code as the contract for it.
-- 2026-12-20: Matched to the code: the modules of each crate, the locked and unlocked state, the security key, the answers of the bridge, and the default folders. The HTTP API moved to `api.md`.
-- 2026-12-20: Added the vault name: the flag `--vault`, the default folders that it picks, and the name of the device of the bridge.
-- 2026-12-20: Added the file `server.address` that the server writes and that the bridge and the client read, and the client binary.
-- 2026-12-20: Added the PIN: `init` encrypts the server key with it before the seal, and `run` starts locked for a vault that has one.
-- 2026-12-20: A login that asks for user presence and finds no passkey, and the touch request of Chromium, get no answer: the server answers `202`, and the bridge sends keepalive packets until the browser cancels.
-- 2026-12-20: The bridge and the client use no HTTP proxy, and the default storage is its folder also with a `#`, a `?`, or a `%` in the name.
-- 2026-12-20: Added the bridge token: `init` makes it, the server takes it for `POST /v1/ctap` and `GET /v1/status` only, and the bridge reads `bridge.token`.
-- 2026-12-20: Added the clock: the server library takes the time from its host, and a new passkey takes its creation time from the time of its request.
-- 2026-12-20: The server binary gives every vault a PIN, and `run` makes a vault when there is none. The library still makes and opens a vault with no PIN, for a host that decides so.
-- 2026-12-20: Added the idle lock: the flag `--lock-after` with the variable `KESSL_LOCK_AFTER`, the timer of the Linux binary, and a clock that gives the parts of a second.
-- 2026-12-20: Added the second server: the commands `join` and `add-server`, `Vault::add_recipient`, and the look of `Vault::put` at the list of recipients before and after each write.
-- 2026-12-20: Added the prompt: a locked server asks its owner for the PIN when a request needs an entry, the binary runs a pinentry program, and the bridge sends keepalive packets while its call to the server runs.
-- 2026-12-20: Every program takes its settings from a flag, a variable, the config file, or a default, through the crate `kessl-settings`. The settings moved to `settings.md`.
-- 2026-12-20: Added the service keys: the file of each one beside the vault, the flow of a request with a service key, and the bearer of a request.
-- 2026-12-20: Added the write that knows about another writer: `Error::Changed`, `Error::Exists`, and the lock of a local folder.
-- 2026-12-20: The server listens on the socket of its vault, and on a TCP address only with `--listen`. The bridge and the client use that socket, and the file `server.address` is gone. Added the crate `kessl-client`.
