@@ -131,7 +131,7 @@ The page [api.md](api.md) gives every route, every answer, and every error code.
 - The bridge passes only CTAPHID `CBOR` messages to the server. The CTAPHID handler of `soft-fido2-transport` answers `INIT` and `PING` itself. The bridge refuses every other command, such as a U2F `MSG` message, with a CTAPHID error and without a call to the server.
 - An answer of the server that is too long for CTAPHID gives the CTAPHID error `0x7F`.
 - The bridge holds only the address of the server and the client token.
-- The bridge and the client use no proxy. They ignore the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`. The HTTP of the server has no TLS, so a proxy would get the client token, the passphrase, and every secret in plain text.
+- The bridge and the client use no HTTP proxy. The function `Server::new` of each one, in `crates/kessl-bridge/src/lib.rs` and in `crates/kessl-cli/src/server.rs`, turns off the proxy of `ureq`. So they ignore the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms. The HTTP of the server has no TLS, so an HTTP proxy would get the client token, the passphrase, and every secret in plain text.
 
 ### What a browser sees
 
@@ -167,7 +167,7 @@ The command `kessl-server run` opens the vault and listens. It stops on Ctrl-C. 
 
 An XDG variable that is not set or is empty gives the folder under `$HOME`. Without `HOME` too, the command stops with an error.
 
-The default storage is the folder itself, also when its name has a `#`, a `?`, or a `%`. The function `open_storage` in `crates/kessl-server/src/main.rs` makes the URL from the folder with `Url::from_file_path`, which encodes these characters. A data folder that is not absolute stops the command with an error.
+The default storage is that folder, also when its name has a `#`, a `?`, or a `%`. The function `open_storage` in `crates/kessl-server/src/main.rs` makes the URL from the folder with `Url::from_file_path`, which encodes these characters. A data folder that is not absolute stops the command with an error. A URL drops a `..` with the name before it, as text. So a `..` after a symbolic link gives another folder than the kernel gives.
 
 Every vault has a vault name. A vault name has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters. The function `vault_name` in `crates/kessl-server/src/main.rs` and in `crates/kessl-bridge/src/main.rs` refuses every other name before the command reads or makes a file. The vault name only picks the defaults of `--dir` and of `--store`, and the folder where the bridge and the client look for `server.address` and `client.token`. A flag that the user gives wins over the vault name.
 
@@ -241,4 +241,4 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: Added the file `server.address` that the server writes and that the bridge and the client read, and the client binary.
 - 2026-12-20: Added the passphrase: `init` encrypts the server key with it before the seal, and `run` starts locked for a vault that has one.
 - 2026-12-20: A login that asks for user presence and finds no passkey, and the touch request of Chromium, get no answer: the server answers `202`, and the bridge sends keepalive packets until the browser cancels.
-- 2026-12-20: The bridge and the client use no proxy, and the default storage is its folder also with a `#`, a `?`, or a `%` in the name.
+- 2026-12-20: The bridge and the client use no HTTP proxy, and the default storage is its folder also with a `#`, a `?`, or a `%` in the name.

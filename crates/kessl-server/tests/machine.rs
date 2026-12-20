@@ -336,29 +336,21 @@ fn run_writes_its_address_to_the_file_server_address_in_its_own_folder() {
 
 #[test]
 fn a_data_home_with_the_marks_of_a_url_in_its_name_holds_each_vault_in_its_own_folder() {
-    let home = Home::new();
-    let data = home.folder.path().join("da#ta 100%41?x");
+    let outer = tempfile::tempdir().unwrap();
+    let folder = tempfile::Builder::new()
+        .prefix("da#ta 100%41?x")
+        .tempdir_in(outer.path())
+        .unwrap();
+    let home = Home { folder };
+    home.init(&[]);
+    home.init(&["--vault", "work"]);
 
-    for vault in ["default", "work"] {
-        let init = home
-            .command("init")
-            .args(["--no-passphrase", "--vault", vault])
-            .env("XDG_DATA_HOME", &data)
-            .output()
-            .unwrap();
-
-        assert!(
-            init.status.success(),
-            "{vault}: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        let folder = data.join("kessl").join(vault);
-        assert!(folder.join("vault/meta.age").is_file(), "{vault}");
+    for name in ["default", "work"] {
+        let data = home.data().join("kessl").join(name);
+        assert!(data.join("vault/meta.age").is_file(), "{name}");
     }
 
-    let mut run = home.command("run");
-    run.env("XDG_DATA_HOME", &data);
-    let server = serve(run);
+    let server = home.run(&[]);
     let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
     let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
     let created = ureq::post(format!("http://{}/v1/entries", server.address))
