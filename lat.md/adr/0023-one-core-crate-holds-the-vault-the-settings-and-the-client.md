@@ -17,3 +17,9 @@ The module `vault` also holds the sealed server key: the trait `KeyProtection`, 
 Three parts of kessl keep a server key: the commands of `kessl server`, the Worker, and the server library. The server library held the seal and the open, it asked the form of the unsealed bytes in four places, and the commands and the Worker leaned on that form too. Now the module [[crates/kessl-core/src/vault/server_key.rs]] holds the form, and the server asks it only whether the server key has a PIN. So the form has one owner, and the tests of the form need no `tokio` and no router. The crate `kessl-server` re-exports `KeyProtection`, `seal_server_key`, `open_server_key`, and `check_pin`, so the commands of `kessl server` and the Worker did not change. Its `Error` keeps its variants for the PIN, which its router matches on.
 
 The module `vault` now knows the PIN of a vault, but it still has no HTTP and starts no process: each host gives its key protection as a value, such as `systemd-creds` on a Linux machine. We rejected to keep the module in the crate `kessl-server`, because the commands of `kessl server` read and write the same form, and a test of the server needs `tokio` and a router.
+
+## The contract of the HTTP API
+
+The module `api` holds the bodies of the HTTP API and the pairing URL, and it builds for WebAssembly as `vault` and `settings` do. The server library uses it with `vault`, and the clients use it with `client`.
+
+The server, the Worker, the CLI, and the module `client` sent and read the same JSON, and each wrote its fields on its own. Now the module [[crates/kessl-core/src/api.rs]] holds them, so a field that one side renames fails to compile on the other. See [[overview#The contract of the HTTP API]].

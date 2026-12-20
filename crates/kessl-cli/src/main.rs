@@ -784,7 +784,7 @@ fn show(server: &Connection, name: &str, as_json: bool) -> Result<Answer, Failur
 }
 
 /// The one field of a secret that `show` prints, and that `add` and `set` read: the text, the
-/// key, the password, or the bytes in base64. A passkey that the server shows has none.
+/// key, the password, or the seed in base64. A passkey has none.
 fn value_of(secret: &ShownSecret) -> Option<String> {
     let ShownSecret::Secret(secret) = secret else {
         return None;
@@ -794,7 +794,7 @@ fn value_of(secret: &ShownSecret) -> Option<String> {
         Secret::Note { text } => text.clone(),
         Secret::ApiKey { key } | Secret::Totp { key, .. } | Secret::Hotp { key, .. } => key.clone(),
         Secret::Password { password, .. } => password.clone(),
-        Secret::Passkey { credential } => BASE64_STANDARD.encode(credential),
+        Secret::Passkey { .. } => return None,
         Secret::Seed { seed } => BASE64_STANDARD.encode(seed),
     };
 
