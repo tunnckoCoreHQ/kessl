@@ -33,6 +33,10 @@ _Avoid_: Domain, service, relying party, folder
 **Site hash**:
 The keyed hash of a site that names the folder of its entries, so the storage shows no site name.
 
+**Delete mark**:
+The file that a deleted entry leaves at its path, with the time of the delete. A copy from another storage does not bring the entry back over it.
+_Avoid_: Tombstone
+
 **Slot**:
 A copy of the entry key of one entry, sealed to one key holder. Any one slot opens the entry.
 _Avoid_: Recipient stanza, share

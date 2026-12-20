@@ -136,10 +136,13 @@ mod s3 {
                 &reopened.get("example.com", &entry.id).await.unwrap(),
                 entry
             );
-            reopened.delete("example.com", &entry.id).await.unwrap();
+            reopened
+                .delete("example.com", &entry.id, NOW)
+                .await
+                .unwrap();
 
             let got = reopened.get("example.com", &entry.id).await;
-            let deleted_again = reopened.delete("example.com", &entry.id).await;
+            let deleted_again = reopened.delete("example.com", &entry.id, NOW).await;
             assert!(matches!(got, Err(Error::NotFound)));
             assert!(matches!(deleted_again, Err(Error::NotFound)));
         }

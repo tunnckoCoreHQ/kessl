@@ -89,6 +89,34 @@ struct Recipients {
     file: UpdateVersion,
 }
 
+/// The mark that a deleted entry leaves at its path, so a copy from another storage does not
+/// bring the entry back.
+#[derive(Serialize, Deserialize)]
+struct Mark {
+    id: String,
+    site: String,
+    /// The seconds since the Unix epoch.
+    deleted: u64,
+}
+
+/// What a file at the path of an entry says of itself before its kind is read: where it
+/// belongs, and its time. A mark has `deleted`, and an entry has `updated`.
+#[derive(Deserialize)]
+struct Head {
+    id: String,
+    site: String,
+    deleted: Option<u64>,
+    updated: Option<u64>,
+}
+
+/// A file at the path of an entry, opened: its head, its JSON, and the name that the storage
+/// gave it.
+struct Opened {
+    head: Head,
+    json: Zeroizing<Vec<u8>>,
+    read: UpdateVersion,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Meta {
     #[serde(with = "base64_bytes")]
@@ -154,24 +182,55 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
     /// Writes the file of an entry, only when the storage still holds what the entry was read
     /// from, so the write of another server is never lost with no error.
     ///
-    /// A new entry needs a path with no file, else it gives [`Error::Exists`]. An entry that
-    /// the vault gave needs its file as it was, else it gives [`Error::Changed`]. Then the
-    /// caller reads the entry again and repeats its change.
+    /// A new entry needs a path with no file or with a delete mark, else it gives
+    /// [`Error::Exists`]. An entry that the vault gave needs its file as it was, else it gives
+    /// [`Error::Changed`]. Then the caller reads the entry again and repeats its change.
     ///
     /// When the list of recipients changes during the write, the vault writes the file again
     /// for the new list. When another writer changed the file before that second write, the
     /// first write already landed, and the change of the other writer is the later one.
     pub async fn put(&self, entry: &Entry<S>) -> Result<(), Error> {
         let path = self.entry_path(&entry.site, &entry.id)?;
-        let mut read = entry.file.clone();
+
+        match self.write_sealed(&path, entry, entry.file.clone()).await {
+            Err(Error::Exists) if entry.file.is_none() => {}
+            written => return written,
+        }
+
+        // The path holds a file. The mark of a deleted entry gives its place to a new entry,
+        // which must be later than the mark, so a copy keeps the entry.
+        loop {
+            let opened = self.open_at(&path).await?;
+            let Some(deleted) = opened.head.deleted else {
+                return Err(Error::Exists);
+            };
+
+            let mut later = serde_json::to_value(entry)?;
+            later["updated"] = entry.updated.max(deleted + 1).into();
+            match self.write_sealed(&path, &later, Some(opened.read)).await {
+                Err(Error::Changed) => continue,
+                written => return written,
+            }
+        }
+    }
+
+    /// Writes the file at the path of an entry for the list of recipients now, only when the
+    /// storage still holds the file `read`.
+    async fn write_sealed<T: Serialize>(
+        &self,
+        path: &Path,
+        content: &T,
+        mut read: Option<UpdateVersion>,
+    ) -> Result<(), Error> {
+        let first = read.clone();
 
         // A recipient can get its slot between the look at the list and the write. So the
         // vault looks again after the write, and it writes the file again for a new list.
         loop {
             let recipients = self.recipients().await?;
-            let file = seal(&recipients, entry)?;
-            let is_again = read.is_some() && read != entry.file;
-            let written = match write(&self.storage, &path, file, read).await {
+            let file = seal(&recipients, content)?;
+            let is_again = read.is_some() && read != first;
+            let written = match write(&self.storage, path, file, read).await {
                 Err(Error::Changed) if is_again => return Ok(()),
                 written => written?,
             };
@@ -201,18 +260,31 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         self.read_all(&Path::from(FOLDER)).await
     }
 
-    pub async fn delete(&self, site: &str, id: &str) -> Result<(), Error> {
+    /// Deletes an entry: its file becomes the mark of the delete, so a copy from another
+    /// storage does not bring the entry back. `now` is the seconds since the Unix epoch. The
+    /// mark is never older than the entry, also when the clock of another server is ahead.
+    ///
+    /// When another writer changed the entry at the same moment, the vault reads it again and
+    /// deletes it then.
+    pub async fn delete(&self, site: &str, id: &str, now: u64) -> Result<(), Error> {
         let path = self.entry_path(site, id)?;
 
-        // A storage with the S3 API deletes a file that is not there without an error.
-        match self.storage.head(&path).await {
-            Ok(_) => {}
-            Err(object_store::Error::NotFound { .. }) => return Err(Error::NotFound),
-            Err(error) => return Err(error.into()),
-        }
-        self.storage.delete(&path).await?;
+        loop {
+            let opened = self.open_at(&path).await?;
+            if opened.head.deleted.is_some() {
+                return Err(Error::NotFound);
+            }
 
-        Ok(())
+            let mark = Mark {
+                id: id.to_owned(),
+                site: site.to_owned(),
+                deleted: now.max(opened.head.updated.unwrap_or_default()),
+            };
+            match self.write_sealed(&path, &mark, Some(opened.read)).await {
+                Err(Error::Changed) => continue,
+                deleted => return deleted,
+            }
+        }
     }
 
     /// Gives a recipient a slot in every file of the vault. A recipient is the text that
@@ -329,31 +401,49 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             if file.location == meta_path() {
                 continue;
             }
-            entries.push(self.read(&file.location).await?);
+
+            match self.read(&file.location).await {
+                Err(Error::NotFound) => continue,
+                entry => entries.push(entry?),
+            }
         }
 
         Ok(entries)
     }
 
+    /// Reads the entry at a path. A delete mark is no entry, and gives [`Error::NotFound`].
     async fn read(&self, path: &Path) -> Result<Entry<S>, Error> {
+        let opened = self.open_at(path).await?;
+        if opened.head.deleted.is_some() {
+            return Err(Error::NotFound);
+        }
+
+        let mut entry: Entry<S> = read_json(&opened.json)?;
+        entry.file = Some(opened.read);
+
+        Ok(entry)
+    }
+
+    /// Opens the file at the path of an entry: an entry or the mark of its delete.
+    async fn open_at(&self, path: &Path) -> Result<Opened, Error> {
         let result = match self.storage.get(path).await {
             Ok(result) => result,
             Err(object_store::Error::NotFound { .. }) => return Err(Error::NotFound),
             Err(error) => return Err(error.into()),
         };
         let read = version_of(&result.meta);
-        let mut entry: Entry<S> = unseal(&self.server_key, &result.bytes().await?)?;
-        entry.file = Some(read);
+        let json = Zeroizing::new(age::decrypt(&self.server_key, &result.bytes().await?)?);
+        let head: Head = read_json(&json)?;
 
         // Who can write to the storage can move a file. An entry counts only
         // at the path that its own site and id give.
-        let own_path = self.entry_path(&entry.site, &entry.id).ok();
+        let own_path = self.entry_path(&head.site, &head.id).ok();
         if own_path.as_ref() != Some(path) {
             let reason = format!("{path} holds the entry of another path");
             return Err(Error::InvalidFile(reason));
         }
 
-        Ok(entry)
+        Ok(Opened { head, json, read })
     }
 
     fn entry_path(&self, site: &str, id: &str) -> Result<Path, Error> {
@@ -473,7 +563,12 @@ pub(crate) fn unseal<T: DeserializeOwned>(
     // The JSON of a service key holds the server key, so it is wiped when it is dropped.
     let json = Zeroizing::new(age::decrypt(key, file)?);
 
-    let versioned: Versioned<T> = serde_json::from_slice(&json)?;
+    read_json(&json)
+}
+
+/// Reads the JSON of a file of the vault, of a version that the vault knows.
+fn read_json<T: DeserializeOwned>(json: &[u8]) -> Result<T, Error> {
+    let versioned: Versioned<T> = serde_json::from_slice(json)?;
     if versioned.version != VERSION {
         let reason = format!("version {} is not known", versioned.version);
         return Err(Error::InvalidFile(reason));

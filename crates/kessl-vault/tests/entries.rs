@@ -150,7 +150,10 @@ async fn a_deleted_entry_is_gone() {
         vault.put(&alice).await.unwrap();
         vault.put(&bob).await.unwrap();
 
-        vault.delete("example.com", &alice.id).await.unwrap();
+        vault
+            .delete("example.com", &alice.id, NOW + 60)
+            .await
+            .unwrap();
 
         let got = vault.get("example.com", &alice.id).await;
         assert!(matches!(got, Err(Error::NotFound)));
@@ -170,7 +173,7 @@ async fn an_entry_that_is_not_there_is_not_found() {
 
         let got = vault.get("example.com", other_id).await;
         let got_at_other_site = vault.get("bank.example", &entry.id).await;
-        let deleted = vault.delete("example.com", other_id).await;
+        let deleted = vault.delete("example.com", other_id, NOW).await;
 
         assert!(matches!(got, Err(Error::NotFound)));
         assert!(matches!(got_at_other_site, Err(Error::NotFound)));
@@ -191,7 +194,7 @@ async fn an_id_that_is_not_lowercase_hex_is_refused() {
 
             let put = vault.put(&entry).await;
             let got = vault.get("example.com", id).await;
-            let deleted = vault.delete("example.com", id).await;
+            let deleted = vault.delete("example.com", id, NOW).await;
 
             assert!(matches!(put, Err(Error::InvalidId)), "put {id:?}");
             assert!(matches!(got, Err(Error::InvalidId)), "get {id:?}");
@@ -419,7 +422,7 @@ async fn every_kind_goes_the_same_way_through_the_storage() {
         );
 
         for entry in &entries {
-            vault.delete("example.com", &entry.id).await.unwrap();
+            vault.delete("example.com", &entry.id, NOW).await.unwrap();
         }
         assert_eq!(vault.list_all().await.unwrap(), []);
     }
@@ -459,12 +462,16 @@ async fn the_secret_of_every_kind_has_the_json_of_the_contract() {
         for (secret, expected) in secret_of_every_kind().into_iter().zip(&expected) {
             let entry = Entry::new("example.com", "alice", secret, NOW);
             vault.put(&entry).await.unwrap();
-            let entry_path = entry_paths(&storage).await.remove(0);
+            let entry_path = entry_paths(&storage)
+                .await
+                .into_iter()
+                .find(|path| path.ends_with(&format!("/{}.age", entry.id)))
+                .unwrap();
 
             let opened = open_with_age(&storage, &entry_path, &recovery_key).await;
 
             assert_eq!(&opened["secret"], expected);
-            vault.delete("example.com", &entry.id).await.unwrap();
+            vault.delete("example.com", &entry.id, NOW).await.unwrap();
         }
     }
 }
@@ -565,7 +572,7 @@ async fn a_new_kind_needs_no_change_in_the_storage_code() {
         assert_eq!(vault.list("shop.example").await.unwrap(), entries);
         assert_eq!(vault.list_all().await.unwrap(), entries);
 
-        vault.delete("shop.example", &entry.id).await.unwrap();
+        vault.delete("shop.example", &entry.id, NOW).await.unwrap();
         assert_eq!(vault.list_all().await.unwrap(), []);
     }
 }

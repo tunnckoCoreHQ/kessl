@@ -300,7 +300,7 @@ The variable `KESSL_PIN` is for a machine that must start with no person there. 
 
 The server folder has the mode `0700`, and the three files in it have the mode `0600`: `server.key`, `client.token`, and `bridge.token`. A process that runs as the same user can read all three, so the bridge token limits what a leaked token gives, and not what such a process can do.
 
-**A copy of the storage.** It shows the file `vault/meta.age`, one folder for each site, one file for each entry, and one file for each service key. So it shows how many sites, entries, and service keys the vault has, the id of each entry, and the size of each file. The id of a passkey is its credential id. It shows no site name, no entry name, no kind, and no secret. The key of the site hash is in `meta.age`, which is encrypted as every other file.
+**A copy of the storage.** It shows the file `vault/meta.age`, one folder for each site, one file for each entry and for each deleted entry, and one file for each service key. So it shows how many sites, entries, and service keys the vault has and had, the id of each entry, and the size of each file. The id of a passkey is its credential id. It shows no site name, no entry name, no kind, and no secret. The key of the site hash is in `meta.age`, which is encrypted as every other file.
 
 **The socket.** The server listens on a Unix socket in the runtime folder of its user, which the login closes to every other user. So no other user of the machine sends a request to the server, and no other user puts a socket of their own in its place to take a token from a client. With `--listen`, the server listens on a TCP address too. Then every process that reaches that address can send a request, and TCP has no TLS yet.
 

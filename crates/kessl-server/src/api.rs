@@ -367,7 +367,7 @@ async fn delete_entry(
 ) -> Result<StatusCode, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
-    vault.delete(&site, &id).await?;
+    vault.delete(&site, &id, server.now()).await?;
     server.used_by(&bearer);
 
     Ok(StatusCode::NO_CONTENT)
