@@ -1,0 +1,24 @@
+name = "kessl"
+main = "build/index.js"
+compatibility_date = "2026-05-01"
+
+[build]
+command = "worker-build --release"
+
+[[r2_buckets]]
+binding = "VAULT"
+bucket_name = "kessl-vault"
+
+[[durable_objects.bindings]]
+name = "SERVER"
+class_name = "VaultServer"
+
+# A changed secret is a new deploy. The Durable Object takes it at once, and does not keep the
+# old secrets while requests keep it busy.
+[durable_objects.code_update_strategy]
+mode = "immediate"
+
+# The SQLite backend is the one that the Free plan of Workers has.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["VaultServer"]

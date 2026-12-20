@@ -4,8 +4,8 @@ name: CI
 #
 #   check    fmt and clippy on the workspace.
 #   test     every test. No test needs /dev/uhid or a TPM.
-#   wasm     the vault crate and the library of the server compile for
-#            WebAssembly. See docs/webassembly.md.
+#   wasm     the vault crate, the library of the server, and the Worker compile
+#            for WebAssembly. See docs/webassembly.md.
 #
 # A push to master runs four more jobs. They never run for a pull request or
 # for the merge queue. The last two wait for the three above. See the section
@@ -104,6 +104,7 @@ jobs:
       - run: cargo check -p kessl-vault --target wasm32-unknown-unknown
       - run: cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
       - run: cargo check -p kessl-server --lib --target wasm32-unknown-unknown
+      - run: cargo check -p kessl-worker --target wasm32-unknown-unknown
 
   plan:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
