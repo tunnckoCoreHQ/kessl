@@ -163,18 +163,35 @@ struct TokenCheck {
 }
 
 impl TokenCheck {
-    /// What a request needs: what the row of its route names, or `Needs::FULL` when no route
-    /// takes it.
-    fn needs(&self, method: &Method, path: &str) -> Needs {
+    /// What the row that takes a request needs, or `None` when no row takes it. `HEAD` is a
+    /// method of its own, so no row takes it.
+    fn row(&self, method: &Method, path: &str) -> Option<Needs> {
         self.routes
             .iter()
             .find(|(route_method, route_path, _)| route_method == method && fits(route_path, path))
-            .map_or(Needs::FULL, |(_, _, needs)| *needs)
+            .map(|(_, _, needs)| *needs)
+    }
+
+    /// The answer to a request that no row takes: `405` when a row has its path with another
+    /// method, else `404`.
+    fn no_route(&self, path: &str) -> ApiError {
+        match self
+            .routes
+            .iter()
+            .any(|(_, route_path, _)| fits(route_path, path))
+        {
+            true => ApiError::new(
+                ErrorCode::MethodNotAllowed,
+                "the route does not take this method",
+            ),
+            false => ApiError::new(ErrorCode::NotFound, "no such route"),
+        }
     }
 }
 
 /// True when the path of a request fits the path of a route. A segment `{name}` of the route
-/// fits any one segment of the request.
+/// fits any one segment of the request that is not empty, so a path with an empty segment fits
+/// no route.
 fn fits(route_path: &str, path: &str) -> bool {
     let (route_segments, segments) = (route_path.split('/'), path.split('/'));
 
@@ -182,7 +199,7 @@ fn fits(route_path: &str, path: &str) -> bool {
         && route_segments
             .zip(segments)
             .all(|(route_segment, segment)| {
-                route_segment == segment || route_segment.starts_with('{')
+                route_segment == segment || (route_segment.starts_with('{') && !segment.is_empty())
             })
 }
 
@@ -285,9 +302,9 @@ pub(crate) fn router(server: Server, via: Via) -> Router {
     let token = middleware::from_fn_with_state(check, require_token);
     let idle_lock = middleware::from_fn_with_state(server.clone(), lock_if_idle);
 
+    // The check of the token answers every request that no row takes, so the router sees only
+    // the requests of its routes.
     router
-        .fallback(no_such_route)
-        .method_not_allowed_fallback(no_such_method)
         .layer(token)
         .layer(idle_lock)
         // The last layer runs first, so every other layer and every handler can read the way.
@@ -308,16 +325,21 @@ async fn lock_if_idle(State(server): State<Server>, request: Request, next: Next
 /// route, as the route table names it. The route of the pairing reads no token, because a new
 /// client has none yet.
 ///
+/// A request that no row takes needs what a row that names no access needs, so only a client
+/// with the access `full` learns that a route or a method is not there.
+///
 /// The handler gets what the request sent as a `Bearer`.
 async fn require_token(
     State(check): State<TokenCheck>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let needs = check.needs(request.method(), request.uri().path());
-    if let Needs::NoToken = needs {
+    let path = request.uri().path().to_owned();
+    let row = check.row(request.method(), &path);
+    if let Some(Needs::NoToken) = row {
         return next.run(request).await;
     }
+    let needs = row.unwrap_or(Needs::FULL);
 
     let sent = request
         .headers()
@@ -348,20 +370,12 @@ async fn require_token(
         )
         .into_response();
     };
+    if row.is_none() {
+        return check.no_route(&path).into_response();
+    }
 
     request.extensions_mut().insert(bearer);
     next.run(request).await
-}
-
-async fn no_such_route() -> ApiError {
-    ApiError::new(ErrorCode::NotFound, "no such route")
-}
-
-async fn no_such_method() -> ApiError {
-    ApiError::new(
-        ErrorCode::MethodNotAllowed,
-        "the route does not take this method",
-    )
 }
 
 /// Says if the server is locked, and when a server with an idle lock locks itself. A request for

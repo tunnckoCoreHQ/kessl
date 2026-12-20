@@ -27,6 +27,8 @@ Every request but `POST /v1/pair` has the header `Authorization: Bearer <token>`
 
 Any other request gets `401` with `unauthorized`, such as a request with no token, with the token of a removed client or service key, or with a token that is not good for it. The server reads the client from the storage on each request, so a removed client stops at once.
 
+A request that no route takes gets `401` too, and only a client of the access `full` gets `404` or `405` for it. A path with an empty segment, such as `/v1/entries/example.com/` or `/v1/entries//00ff`, names no route, and no route takes the method `HEAD`.
+
 ## Routes
 
 | Request | Body | Answer |

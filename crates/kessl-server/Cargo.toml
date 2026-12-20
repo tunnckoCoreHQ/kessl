@@ -53,6 +53,7 @@ worker = { version = "0.8", features = ["http"] }
 
 [dev-dependencies]
 aws-lc-rs = "1.20"
+orckales-core = "0.1.1"
 soft-fido2-crypto = "0.21"
 soft-fido2-ctap = { version = "0.21", default-features = false }
 tempfile = "3"
