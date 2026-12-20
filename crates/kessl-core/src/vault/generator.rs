@@ -119,8 +119,14 @@ fn masked(mask: &str) -> Result<String, Error> {
     let every_set = [LOWERCASE, UPPERCASE, DIGITS, SYMBOLS].concat();
 
     let mut made = String::new();
+    let mut places = 0;
     let mut pattern = mask.chars();
     while let Some(character) = pattern.next() {
+        places += 1;
+        if places > MAX_LENGTH {
+            return Err(Error::InvalidRecipe("a mask makes 1024 characters at most"));
+        }
+
         if character != '?' {
             made.push(character);
             continue;

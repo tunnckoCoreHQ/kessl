@@ -158,6 +158,22 @@ fn a_mask_with_a_question_mark_before_no_set_is_refused() {
     assert!(refuses(json!({ "recipe": "mask", "mask": "?l?" })));
 }
 
+#[test]
+fn a_mask_makes_1024_characters_at_most() {
+    assert!(refuses(
+        json!({ "recipe": "mask", "mask": "?a".repeat(1025) })
+    ));
+    assert!(refuses(
+        json!({ "recipe": "mask", "mask": "x".repeat(1025) })
+    ));
+    assert_eq!(
+        make(json!({ "recipe": "mask", "mask": "?a".repeat(1024) }))
+            .chars()
+            .count(),
+        1024
+    );
+}
+
 /// The EFF long list has 7776 words, from `abacus` to `zoom`.
 #[test]
 fn a_phrase_has_words_of_the_eff_long_list() {
