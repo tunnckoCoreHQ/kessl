@@ -19,10 +19,6 @@ use crate::vault::{
     utils::{base64_bytes, is_lowercase_hex},
 };
 
-mod copy;
-
-pub use copy::Copied;
-
 const VERSION: u32 = 1;
 const FOLDER: &str = "vault";
 const META_FILE: &str = "meta.age";
@@ -83,41 +79,28 @@ pub struct Vault<S = Secret> {
     pub(crate) storage: Storage,
     pub(crate) server_key: age::pq::Identity,
     site_key: [u8; 32],
-    recipients: Mutex<Recipients>,
+    known_recipients: Mutex<KnownRecipients>,
     secrets: PhantomData<fn() -> S>,
 }
 
-/// The list of recipients, as `meta.age` held it when the vault looked last.
-struct Recipients {
+/// The recipients of the vault, as `meta.age` held them when the vault looked last.
+struct KnownRecipients {
+    /// The recipients in the order of their slots: the server key, then the recovery key.
     list: Arc<[age::pq::Recipient]>,
-    /// The `meta.age` that the list came from. Another one in the storage is a list that changed.
+    /// The `meta.age` that the list came from. Another one in the storage holds a new server key.
     file: UpdateVersion,
 }
 
-/// The mark that a deleted entry leaves at its path, so a copy from another storage does not
-/// bring the entry back.
-#[derive(Serialize, Deserialize)]
-struct Mark {
-    id: String,
-    site: String,
-    /// The seconds since the Unix epoch.
-    deleted: u64,
-}
-
 /// What a file at the path of an entry says of itself before its kind is read: where it
-/// belongs, and its time. A mark has `deleted`, and an entry has `updated`.
+/// belongs.
 #[derive(Deserialize)]
 struct Head {
     id: String,
     site: String,
-    deleted: Option<u64>,
-    updated: Option<u64>,
 }
 
-/// A file at the path of an entry, opened: its head, its JSON, and the name that the storage
-/// gave it.
+/// A file at the path of an entry, opened: its JSON, and the name that the storage gave it.
 struct Opened {
-    head: Head,
     json: Zeroizing<Vec<u8>>,
     read: UpdateVersion,
 }
@@ -126,7 +109,25 @@ struct Opened {
 struct Meta {
     #[serde(with = "base64_bytes")]
     site_key: [u8; 32],
-    recipients: Vec<String>,
+    recipients: Recipients,
+}
+
+/// The recipient of each key that has a slot in every file of the vault.
+#[derive(Serialize, Deserialize)]
+struct Recipients {
+    server_key: String,
+    recovery_key: String,
+}
+
+impl Recipients {
+    /// The recipients in the order of their slots: the server key, then the recovery key.
+    fn parse(&self) -> Result<Arc<[age::pq::Recipient]>, Error> {
+        [&self.server_key, &self.recovery_key]
+            .into_iter()
+            .map(|text| text.parse())
+            .collect::<Result<_, _>>()
+            .map_err(|reason: &str| Error::InvalidFile(reason.to_owned()))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -138,19 +139,22 @@ struct Versioned<T> {
 
 impl<S: Serialize + DeserializeOwned> Vault<S> {
     /// Makes a new vault in a storage that holds none. The server key and the
-    /// recovery key get the first two slots of every file.
+    /// recovery key get the two slots of every file.
     pub async fn create(
         storage: Storage,
         server_key: &KeyPair,
         recovery_key: &KeyPair,
     ) -> Result<Self, Error> {
-        let recipients = vec![server_key.0.to_public(), recovery_key.0.to_public()];
         let meta = Meta {
             site_key: rand::rng().random(),
-            recipients: recipients.iter().map(ToString::to_string).collect(),
+            recipients: Recipients {
+                server_key: server_key.recipient(),
+                recovery_key: recovery_key.recipient(),
+            },
         };
+        let list = meta.recipients.parse()?;
 
-        let file = seal(&recipients, &meta)?;
+        let file = seal(&list, &meta)?;
         let file = match write(&storage, &meta_path(), file, None).await {
             Err(Error::Exists) => return Err(Error::VaultExists),
             written => written?,
@@ -160,26 +164,20 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             storage,
             server_key: server_key.0.clone(),
             site_key: meta.site_key,
-            recipients: Mutex::new(Recipients {
-                list: recipients.into(),
-                file,
-            }),
+            known_recipients: Mutex::new(KnownRecipients { list, file }),
             secrets: PhantomData,
         })
     }
 
     /// Opens the vault of a storage with a server key that has a slot in it.
     pub async fn open(storage: Storage, server_key: &KeyPair) -> Result<Self, Error> {
-        let (meta, recipients) = match read_meta(&storage, &server_key.0).await {
-            Err(Error::Decrypt(age::DecryptError::NoMatchingKeys)) => return Err(Error::NoSlot),
-            read => read?,
-        };
+        let (meta, known) = read_meta(&storage, &server_key.0).await?;
 
         Ok(Self {
             storage,
             server_key: server_key.0.clone(),
             site_key: meta.site_key,
-            recipients: Mutex::new(recipients),
+            known_recipients: Mutex::new(known),
             secrets: PhantomData,
         })
     }
@@ -189,55 +187,12 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
     /// from: [`Error::Exists`] for a new entry, [`Error::Changed`] for a changed one.
     pub async fn put(&self, entry: &Entry<S>) -> Result<(), Error> {
         let path = self.entry_path(&entry.site, &entry.id)?;
+        let recipients = self.recipients().await?;
 
-        match self.write_sealed(&path, entry, entry.file.clone()).await {
-            Err(Error::Exists) if entry.file.is_none() => {}
-            written => return written,
-        }
+        let file = seal(&recipients, entry)?;
+        write(&self.storage, &path, file, entry.file.clone()).await?;
 
-        // The path holds a file. The mark of a deleted entry gives its place to a new entry,
-        // which must be later than the mark, so a copy keeps the entry.
-        loop {
-            let opened = self.open_at(&path).await?;
-            let Some(deleted) = opened.head.deleted else {
-                return Err(Error::Exists);
-            };
-
-            let mut later = serde_json::to_value(entry)?;
-            later["updated"] = entry.updated.max(deleted + 1).into();
-            match self.write_sealed(&path, &later, Some(opened.read)).await {
-                Err(Error::Changed) => continue,
-                written => return written,
-            }
-        }
-    }
-
-    /// Writes the file at the path of an entry for the list of recipients now, only when the
-    /// storage still holds the file `read`.
-    async fn write_sealed<T: Serialize>(
-        &self,
-        path: &Path,
-        content: &T,
-        mut read: Option<UpdateVersion>,
-    ) -> Result<(), Error> {
-        let first = read.clone();
-
-        // A recipient can get its slot between the look at the list and the write. So the
-        // vault looks again after the write, and it writes the file again for a new list.
-        loop {
-            let recipients = self.recipients().await?;
-            let file = seal(&recipients, content)?;
-            let is_again = read.is_some() && read != first;
-            let written = match write(&self.storage, path, file, read).await {
-                Err(Error::Changed) if is_again => return Ok(()),
-                written => written?,
-            };
-
-            if recipients == self.recipients().await? {
-                return Ok(());
-            }
-            read = Some(written);
-        }
+        Ok(())
     }
 
     pub async fn get(&self, site: &str, id: &str) -> Result<Entry<S>, Error> {
@@ -258,75 +213,25 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         self.read_all(&Path::from(FOLDER)).await
     }
 
-    /// Deletes an entry: its file becomes the mark of the delete, so a copy from another
-    /// storage does not bring the entry back. `now` is the seconds since the Unix epoch. The
-    /// mark is never older than the entry, also when the clock of another server is ahead.
-    ///
-    /// When another writer changed the entry at the same moment, the vault reads it again and
-    /// deletes it then.
-    pub async fn delete(&self, site: &str, id: &str, now: u64) -> Result<(), Error> {
+    // @lat: [[storage#The slots]]
+    /// Deletes an entry: it removes the file of the entry. A server key that lost its slot
+    /// deletes nothing, as it writes nothing.
+    pub async fn delete(&self, site: &str, id: &str) -> Result<(), Error> {
         let path = self.entry_path(site, id)?;
+        self.recipients().await?;
+        // The file must be an entry of this path that the server key opens.
+        self.open_at(&path).await?;
 
-        loop {
-            let opened = self.open_at(&path).await?;
-            if opened.head.deleted.is_some() {
-                return Err(Error::NotFound);
-            }
-
-            let mark = Mark {
-                id: id.to_owned(),
-                site: site.to_owned(),
-                deleted: now.max(opened.head.updated.unwrap_or_default()),
-            };
-            match self.write_sealed(&path, &mark, Some(opened.read)).await {
-                Err(Error::Changed) => continue,
-                deleted => return deleted,
-            }
+        match self.storage.delete(&path).await {
+            Ok(()) => Ok(()),
+            Err(object_store::Error::NotFound { .. }) => Err(Error::NotFound),
+            Err(error) => Err(error.into()),
         }
     }
 
-    // @lat: [[storage#The recipients]]
-    /// Gives a recipient a slot in every file of the vault. A recipient is the text that
-    /// [`KeyPair::recipient`] gives, such as the one of the server key of a second server.
-    pub async fn add_recipient(&self, recipient: &str) -> Result<(), Error> {
-        let recipient: age::pq::Recipient =
-            recipient.parse().map_err(|_| Error::InvalidRecipient)?;
-        let recipients = self.write_recipient(recipient).await?;
-
-        write_files_again(&self.storage, &self.server_key, &recipients, None).await?;
-
-        Ok(())
-    }
-
-    /// Writes `meta.age` with one more recipient in its list, and gives the new list. When
-    /// another command changes `meta.age` at the same moment, it reads the list again.
-    async fn write_recipient(
-        &self,
-        recipient: age::pq::Recipient,
-    ) -> Result<Vec<age::pq::Recipient>, Error> {
-        loop {
-            let (meta, known) = read_meta(&self.storage, &self.server_key).await?;
-            let mut recipients = known.list.to_vec();
-            if !recipients.contains(&recipient) {
-                recipients.push(recipient.clone());
-            }
-
-            let meta = Meta {
-                site_key: meta.site_key,
-                recipients: recipients.iter().map(ToString::to_string).collect(),
-            };
-            let file = seal(&recipients, &meta)?;
-            match write(&self.storage, &meta_path(), file, Some(known.file)).await {
-                Err(Error::Changed) => continue,
-                written => written?,
-            };
-
-            return Ok(recipients);
-        }
-    }
-
-    /// The list of recipients of the vault now. Another server can get a slot while this one
-    /// runs, so the vault looks at `meta.age` and reads it again when it changed.
+    // @lat: [[storage#The slots]]
+    /// The recipients of the vault now, in the order of their slots, or [`Error::NoSlot`] for a
+    /// server key that lost its slot.
     pub(crate) async fn recipients(&self) -> Result<Arc<[age::pq::Recipient]>, Error> {
         let stored = version_of(&self.storage.head(&meta_path()).await?);
         {
@@ -337,15 +242,15 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             }
         }
 
-        let (_, recipients) = read_meta(&self.storage, &self.server_key).await?;
-        let list = recipients.list.clone();
-        *self.known_recipients() = recipients;
+        let (_, known) = read_meta(&self.storage, &self.server_key).await?;
+        let list = known.list.clone();
+        *self.known_recipients() = known;
 
         Ok(list)
     }
 
-    fn known_recipients(&self) -> MutexGuard<'_, Recipients> {
-        self.recipients
+    fn known_recipients(&self) -> MutexGuard<'_, KnownRecipients> {
+        self.known_recipients
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -368,12 +273,9 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         Ok(entries)
     }
 
-    /// Reads the entry at a path. A delete mark is no entry, and gives [`Error::NotFound`].
+    /// Reads the entry at a path.
     async fn read(&self, path: &Path) -> Result<Entry<S>, Error> {
         let opened = self.open_at(path).await?;
-        if opened.head.deleted.is_some() {
-            return Err(Error::NotFound);
-        }
 
         let mut entry: Entry<S> = read_json(&opened.json)?;
         entry.file = Some(opened.read);
@@ -381,7 +283,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         Ok(entry)
     }
 
-    /// Opens the file at the path of an entry: an entry or the mark of its delete.
+    /// Opens the file at the path of an entry, before its kind is read.
     async fn open_at(&self, path: &Path) -> Result<Opened, Error> {
         let result = match self.storage.get(path).await {
             Ok(result) => result,
@@ -389,14 +291,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             Err(error) => return Err(error.into()),
         };
         let read = version_of(&result.meta);
-        let (head, json) = self.head_of(path, &result.bytes().await?)?;
-
-        Ok(Opened { head, json, read })
-    }
-
-    /// Opens a file at the path of an entry, and reads its head.
-    fn head_of(&self, path: &Path, file: &[u8]) -> Result<(Head, Zeroizing<Vec<u8>>), Error> {
-        let json = Zeroizing::new(age::decrypt(&self.server_key, file)?);
+        let json = Zeroizing::new(age::decrypt(&self.server_key, &result.bytes().await?)?);
         let head: Head = read_json(&json)?;
 
         // Who can write to the storage can move a file. An entry counts only
@@ -407,7 +302,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             return Err(Error::InvalidFile(reason));
         }
 
-        Ok((head, json))
+        Ok(Opened { json, read })
     }
 
     fn entry_path(&self, site: &str, id: &str) -> Result<Path, Error> {
@@ -429,54 +324,20 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
 }
 
 // @lat: [[storage#A new server key]]
-/// Gives one server a new server key: the new server key takes the slot of the old one in every
-/// file. The slots of the recovery key and of the other servers stay.
+/// Gives the vault a new server key: the new server key takes the slot of the old one in every
+/// file, and the slot of the recovery key stays.
 ///
-/// `opener` opens the vault: the recovery key, or the old server key itself. `old` is the
-/// recipient of the old server key. With none, the vault must have one server key, and that one
-/// is the old one.
+/// `opener` opens the vault: the recovery key, or the old server key itself.
 pub async fn replace_server_key(
     storage: &Storage,
     opener: &KeyPair,
-    old: Option<&str>,
     new: &KeyPair,
 ) -> Result<(), Error> {
     let recipients = loop {
-        let (mut meta, known) = match read_meta(storage, &opener.0).await {
-            Err(Error::Decrypt(age::DecryptError::NoMatchingKeys)) => return Err(Error::NoSlot),
-            read => read?,
-        };
+        let (mut meta, known) = read_meta(storage, &opener.0).await?;
 
-        // The recovery key is the second recipient of every vault, and every other one is a
-        // server.
-        let recovery_key = meta.recipients.get(1).cloned();
-        let server_keys: Vec<String> = meta
-            .recipients
-            .iter()
-            .filter(|recipient| Some(*recipient) != recovery_key.as_ref())
-            .cloned()
-            .collect();
-        let old = match (old, server_keys.as_slice()) {
-            (Some(old), _) if server_keys.iter().any(|server_key| server_key == old) => {
-                old.to_owned()
-            }
-            (Some(_), _) => return Err(Error::NoSlot),
-            (None, [only]) => only.clone(),
-            (None, _) => return Err(Error::WhichServerKey(server_keys)),
-        };
-        let opener_recipient = opener.recipient();
-        if Some(&opener_recipient) != recovery_key.as_ref() && opener_recipient != old {
-            return Err(Error::WrongRecoveryKey);
-        }
-
-        let slot = meta
-            .recipients
-            .iter()
-            .position(|recipient| *recipient == old)
-            .expect("the old server key is a recipient of the vault");
-        let mut recipients = known.list.to_vec();
-        recipients[slot] = new.0.to_public();
-        meta.recipients[slot] = new.recipient();
+        meta.recipients.server_key = new.recipient();
+        let recipients = meta.recipients.parse()?;
         let file = seal(&recipients, &meta)?;
         match write(storage, &meta_path(), file, Some(known.file)).await {
             Err(Error::Changed) => continue,
@@ -486,19 +347,18 @@ pub async fn replace_server_key(
         break recipients;
     };
 
-    while write_files_again(storage, &opener.0, &recipients, Some(&new.0)).await? > 0 {}
+    while write_files_again(storage, &opener.0, &recipients, &new.0).await? > 0 {}
 
     Ok(())
 }
 
-/// Writes every file but `meta.age` again for a list of recipients, with a key pair that has a
-/// slot in it. It skips a file that `done` opens already, and it gives the number of files that
-/// it wrote.
+/// Writes every file but `meta.age` again for the recipients, with a key pair that has a slot in
+/// it. It skips a file that `done` opens already, and it gives the number of files that it wrote.
 async fn write_files_again(
     storage: &Storage,
     key_pair: &age::pq::Identity,
     recipients: &[age::pq::Recipient],
-    done: Option<&age::pq::Identity>,
+    done: &age::pq::Identity,
 ) -> Result<usize, Error> {
     let files: Vec<ObjectMeta> = storage
         .list(Some(&Path::from(FOLDER)))
@@ -519,15 +379,15 @@ async fn write_files_again(
     Ok(written)
 }
 
-/// Writes one file again for a list of recipients, with a key pair that has a slot in it. It
-/// reads a file again that a server changed at the same moment, it leaves a file that is gone,
-/// and it leaves a file that `done` opens already. It says if it wrote the file.
+/// Writes one file again for the recipients, with a key pair that has a slot in it. It reads a
+/// file again that a server changed at the same moment, it leaves a file that is gone, and it
+/// leaves a file that `done` opens already. It says if it wrote the file.
 async fn seal_again(
     storage: &Storage,
     key_pair: &age::pq::Identity,
     path: &Path,
     recipients: &[age::pq::Recipient],
-    done: Option<&age::pq::Identity>,
+    done: &age::pq::Identity,
 ) -> Result<bool, Error> {
     loop {
         let result = match storage.get(path).await {
@@ -537,7 +397,7 @@ async fn seal_again(
         };
         let read = version_of(&result.meta);
         let old_file = result.bytes().await?;
-        if done.is_some_and(|done| opens(done, &old_file)) {
+        if opens(done, &old_file) {
             return Ok(false);
         }
         let content = age::decrypt(key_pair, &old_file)?;
@@ -567,27 +427,26 @@ fn meta_path() -> Path {
     Path::from_iter([FOLDER, META_FILE])
 }
 
-/// Reads `meta.age` with the slot of the server key.
+/// Reads `meta.age` with one of its slots: the server key or the recovery key. A key with no
+/// slot gets [`Error::NoSlot`].
 async fn read_meta(
     storage: &Storage,
-    server_key: &age::pq::Identity,
-) -> Result<(Meta, Recipients), Error> {
+    key: &age::pq::Identity,
+) -> Result<(Meta, KnownRecipients), Error> {
     let result = match storage.get(&meta_path()).await {
         Ok(result) => result,
         Err(object_store::Error::NotFound { .. }) => return Err(Error::NoVault),
         Err(error) => return Err(error.into()),
     };
     let file = version_of(&result.meta);
-    let meta: Meta = unseal(server_key, &result.bytes().await?)?;
+    let meta: Meta = match unseal(key, &result.bytes().await?) {
+        Err(Error::Decrypt(age::DecryptError::NoMatchingKeys)) => return Err(Error::NoSlot),
+        opened => opened?,
+    };
 
-    let list = meta
-        .recipients
-        .iter()
-        .map(|text| text.parse())
-        .collect::<Result<_, _>>()
-        .map_err(|reason: &str| Error::InvalidFile(reason.to_owned()))?;
+    let list = meta.recipients.parse()?;
 
-    Ok((meta, Recipients { list, file }))
+    Ok((meta, KnownRecipients { list, file }))
 }
 
 /// The name that a storage gives a file that it holds: its tag, and its version when the

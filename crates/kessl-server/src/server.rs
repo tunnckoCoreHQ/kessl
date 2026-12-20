@@ -88,13 +88,6 @@ pub struct Init {
     pub recovery_key: String,
 }
 
-/// What `join` makes for the host of a second server, and for the server that holds the vault.
-pub struct Joined {
-    pub sealed_server_key: Vec<u8>,
-    /// The recipient of the new server key. `Vault::add_recipient` gives it its slots.
-    pub recipient: String,
-}
-
 /// What `replace_server_key` makes for the host of the server.
 pub struct Replaced {
     pub sealed_server_key: Vec<u8>,
@@ -218,60 +211,27 @@ pub async fn init(
     })
 }
 
-/// Makes what a second server needs for a vault that another server holds: its own server key.
-/// It makes no vault and reads no storage. The second server takes the paired clients of the
-/// storage, so a client that paired with one server works with both.
-///
-/// The new server key opens no file yet. A server that holds the vault gives the recipient its
-/// slots with `Vault::add_recipient`. The PIN is as for [`init`].
-pub fn join(protection: &dyn KeyProtection, pin: Option<&str>) -> Result<Joined, Error> {
-    let server_key = KeyPair::generate();
-
-    let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
-
-    Ok(Joined {
-        sealed_server_key,
-        recipient: server_key.recipient(),
-    })
-}
-
-/// The key that opens the vault when a server gets a new server key. It is the only difference
-/// between a rotation and a recovery.
-pub enum Opener {
-    /// The server key of this server. The new server key takes its slot.
-    ServerKey(KeyPair),
-    /// The recovery key, and the recipient of the server key whose slot the new server key takes.
-    /// With no recipient, the vault must have one server key.
-    RecoveryKey {
-        key: KeyPair,
-        replaces: Option<String>,
-    },
-}
-
 // @lat: [[storage#A new server key]]
-/// Gives this server a new server key, in the slot of the old one in every file. The paired
+/// Gives the vault a new server key, in the slot of the old one in every file. `opener` opens the
+/// vault: the recovery key for a recovery, or the old server key for a rotation. The paired
 /// clients stay, because the storage keeps them.
 pub async fn replace_server_key(
     storage: Storage,
     protection: &dyn KeyProtection,
-    opener: Opener,
-    server_key: &KeyPair,
+    opener: &KeyPair,
     pin: Option<&str>,
 ) -> Result<Replaced, Error> {
-    let (opener, old) = match &opener {
-        Opener::ServerKey(key) => (key, Some(key.recipient())),
-        Opener::RecoveryKey { key, replaces } => (key, replaces.clone()),
-    };
+    let server_key = KeyPair::generate();
 
-    let sealed_server_key = seal_server_key(protection, server_key, pin)?;
-    kessl_core::vault::replace_server_key(&storage, opener, old.as_deref(), server_key).await?;
+    let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
+    kessl_core::vault::replace_server_key(&storage, opener, &server_key).await?;
 
     Ok(Replaced { sealed_server_key })
 }
 
 impl Server {
-    /// A locked server on a storage, with the sealed server key that `init` or `join` left for it.
-    /// The storage holds its paired clients beside the vault.
+    /// A locked server on a storage, with the sealed server key that `init` or
+    /// `replace_server_key` left for it. The storage holds its paired clients beside the vault.
     ///
     /// With a prompt, a locked server asks its user for the PIN when a request needs an entry.
     /// With none, it refuses the request. The prompt also confirms each new service key, and with

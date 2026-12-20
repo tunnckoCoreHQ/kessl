@@ -1,7 +1,6 @@
 //! The command `kessl server`: the server of a vault on this machine. Its commands make a vault,
-//! run the server, give a second server a slot, recover and rotate the server key, change the
-//! PIN, copy the vault, and manage the clients. The pieces of the machine are in the library of
-//! `kessl-server`, in `kessl_server::machine`.
+//! run the server, recover and rotate the server key, change the PIN, and manage the clients.
+//! The pieces of the machine are in the library of `kessl-server`, in `kessl_server::machine`.
 
 use std::error::Error;
 use std::io::{self, IsTerminal};
@@ -15,9 +14,9 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{Args, Subcommand};
 use kessl_core::settings::{Environment, Machine, Program, Setting};
-use kessl_core::vault::{KeyPair, Storage, Vault};
+use kessl_core::vault::{KeyPair, Storage};
 use kessl_server::machine::{self, Pinentry, ServerKeyFile, SystemClock, SystemdCreds};
-use kessl_server::{Client, ClientAccess, Clients, Opener, Prompt, Server};
+use kessl_server::{Client, ClientAccess, Clients, Prompt, Server};
 use qrcode::render::unicode::Dense1x2;
 use zeroize::Zeroizing;
 
@@ -73,38 +72,18 @@ enum Commands {
         #[arg(long, value_name = "PROGRAM")]
         pinentry: Option<String>,
     },
-    /// Make the server key of a second server, and print its recipient
-    ///
-    /// The command makes no vault. Give the recipient to the command `add-server` of a server
-    /// that holds the vault. The PIN of the new server key comes as `init` takes it.
-    #[command(after_help = kessl_core::settings::HELP)]
-    Join,
-    /// Give the server key of another server a slot in every file of the vault
-    ///
-    /// The PIN of this server comes from $KESSL_PIN, else from a prompt without echo.
-    #[command(after_help = kessl_core::settings::HELP)]
-    AddServer {
-        /// The recipient that the command `join` printed on the other server. Whoever changes
-        /// it on the way gets a slot in every file
-        recipient: String,
-    },
     /// Give this server a new server key, with the recovery key
     ///
     /// The recovery key comes from a standard input that is no terminal, else from a prompt
     /// without echo. The new PIN comes from $KESSL_NEW_PIN, else from a prompt without echo that
-    /// asks twice. The command prints the recipient of the new server key first. Stop the server
-    /// of this vault first.
+    /// asks twice. Stop the server of this vault first.
     #[command(after_help = kessl_core::settings::HELP)]
-    Recover {
-        /// The recipient of the server key to replace. A vault with one server key needs none
-        #[arg(long, value_name = "RECIPIENT")]
-        replace: Option<String>,
-    },
+    Recover,
     /// Give this server a new server key, with its current server key
     ///
     /// The PIN comes from $KESSL_PIN, else from a prompt without echo. The new PIN comes from
-    /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice. The command prints the
-    /// recipient of the new server key first. Stop the server of this vault first.
+    /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice. Stop the server of this
+    /// vault first.
     #[command(after_help = kessl_core::settings::HELP)]
     Rotate,
     /// Change the PIN of the vault
@@ -113,17 +92,6 @@ enum Commands {
     /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice.
     #[command(after_help = kessl_core::settings::HELP)]
     Pin,
-    /// Copy the files of the vault both ways between its storage and another storage
-    ///
-    /// Of two files of one entry, the one with the later time inside wins, and a delete mark
-    /// wins over an entry of the same time. The PIN of this server comes from $KESSL_PIN, else
-    /// from a prompt without echo.
-    #[command(after_help = kessl_core::settings::HELP)]
-    Copy {
-        /// The other storage, as a URL, such as s3://bucket/folder. A storage with the S3 API
-        /// takes its settings from the AWS_* variables
-        other: String,
-    },
     /// List the clients of the vault, or add or remove one
     ///
     /// With no command, it prints one line for each client: its id, its name, its access, and
@@ -245,12 +213,9 @@ pub fn main(command: Command) -> ExitCode {
                 lock_after,
                 pinentry,
             } => run(flags, lock_after, pinentry).await,
-            Commands::Join => join(flags),
-            Commands::AddServer { recipient } => add_server(flags, &recipient).await,
-            Commands::Recover { replace } => recover(flags, replace).await,
+            Commands::Recover => recover(flags).await,
             Commands::Rotate => rotate(flags).await,
             Commands::Pin => pin(flags),
-            Commands::Copy { other } => copy(flags, &other).await,
             Commands::Clients { command } => clients(flags, command).await,
         }
     });
@@ -490,65 +455,25 @@ async fn make_vault(
     Ok(pin)
 }
 
-fn join(flags: Flags) -> Result<(), Box<dyn Error>> {
-    let settings = flags.settings(Vec::new())?;
-    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    let server_key_file = ServerKeyFile::in_folder(&dir);
-    server_key_file.refuse_existing()?;
-
-    let pin = new_pin(
-        PIN_VARIABLE,
-        "no terminal to ask for a PIN: run `kessl server join` in a terminal",
-    )?;
-
-    server_key_file.make_folder()?;
-    let made = kessl_server::join(&SystemdCreds, Some(&pin))?;
-    server_key_file.make(&made.sealed_server_key)?;
-
-    println!("{}", made.recipient);
-    eprintln!("This is the recipient of the new server key. It opens no file yet.");
-    eprintln!("Give it to `kessl server add-server` on a server that holds the vault.");
-
-    Ok(())
-}
-
-async fn add_server(flags: Flags, recipient: &str) -> Result<(), Box<dyn Error>> {
-    let settings = flags.settings(Vec::new())?;
-    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    let storage = open_storage(&settings)?;
-    let server_key = open_server_key(&ServerKeyFile::in_folder(&dir))?;
-
-    let vault: Vault = Vault::open(storage, &server_key).await?;
-    vault.add_recipient(recipient.trim()).await?;
-
-    eprintln!("The recipient has a slot in every file of the vault.");
-
-    Ok(())
-}
-
-async fn recover(flags: Flags, replace: Option<String>) -> Result<(), Box<dyn Error>> {
+async fn recover(flags: Flags) -> Result<(), Box<dyn Error>> {
     let recovery_key = secret_from_input("Recovery key: ", "recovery key")?;
-    let opener = Opener::RecoveryKey {
-        key: KeyPair::from_text(recovery_key.trim())?,
-        replaces: replace.map(|recipient| recipient.trim().to_owned()),
-    };
+    let opener = KeyPair::from_text(recovery_key.trim())?;
 
-    replace_server_key(flags.settings(Vec::new())?, opener).await
+    replace_server_key(flags.settings(Vec::new())?, &opener).await
 }
 
 async fn rotate(flags: Flags) -> Result<(), Box<dyn Error>> {
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    let opener = Opener::ServerKey(open_server_key(&ServerKeyFile::in_folder(&dir))?);
+    let opener = open_server_key(&ServerKeyFile::in_folder(&dir))?;
 
-    replace_server_key(settings, opener).await
+    replace_server_key(settings, &opener).await
 }
 
-/// The work of `recover` and of `rotate`, which differ only in the key that opens the vault.
-///
-/// It prints the recipient of the new server key before the vault changes. A run that stops
-/// halfway leaves that recipient in the slot, and `recover --replace` with it finishes the work.
-async fn replace_server_key(settings: Machine, opener: Opener) -> Result<(), Box<dyn Error>> {
+/// The work of `recover` and of `rotate`, which differ only in the key that opens the vault. A
+/// run that stops halfway leaves every file open to the recovery key, and `recover` finishes the
+/// work.
+async fn replace_server_key(settings: Machine, opener: &KeyPair) -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     let server_key_file = ServerKeyFile::in_folder(&dir);
     let storage = open_storage(&settings)?;
@@ -557,16 +482,12 @@ async fn replace_server_key(settings: Machine, opener: Opener) -> Result<(), Box
         NEW_PIN_VARIABLE,
         "no terminal to ask for a new PIN: give it in $KESSL_NEW_PIN",
     )?;
-    let server_key = KeyPair::generate();
-    println!("{}", server_key.recipient());
 
     server_key_file.make_folder()?;
-    let made =
-        kessl_server::replace_server_key(storage, &SystemdCreds, opener, &server_key, Some(&pin))
-            .await?;
+    let made = kessl_server::replace_server_key(storage, &SystemdCreds, opener, Some(&pin)).await?;
     server_key_file.replace(&made.sealed_server_key)?;
 
-    eprintln!("This is the recipient of the new server key. The old server key opens no file.");
+    eprintln!("The server has a new server key, and the old one opens no file.");
     eprintln!("The paired clients stay, because the storage keeps them.");
     eprintln!("Start the server of the vault again, and make its service keys again.");
 
@@ -588,24 +509,6 @@ fn pin(flags: Flags) -> Result<(), Box<dyn Error>> {
 
     eprintln!("The vault has its new PIN.");
     eprintln!("A server that runs now takes the old PIN until it starts again.");
-
-    Ok(())
-}
-
-async fn copy(flags: Flags, other: &str) -> Result<(), Box<dyn Error>> {
-    let settings = flags.settings(Vec::new())?;
-    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    let storage = open_storage(&settings)?;
-    let other = kessl_core::vault::storage_from_url(other, std::env::vars())?;
-    let server_key = open_server_key(&ServerKeyFile::in_folder(&dir))?;
-
-    let vault: Vault = Vault::open(storage, &server_key).await?;
-    let copied = vault.copy_with(&other).await?;
-
-    eprintln!(
-        "Files that went to the other storage: {}. Files that came from it: {}.",
-        copied.to_other, copied.from_other
-    );
 
     Ok(())
 }

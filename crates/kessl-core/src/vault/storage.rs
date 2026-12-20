@@ -30,6 +30,7 @@ pub fn storage_from_url(
 
     #[cfg(unix)]
     if let ("file", Ok(path)) = (url.scheme(), url.to_file_path()) {
+        let files = Arc::new(files);
         return Ok(Arc::new(folder::Folder { files, path }));
     }
 
@@ -42,11 +43,12 @@ mod folder {
     use std::fs::{self, File, TryLockError};
     use std::future::poll_fn;
     use std::io;
-    use std::path::PathBuf;
+    use std::path::{self as fs_path, PathBuf};
+    use std::sync::Arc;
     use std::task::Poll;
     use std::time::Duration;
 
-    use futures_util::stream::BoxStream;
+    use futures_util::stream::{BoxStream, StreamExt, TryStreamExt};
     use object_store::path::Path;
     use object_store::prefix::PrefixStore;
     use object_store::{
@@ -59,29 +61,28 @@ mod folder {
     /// A local folder that writes a file only when it is still the one that the writer read.
     #[derive(Debug)]
     pub(super) struct Folder {
-        pub(super) files: PrefixStore<Box<dyn ObjectStore>>,
+        pub(super) files: Arc<PrefixStore<Box<dyn ObjectStore>>>,
         pub(super) path: PathBuf,
     }
 
-    impl Folder {
-        /// Takes the lock of the folder. The lock ends when the file that this gives is dropped.
-        ///
-        /// It asks again and again, and lets the other tasks of the thread run in between. A
-        /// wait that blocks the thread would stop the task that holds the lock on the same
-        /// thread.
-        async fn lock(&self) -> io::Result<File> {
-            fs::create_dir_all(&self.path)?;
-            let folder = File::open(&self.path)?;
+    /// Takes the lock of a folder. The lock ends when the file that this gives is dropped.
+    ///
+    /// It asks again and again, and lets the other tasks of the thread run in between. A wait
+    /// that blocks the thread would stop the task that holds the lock on the same thread.
+    async fn lock(path: &fs_path::Path) -> io::Result<File> {
+        fs::create_dir_all(path)?;
+        let folder = File::open(path)?;
 
-            loop {
-                match folder.try_lock() {
-                    Ok(()) => return Ok(folder),
-                    Err(TryLockError::WouldBlock) => yield_now().await,
-                    Err(TryLockError::Error(error)) => return Err(error),
-                }
+        loop {
+            match folder.try_lock() {
+                Ok(()) => return Ok(folder),
+                Err(TryLockError::WouldBlock) => yield_now().await,
+                Err(TryLockError::Error(error)) => return Err(error),
             }
         }
+    }
 
+    impl Folder {
         /// Gives a file that took the place of another a later time than the one before it.
         ///
         /// The tag of a file is its inode, its time, and its size. Two writes in one tick of
@@ -150,7 +151,7 @@ mod folder {
             payload: PutPayload,
             mut opts: PutOptions,
         ) -> Result<PutResult> {
-            let _lock = self.lock().await.map_err(failed)?;
+            let _lock = lock(&self.path).await.map_err(failed)?;
 
             let replaced = fs::metadata(self.path.join(location.as_ref())).ok();
             if let PutMode::Update(read) = &opts.mode {
@@ -198,7 +199,19 @@ mod folder {
             &self,
             locations: BoxStream<'static, Result<Path>>,
         ) -> BoxStream<'static, Result<Path>> {
-            self.files.delete_stream(locations)
+            let (files, path) = (self.files.clone(), self.path.clone());
+
+            locations
+                .and_then(move |location| {
+                    let (files, path) = (files.clone(), path.clone());
+                    async move {
+                        let _lock = lock(&path).await.map_err(failed)?;
+                        files.delete(&location).await?;
+
+                        Ok(location)
+                    }
+                })
+                .boxed()
         }
 
         fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {

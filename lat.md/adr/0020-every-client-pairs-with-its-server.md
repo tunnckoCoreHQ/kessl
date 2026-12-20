@@ -1,6 +1,6 @@
 # Every client pairs with its server
 
-Every client pairs with a server once and gets a client token of its own, with the access `full` or `sign`.
+Every client pairs with a server once and gets a client token of its own, with the access `full` or `sign`. Superseded in part by [[0027-a-vault-has-one-server|ADR-0027]].
 
 A server had two tokens in files of its own folder: the client token for the CLI, and the bridge token for the bridge of [[0008-the-bridge-has-a-token-of-its-own|ADR-0008]]. A client read its token from that folder, so it worked only on the machine of the server. Every client of a kind held the same token, so the user could stop one client only by stopping all of them. A phone, a browser extension, a client on another machine, and a server on Cloudflare Workers have no such folder.
 
@@ -13,3 +13,5 @@ We rejected one token for each kind of client, because it stops no single client
 The list is plain JSON, and no key protects it, because a locked server holds no key and still needs its clients. So whoever can write to the storage, such as the holder of the keys of an S3 bucket, can add a client and get what the HTTP API gives while the server is unlocked. Before, the tokens were in the folder of the server, apart from the storage. The entry files stay encrypted, and an added client still needs the address of the server.
 
 Each request reads the storage once more, because a removed client must stop at once, also when another process removed it. A new vault has no client. A host with no socket, such as a Worker, gives the pairing code of the first client when it makes the vault. A new server key from `recover` or `rotate` keeps the paired clients, because the storage keeps them, so a client goes on after a recovery on a new machine. The user removes a client whose client token leaked.
+
+Superseded in part by [[0027-a-vault-has-one-server|ADR-0027]]: a vault has one server, so no second server shares the list of clients. The list stays in the storage, because a Worker has no folder of its own and a locked server needs it.

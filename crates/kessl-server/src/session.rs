@@ -26,7 +26,7 @@ pub(crate) async fn answer(
     }
     for passkey in &answer.delete {
         vault
-            .delete(passkey.site(), &hex::encode(passkey.id()), now)
+            .delete(passkey.site(), &hex::encode(passkey.id()))
             .await?;
     }
 

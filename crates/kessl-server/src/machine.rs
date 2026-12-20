@@ -62,7 +62,7 @@ impl ServerKeyFile {
         }
     }
 
-    /// Whether the folder holds a server key: the one of a vault, or of a server that joined.
+    /// Whether the folder holds the server key of a vault.
     pub fn exists(&self) -> bool {
         self.path.exists()
     }
@@ -94,8 +94,7 @@ impl ServerKeyFile {
         DirBuilder::new().recursive(true).mode(0o700).create(folder)
     }
 
-    /// Writes the sealed server key of a new vault or of a server that joins. It refuses a file
-    /// that is there.
+    /// Writes the sealed server key of a new vault. It refuses a file that is there.
     pub fn make(&self, sealed_server_key: &[u8]) -> io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)

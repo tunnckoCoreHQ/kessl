@@ -23,7 +23,7 @@ impl KeyPair {
     }
 
     /// The recipient of the key pair: its public text, which starts with `age1pq1`. A vault
-    /// gives the key pair a slot in every file with [`crate::vault::Vault::add_recipient`].
+    /// seals every file to the recipients of its server key and of its recovery key.
     pub fn recipient(&self) -> String {
         self.0.to_public().to_string()
     }

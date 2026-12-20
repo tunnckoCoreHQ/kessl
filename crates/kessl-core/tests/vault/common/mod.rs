@@ -20,6 +20,12 @@ pub fn recipient(key_pair: &KeyPair) -> String {
     age_identity(key_pair).to_public().to_string()
 }
 
+/// The recipients of `meta.age` as JSON: the one of the server key and the one of the recovery
+/// key.
+pub fn meta_recipients(server_key: &KeyPair, recovery_key: &KeyPair) -> serde_json::Value {
+    serde_json::json!({"server_key": recipient(server_key), "recovery_key": recipient(recovery_key)})
+}
+
 /// Opens a file of the storage with one key pair through plain `age`.
 pub async fn open_with_age(storage: &Storage, path: &str, key_pair: &KeyPair) -> serde_json::Value {
     let file = read(storage, path).await;
@@ -110,22 +116,6 @@ pub fn interrupted(
         storage,
         other_writer: std::sync::Mutex::new(Some(Box::pin(other_writer))),
         gives_tags: true,
-        after: false,
-    })
-}
-
-/// A storage that runs the work of another writer once: right after the first write of a
-/// file that is not `meta.age`. So a test puts a change between a write of a vault and its
-/// next look at the storage.
-pub fn interrupted_after(
-    storage: Storage,
-    other_writer: impl Future<Output = ()> + Send + 'static,
-) -> Storage {
-    std::sync::Arc::new(interrupted::Interrupted {
-        storage,
-        other_writer: std::sync::Mutex::new(Some(Box::pin(other_writer))),
-        gives_tags: true,
-        after: true,
     })
 }
 
@@ -135,7 +125,6 @@ pub fn without_tags(storage: Storage) -> Storage {
         storage,
         other_writer: std::sync::Mutex::new(None),
         gives_tags: false,
-        after: false,
     })
 }
 
@@ -156,8 +145,6 @@ mod interrupted {
         pub storage: Storage,
         pub other_writer: Mutex<Option<BoxFuture<'static, ()>>>,
         pub gives_tags: bool,
-        /// The other writer runs after the write, and not before it.
-        pub after: bool,
     }
 
     impl fmt::Debug for Interrupted {
@@ -184,18 +171,11 @@ mod interrupted {
                 "vault/meta.age" => None,
                 _ => self.other_writer.lock().unwrap().take(),
             };
-            let (before, after) = match self.after {
-                true => (None, other_writer),
-                false => (other_writer, None),
-            };
-            if let Some(other_writer) = before {
+            if let Some(other_writer) = other_writer {
                 other_writer.await;
             }
 
             let mut written = self.storage.put_opts(location, payload, opts).await?;
-            if let Some(other_writer) = after {
-                other_writer.await;
-            }
             if !self.gives_tags {
                 written.e_tag = None;
             }

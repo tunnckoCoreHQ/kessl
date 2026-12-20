@@ -1,8 +1,0 @@
----
-cargo/kessl-cli: minor
-cargo/kessl-core: minor
-cargo/kessl-fido: minor
-cargo/kessl-server: minor
----
-
-A second server can hold the vault with its own server key: the command `kessl-server join` makes the key, and `kessl-server add-server` gives it a slot in every file.

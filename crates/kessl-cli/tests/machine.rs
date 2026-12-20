@@ -916,118 +916,6 @@ fn add_note(server: &Running, client_token: &str, name: &str) {
     assert_eq!(created.status(), 201);
 }
 
-#[test]
-fn join_makes_the_files_of_a_second_server_and_no_vault() {
-    let home = Home::new();
-
-    let join = home
-        .command("join")
-        .args(["--vault", "second"])
-        .output()
-        .unwrap();
-
-    let recipient = String::from_utf8(join.stdout).unwrap();
-    let dir = home.config().join("kessl/second");
-    assert!(
-        join.status.success(),
-        "{}",
-        String::from_utf8_lossy(&join.stderr)
-    );
-    assert!(recipient.starts_with("age1pq1"), "{recipient}");
-    assert!(recipient.ends_with('\n'), "{recipient}");
-    let files: Vec<_> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|file| file.unwrap().file_name())
-        .collect();
-    assert_eq!(files, ["server.key"], "join writes no token file");
-    let mode = fs::metadata(dir.join("server.key")).unwrap().permissions();
-    assert_eq!(mode.mode() & 0o777, 0o600);
-    assert!(!home.data().exists(), "join makes no vault");
-
-    let again = home
-        .command("join")
-        .args(["--vault", "second"])
-        .output()
-        .unwrap();
-    assert!(
-        !again.status.success(),
-        "a second join keeps the server key"
-    );
-}
-
-#[test]
-fn a_second_server_serves_the_vault_of_the_first_after_add_server() {
-    let home = Home::new();
-    home.init(&[]);
-    let store = format!("file://{}", home.data().join("kessl/default").display());
-    let first = home.run("default", &[]);
-    let first_token = pair(&first, ClientAccess::Full);
-    add_note(&first, &first_token, "before");
-
-    let join = home
-        .command("join")
-        .args(["--vault", "second"])
-        .output()
-        .unwrap();
-    let recipient = String::from_utf8(join.stdout).unwrap();
-    let no_slot = home
-        .command("run")
-        .args(["--vault", "second", "--store", &store])
-        .output()
-        .unwrap();
-    let reason = String::from_utf8_lossy(&no_slot.stderr);
-    assert!(!no_slot.status.success());
-    assert!(reason.contains("no slot"), "{reason}");
-
-    let added = home.command("add-server").arg(&recipient).output().unwrap();
-    assert!(
-        added.status.success(),
-        "{}",
-        String::from_utf8_lossy(&added.stderr)
-    );
-    add_note(&first, &first_token, "after");
-
-    let second = home.run("second", &["--store", &store]);
-    // The two servers keep their clients in the storage that they share, so a client of one is
-    // a client of the other.
-    let entries = entries_of_example_com(&second, &first_token);
-    assert!(entries.contains(r#""name":"before""#), "{entries}");
-    assert!(entries.contains(r#""name":"after""#), "{entries}");
-}
-
-#[test]
-fn add_server_needs_the_pin_of_its_server_and_a_text_that_is_a_recipient() {
-    let home = Home::new();
-    home.init(&[]);
-    let join = home
-        .command("join")
-        .args(["--vault", "second"])
-        .output()
-        .unwrap();
-    let recipient = String::from_utf8(join.stdout).unwrap();
-    let stopped = |command: &mut Command| {
-        let output = command.output().unwrap();
-        assert!(!output.status.success());
-
-        String::from_utf8(output.stderr).unwrap()
-    };
-
-    let wrong_pin = stopped(
-        home.command("add-server")
-            .arg(&recipient)
-            .env("KESSL_PIN", "4321"),
-    );
-    assert!(wrong_pin.contains("the PIN is wrong"), "{wrong_pin}");
-    let no_pin = stopped(
-        home.command("add-server")
-            .arg(&recipient)
-            .env_remove("KESSL_PIN"),
-    );
-    assert!(no_pin.contains("$KESSL_PIN"), "{no_pin}");
-    let no_recipient = stopped(home.command("add-server").arg("age1pq1notarecipient"));
-    assert!(no_recipient.contains("not a recipient"), "{no_recipient}");
-}
-
 /// A pinentry program of a test, in a folder of its own. It writes its process id to the file
 /// `runs` and each command that it gets to the file `commands`. It answers `GETPIN` with the
 /// lines that the test gives for that run, and it waits for them.
@@ -1580,8 +1468,7 @@ fn recover_makes_a_vault_usable_in_a_folder_with_no_server_key() {
     );
 
     assert!(recover.status.success(), "{}", error_of(&recover));
-    let recipient = String::from_utf8(recover.stdout).unwrap();
-    assert!(recipient.starts_with("age1pq1"), "{recipient}");
+    assert_eq!(String::from_utf8_lossy(&recover.stdout), "");
     assert_eq!(mode_of(&new_dir), 0o700);
     assert_eq!(mode_of(&new_dir.join("server.key")), 0o600);
     assert!(!new_dir.join("client.token").exists());
@@ -1617,7 +1504,7 @@ fn rotate_replaces_the_server_key_and_the_old_one_opens_nothing_and_the_clients_
     let rotate = run_with_input(home.command("rotate").env("KESSL_NEW_PIN", "a new pin"), "");
 
     assert!(rotate.status.success(), "{}", error_of(&rotate));
-    assert!(rotate.stdout.starts_with(b"age1pq1"));
+    assert_eq!(String::from_utf8_lossy(&rotate.stdout), "");
     assert_ne!(fs::read(dir.join("server.key")).unwrap(), old_server_key);
     assert!(!dir.join("server.key.new").exists());
 
@@ -1635,49 +1522,42 @@ fn rotate_replaces_the_server_key_and_the_old_one_opens_nothing_and_the_clients_
     );
 }
 
+/// A vault has one server, so no command gives a second server a slot or copies the vault.
 #[test]
-fn rotate_and_recover_keep_the_slot_of_a_second_server() {
+fn the_server_has_no_command_for_a_second_server() {
     let home = Home::new();
     let recovery_key = home.init(&[]);
-    let store = format!("file://{}", home.data().join("kessl/default").display());
-    let join = home
-        .command("join")
-        .args(["--vault", "second"])
-        .output()
-        .unwrap();
-    let second = String::from_utf8(join.stdout).unwrap();
-    let added = home.command("add-server").arg(&second).output().unwrap();
-    assert!(added.status.success(), "{}", error_of(&added));
+    let recipient = KeyPair::generate().recipient();
+    let other_store = format!("file://{}", home.folder.path().join("other").display());
 
-    let rotate = run_with_input(home.command("rotate").env("KESSL_NEW_PIN", PIN), "");
-    assert!(rotate.status.success(), "{}", error_of(&rotate));
-    let which_one = run_with_input(
-        home.command("recover")
-            .args(["--vault", "second", "--store", &store])
-            .env("KESSL_NEW_PIN", PIN),
-        &recovery_key,
-    );
-    assert!(
-        error_of(&which_one).contains("more than one server key"),
-        "{}",
-        error_of(&which_one)
-    );
-    let recover = run_with_input(
-        home.command("recover")
-            .args(["--vault", "second", "--store", &store])
-            .args(["--replace", second.trim()])
-            .env("KESSL_NEW_PIN", PIN),
-        &recovery_key,
-    );
-    assert!(recover.status.success(), "{}", error_of(&recover));
+    for (command, args, reason) in [
+        ("join", vec![], "unrecognized subcommand 'join'"),
+        (
+            "add-server",
+            vec![recipient.as_str()],
+            "unrecognized subcommand 'add-server'",
+        ),
+        (
+            "copy",
+            vec![other_store.as_str()],
+            "unrecognized subcommand 'copy'",
+        ),
+        (
+            "recover",
+            vec!["--replace", recipient.as_str()],
+            "unexpected argument '--replace'",
+        ),
+    ] {
+        let refused = run_with_input(home.command(command).args(&args), &recovery_key);
 
-    let first = home.run("default", &[]);
-    let token = pair(&first, ClientAccess::Full);
-    add_note(&first, &token, "alice");
-    drop(first);
-    let second = home.run("second", &["--store", &store]);
-    let entries = entries_of_example_com(&second, &token);
-    assert!(entries.contains(r#""name":"alice""#), "{entries}");
+        assert!(!refused.status.success(), "{command}");
+        assert!(
+            error_of(&refused).contains(reason),
+            "{command}: {}",
+            error_of(&refused)
+        );
+    }
+    assert!(!home.folder.path().join("other").exists());
 }
 
 #[test]
@@ -1772,51 +1652,4 @@ fn pin_changes_nothing_without_the_pin_and_a_new_one() {
     }
     assert_eq!(fs::read(&file).unwrap(), before);
     assert!(!file.with_file_name("server.key.new").exists());
-}
-
-/// The two servers of the user: one on the storage of this machine, and one on another storage.
-/// The command `copy` makes the two storages hold the same files, both ways.
-#[test]
-fn two_servers_on_two_storages_see_the_entries_of_each_other_after_a_copy() {
-    let home = Home::new();
-    home.init(&[]);
-    let other_store = format!("file://{}", home.folder.path().join("other").display());
-    let join = home
-        .command("join")
-        .args(["--vault", "second"])
-        .output()
-        .unwrap();
-    let recipient = String::from_utf8(join.stdout).unwrap();
-    let added = home.command("add-server").arg(&recipient).output().unwrap();
-    assert!(added.status.success());
-    let first = home.run("default", &[]);
-    let first_token = pair(&first, ClientAccess::Full);
-    add_note(&first, &first_token, "of the first");
-
-    let copy = || {
-        let copied = home.command("copy").arg(&other_store).output().unwrap();
-        let report = String::from_utf8(copied.stderr).unwrap();
-        assert!(copied.status.success(), "{report}");
-
-        report
-    };
-    let first_copy = copy();
-    let second = home.run("second", &["--store", &other_store]);
-    // A copy takes the files of the vault and no client, so each storage has its own clients.
-    let second_token = pair(&second, ClientAccess::Full);
-    let of_second = entries_of_example_com(&second, &second_token);
-    add_note(&second, &second_token, "of the second");
-    let second_copy = copy();
-
-    let of_first = entries_of_example_com(&first, &first_token);
-    assert!(
-        first_copy.contains("went to the other storage: 1."),
-        "{first_copy}"
-    );
-    assert!(
-        of_second.contains(r#""name":"of the first""#),
-        "{of_second}"
-    );
-    assert!(second_copy.contains("came from it: 1."), "{second_copy}");
-    assert!(of_first.contains(r#""name":"of the second""#), "{of_first}");
 }

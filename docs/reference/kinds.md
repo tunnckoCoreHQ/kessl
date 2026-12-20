@@ -18,7 +18,7 @@ The kind of an entry says what its secret holds and what the server does with it
 
 - A code has from 6 to 8 digits, and its `algorithm` is `sha1`, `sha256`, or `sha512`. The key can be in lowercase, in groups with spaces, or with padding.
 - A derived key comes from HKDF with SHA-256 over the seed, with no salt and with the context as the info. It has 8160 bytes at most. The same seed and the same context always give the same key.
-- Two servers on one storage never give the code of one `hotp` counter twice.
+- The server never gives the code of one `hotp` counter twice.
 
 ## Recipes
 

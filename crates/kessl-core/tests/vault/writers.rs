@@ -1,14 +1,15 @@
-//! Two writers on one storage: a write of one of them is never lost with no error.
+//! Two writers on one storage, such as the server and a command beside it: a write of one of
+//! them is never lost with no error.
 
 use crate::common;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use common::{interrupted, interrupted_after, storages};
+use common::{interrupted, storages};
 use futures_util::future::join_all;
 use kessl_core::vault::{
-    Algorithm, Entry, Error, KeyPair, Secret, Storage, Vault, storage_from_url,
+    Algorithm, Entry, Error, KeyPair, Secret, Storage, Vault, replace_server_key, storage_from_url,
 };
 use tempfile::TempDir;
 
@@ -102,10 +103,10 @@ async fn an_entry_that_another_writer_changed_is_not_written() {
     }
 }
 
-/// Another server takes a code of the entry after this server read the counter, and before
-/// the new counter of this server is in the storage.
+/// Another writer takes a code of the entry after this one read the counter, and before the new
+/// counter of this one is in the storage.
 #[tokio::test]
-async fn two_servers_that_take_a_code_of_one_hotp_entry_at_once_get_two_codes() {
+async fn two_writers_that_take_a_code_of_one_hotp_entry_at_once_get_two_codes() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
@@ -139,11 +140,11 @@ async fn two_servers_that_take_a_code_of_one_hotp_entry_at_once_get_two_codes() 
     }
 }
 
-/// Each vault has a storage of its own on the folder, as each process has. So only the lock
-/// of the folder keeps their writes apart.
+/// Each vault has a storage of its own on the folder, as each process has, such as the server and
+/// a command beside it. So only the lock of the folder keeps their writes apart.
 #[tokio::test]
-async fn many_servers_on_one_folder_give_each_code_of_a_hotp_entry_once() {
-    const SERVERS: usize = 6;
+async fn many_writers_on_one_folder_give_each_code_of_a_hotp_entry_once() {
+    const WRITERS: usize = 6;
     const CODES_OF_EACH: usize = 5;
 
     let folder = TempDir::new().unwrap();
@@ -159,103 +160,76 @@ async fn many_servers_on_one_folder_give_each_code_of_a_hotp_entry_once() {
     let entry = hotp();
     first.put(&entry).await.unwrap();
 
-    let mut servers = Vec::new();
-    for _ in 0..SERVERS {
-        servers.push(open(&storage_from_url(&url, []).unwrap(), &server_key).await);
+    let mut writers = Vec::new();
+    for _ in 0..WRITERS {
+        writers.push(open(&storage_from_url(&url, []).unwrap(), &server_key).await);
     }
-    let codes_of = |server: Vault| {
+    let codes_of = |writer: Vault| {
         let id = entry.id.clone();
         async move {
             let mut codes = Vec::new();
             for _ in 0..CODES_OF_EACH {
-                codes.push(server.code("example.com", &id, NOW).await.unwrap());
+                codes.push(writer.code("example.com", &id, NOW).await.unwrap());
             }
 
             codes
         }
     };
-    let codes: Vec<String> = join_all(servers.into_iter().map(codes_of))
+    let codes: Vec<String> = join_all(writers.into_iter().map(codes_of))
         .await
         .into_iter()
         .flatten()
         .collect();
 
     let different: HashSet<&String> = codes.iter().collect();
-    assert_eq!(codes.len(), SERVERS * CODES_OF_EACH);
+    assert_eq!(codes.len(), WRITERS * CODES_OF_EACH);
     assert_eq!(different.len(), codes.len(), "{codes:?}");
     assert_eq!(
         counter_of(&first, &entry).await,
-        (SERVERS * CODES_OF_EACH) as u64
+        (WRITERS * CODES_OF_EACH) as u64
     );
 }
 
-/// The command gives a recipient its slots while a server changes an entry. The change of the
-/// server stays, and the recipient opens it.
+/// A command gives the vault a new server key. Another writer with a slot changes an entry after
+/// the command read the file of the entry, and before the command writes it again. The change of
+/// the other writer stays, and the new server key opens it.
 #[tokio::test]
-async fn a_change_of_a_server_during_add_recipient_is_not_lost() {
+async fn a_change_during_a_new_server_key_is_not_lost() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
-        let server_key = KeyPair::generate();
-        let second_key = KeyPair::generate();
-        let _: Vault = Vault::create(storage.clone(), &server_key, &KeyPair::generate())
+        let old_key = KeyPair::generate();
+        let recovery_key = KeyPair::generate();
+        let new_key = KeyPair::generate();
+        let vault: Vault = Vault::create(storage.clone(), &old_key, &recovery_key)
             .await
             .unwrap();
-        let server = Arc::new(open(&storage, &server_key).await);
-        let new = note("a note");
-        server.put(&new).await.unwrap();
-        let server_changes_the_entry = {
-            let (server, id) = (server.clone(), new.id.clone());
+        let entry = note("a note");
+        vault.put(&entry).await.unwrap();
+        let other_changes_the_entry = {
+            let (storage, recovery_key, id) = (
+                storage.clone(),
+                KeyPair::from_text(&recovery_key.to_text()).unwrap(),
+                entry.id.clone(),
+            );
             async move {
-                let mut entry = server.get("example.com", &id).await.unwrap();
+                let other = open(&storage, &recovery_key).await;
+                let mut entry = other.get("example.com", &id).await.unwrap();
                 entry.name = "changed during the command".to_owned();
-                server.put(&entry).await.unwrap();
+                other.put(&entry).await.unwrap();
             }
         };
-        let command = open(
-            &interrupted(storage.clone(), server_changes_the_entry),
-            &server_key,
+
+        replace_server_key(
+            &interrupted(storage.clone(), other_changes_the_entry),
+            &old_key,
+            &new_key,
         )
-        .await;
+        .await
+        .unwrap();
 
-        command
-            .add_recipient(&second_key.recipient())
-            .await
-            .unwrap();
-
-        let second = open(&storage, &second_key).await;
-        let entries = second.list_all().await.unwrap();
+        let entries = open(&storage, &new_key).await.list_all().await.unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "changed during the command");
     }
-}
-
-/// The command writes the file of a new entry again for its new list after the first write of
-/// the server, and before the server looks at the list again. The server reports no error for
-/// the entry that it stored.
-#[tokio::test]
-async fn a_new_entry_that_add_recipient_writes_again_during_the_put_is_stored_with_no_error() {
-    let storage = storage_from_url("memory:///", []).unwrap();
-    let server_key = KeyPair::generate();
-    let second_key = KeyPair::generate();
-    let _: Vault = Vault::create(storage.clone(), &server_key, &KeyPair::generate())
-        .await
-        .unwrap();
-    let command = Arc::new(open(&storage, &server_key).await);
-    let second_recipient = second_key.recipient();
-    let add_after_the_write = {
-        let command = command.clone();
-        async move { command.add_recipient(&second_recipient).await.unwrap() }
-    };
-    let server = open(
-        &interrupted_after(storage.clone(), add_after_the_write),
-        &server_key,
-    )
-    .await;
-    let entry = note("written during the command");
-
-    server.put(&entry).await.unwrap();
-
-    let second = open(&storage, &second_key).await;
-    assert_eq!(second.list_all().await.unwrap(), [entry]);
 }
