@@ -131,8 +131,8 @@ impl Callbacks {
     }
 }
 
-// An unlocked server answers without asking, so user presence and user verification are always
-// given. See `docs/adr/0003-an-unlocked-server-answers-without-asking.md`.
+// @lat: [[0003-an-unlocked-server-answers-without-asking]]
+// An unlocked server answers without asking: user presence and user verification are given.
 impl UserInteractionCallbacks for Callbacks {
     fn request_up(&self, _: &str, _: Option<&str>, _: &str) -> Result<UpResult, StatusCode> {
         Ok(UpResult::Accepted)
@@ -319,7 +319,8 @@ fn is_login_with_presence(request: &[u8]) -> bool {
     })
 }
 
-/// What a browser sees of the security key. See `docs/architecture.md`.
+// @lat: [[architecture#Contracts#What a browser sees]]
+/// What a browser sees of the security key.
 fn config() -> AuthenticatorConfig {
     let options = AuthenticatorOptions {
         rk: true,
@@ -340,6 +341,7 @@ fn config() -> AuthenticatorConfig {
     config
 }
 
+// @lat: [[architecture#Key abstractions#The security key]]
 /// The security key that a browser sees, between two requests.
 ///
 /// It holds what must outlive one request: the key agreement of `hmac-secret`, and the passkeys

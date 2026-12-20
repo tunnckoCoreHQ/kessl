@@ -1,6 +1,6 @@
 # Settings
 
-This page gives every setting of the three programs: the server `kessl-server`, the bridge `kessl bridge`, and the client `kessl`. It gives the names of each setting, the places that give its value, and the order of those places. The module `settings` of `kessl-core`, in `crates/kessl-core/src/settings.rs`, owns the names and the order, and the three programs take their settings through it. The program name of the bridge is `kessl-bridge`, and `kessl settings` prints that name. See [ADR-0021](adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md).
+This page gives every setting of the three programs: the server `kessl-server`, the bridge `kessl bridge`, and the client `kessl`. It gives the names of each setting, the places that give its value, and the order of those places. The module `settings` of `kessl-core`, in `crates/kessl-core/src/settings.rs`, owns the names and the order, and the three programs take their settings through it. The program name of the bridge is `kessl-bridge`, and `kessl settings` prints that name. See [ADR-0021](../lat.md/adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md).
 
 ## The four places
 
@@ -32,7 +32,7 @@ The enum `Setting` in `crates/kessl-core/src/settings/setting.rs` is this table:
 - The value of a setting is text. Each program reads the text as what it needs with `Value::parse`, and an error names the place that gave the text.
 - `vault` and `dir` find the config file, so the config file cannot give them.
 - The value of `server` loses a `/` at its end, because the bridge and the client add a path to it.
-- The function `Machine::socket` gives the socket of the vault, for the server and for the default of `server`. Without `XDG_RUNTIME_DIR`, or with an empty one, it gives `Error::NoRuntimeDir`, and `server` has no default. With no value, `listen` gives `Error::OnlySocket`, which the server reads as "the socket alone". See [ADR-0014](adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
+- The function `Machine::socket` gives the socket of the vault, for the server and for the default of `server`. Without `XDG_RUNTIME_DIR`, or with an empty one, it gives `Error::NoRuntimeDir`, and `server` has no default. With no value, `listen` gives `Error::OnlySocket`, which the server reads as "the socket alone". See [ADR-0014](../lat.md/adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
 - A variable of kessl or of a home folder that is no UTF-8 text stops the program.
 - A flag that says what one command does is no setting: `--json`, and the flags of `add`, `set`, `gen`, and `derive`.
 
@@ -62,7 +62,7 @@ A secret is never a setting, so no key of the config file holds one. Each secret
 | The client token of the bridge | None | The file that `bridge-token-file` names, else the pairing |
 | A service key | `KESSL_SERVICE_KEY` | None. The agent keeps it where it chooses. |
 
-The client takes the client token from the file of the flag `--client-token-file`, then from `KESSL_TOKEN`, then from the file that the setting `client-token-file` names, then from its pairing. A service key in `KESSL_SERVICE_KEY` wins over all of them. The pairing of a client is in `$XDG_CONFIG_HOME/kessl-client/<vault>/`, apart from the folder of the vault, and the page [architecture.md](architecture.md#the-pairing-of-a-client) gives it. With no flag, no variable, and no config file for `server`, the address of the pairing wins over the socket, and `kessl settings` names the pairing as the place: `the pairing <file>`.
+The client takes the client token from the file of the flag `--client-token-file`, then from `KESSL_TOKEN`, then from the file that the setting `client-token-file` names, then from its pairing. A service key in `KESSL_SERVICE_KEY` wins over all of them. The pairing of a client is in `$XDG_CONFIG_HOME/kessl-client/<vault>/`, apart from the folder of the vault, and the page [architecture.md](../lat.md/architecture.md#the-pairing-of-a-client) gives it. With no flag, no variable, and no config file for `server`, the address of the pairing wins over the socket, and `kessl settings` names the pairing as the place: `the pairing <file>`.
 
 ## The command `kessl settings`
 

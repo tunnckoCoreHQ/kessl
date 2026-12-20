@@ -2,6 +2,7 @@
 
 use std::io;
 
+// @lat: [[architecture#Key abstractions#The key protection]]
 /// The key protection of a host.
 ///
 /// The server keeps only the sealed bytes while it is locked. A host gives its own protection,

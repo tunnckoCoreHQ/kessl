@@ -2,8 +2,9 @@
 //!
 //! A service key is a key pair. Its file holds the server key, with a slot for the service key
 //! and a slot for every recipient of the vault. So the service key alone opens the vault, and an
-//! open vault lists the service keys without them. The page `docs/architecture.md` gives the
-//! layout and the file format.
+//! open vault lists the service keys without them.
+
+// @lat: [[architecture#Storage#The file of a service key]]
 
 use age::secrecy::ExposeSecret;
 use futures_util::TryStreamExt;

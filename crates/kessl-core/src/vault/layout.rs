@@ -184,16 +184,9 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         })
     }
 
+    // @lat: [[architecture#Storage#Two writers]]
     /// Writes the file of an entry, only when the storage still holds what the entry was read
-    /// from, so the write of another server is never lost with no error.
-    ///
-    /// A new entry needs a path with no file or with a delete mark, else it gives
-    /// [`Error::Exists`]. An entry that the vault gave needs its file as it was, else it gives
-    /// [`Error::Changed`]. Then the caller reads the entry again and repeats its change.
-    ///
-    /// When the list of recipients changes during the write, the vault writes the file again
-    /// for the new list. When another writer changed the file before that second write, the
-    /// first write already landed, and the change of the other writer is the later one.
+    /// from: [`Error::Exists`] for a new entry, [`Error::Changed`] for a changed one.
     pub async fn put(&self, entry: &Entry<S>) -> Result<(), Error> {
         let path = self.entry_path(&entry.site, &entry.id)?;
 
@@ -292,13 +285,9 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         }
     }
 
+    // @lat: [[architecture#Storage#The recipients]]
     /// Gives a recipient a slot in every file of the vault. A recipient is the text that
     /// [`KeyPair::recipient`] gives, such as the one of the server key of a second server.
-    ///
-    /// The vault writes `meta.age` with the recipient in its list, and then every file again
-    /// for that list. `meta.age` is the first file, so a server that runs writes each file for
-    /// the new list from then on. A run that stops halfway leaves files that the recipient
-    /// cannot open, and a second run finishes the work.
     pub async fn add_recipient(&self, recipient: &str) -> Result<(), Error> {
         let recipient: age::pq::Recipient =
             recipient.parse().map_err(|_| Error::InvalidRecipient)?;
@@ -439,21 +428,13 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
     }
 }
 
+// @lat: [[architecture#Several servers#A new server key]]
 /// Gives one server a new server key: the new server key takes the slot of the old one in every
 /// file. The slots of the recovery key and of the other servers stay.
 ///
 /// `opener` opens the vault: the recovery key, or the old server key itself. `old` is the
 /// recipient of the old server key. With none, the vault must have one server key, and that one
 /// is the old one.
-///
-/// `meta.age` is the first file, as for a new recipient. From then on, a server that runs writes
-/// each file for the new list, and the old server key reads no list. Then the vault writes again
-/// every file that the new server key does not open, and it looks again until it finds none. So a
-/// server that runs with the old server key and writes once more leaves no file behind.
-///
-/// A run that stops halfway leaves every file open to the recovery key and to the other servers.
-/// A second run finishes the work: its `old` is the recipient of the new server key of the run
-/// that stopped.
 pub async fn replace_server_key(
     storage: &Storage,
     opener: &KeyPair,

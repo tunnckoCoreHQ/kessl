@@ -16,6 +16,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::runtime::Handle;
 use zeroize::Zeroizing;
 
+// @lat: [[architecture#Key abstractions#The prompt]]
 /// A pinentry program, and the vault whose PIN it asks for.
 pub struct Pinentry {
     program: PathBuf,

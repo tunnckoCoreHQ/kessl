@@ -8,15 +8,18 @@ name: CI
 #   test     every test. No test needs /dev/uhid or a TPM.
 #   wasm     the crate kessl-core and the library of the server compile for
 #            WebAssembly. On that target, the library of the server holds the
-#            Worker, and clippy checks it. See docs/webassembly.md.
+#            Worker, and clippy checks it. See lat.md/webassembly.md.
+#   lat      the knowledge base in lat.md: every wiki link, every `@lat:`
+#            comment in the code, and every section, with `lat-core check`.
 #
 # The workflow release.yml calls this one on a push to master, so a release
-# waits for these three jobs on its own commit.
+# waits for these four jobs on its own commit.
 #
-# Three caches keep the jobs fast. sccache keeps every compiled crate in
+# Four caches keep the jobs fast. sccache keeps every compiled crate in
 # Depot Cache, shared by all jobs and branches. rust-cache keeps the registry
 # and the dependencies in `target`, saved by runs outside pull requests. The
-# tools have a cache keyed by their versions.
+# tools have a cache keyed by their versions. The pnpm store of the job lat
+# has a cache keyed by the lockfile.
 
 on:
   pull_request:
@@ -96,3 +99,15 @@ jobs:
       # The code of the Worker builds only for this target, so the job
       # `check` does not see it.
       - run: cargo clippy -p kessl-server --lib --target wasm32-unknown-unknown -- -D warnings
+
+  lat:
+    runs-on: depot-ubuntu-24.04-4
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lat

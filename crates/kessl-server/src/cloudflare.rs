@@ -88,6 +88,7 @@ async fn fetch(request: Request, env: Env, _: Context) -> worker::Result<Respons
     server.fetch_with_request(request).await
 }
 
+// @lat: [[architecture#The server on Cloudflare Workers]]
 /// The Durable Object that holds the server of one vault.
 ///
 /// Cloudflare runs one instance of it, so every request reaches the same server: the mutex of

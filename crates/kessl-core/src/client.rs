@@ -20,6 +20,7 @@ use ureq::config::Config;
 
 use crate::settings::{Machine, Setting, Source};
 
+// @lat: [[architecture#Contracts#A client and the address of a server]]
 /// The address of a server: the socket of its vault, or a TCP address as a URL.
 #[derive(Clone)]
 pub enum Address {

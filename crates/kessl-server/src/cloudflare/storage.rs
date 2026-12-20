@@ -18,6 +18,7 @@ use worker::{Bucket, Conditional, Object};
 
 const STORE: &str = "R2";
 
+// @lat: [[webassembly#The storage on this target]]
 /// An R2 bucket as a storage of the vault.
 ///
 /// It has the operations that the vault uses: get, put, put only when absent, put only when

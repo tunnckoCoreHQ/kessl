@@ -2,9 +2,9 @@ name: Release
 
 # The release of kessl, on Depot CI. It runs on a push to master only, so a
 # pull request and the merge queue show none of its jobs. See the section
-# "Release" of docs/development.md.
+# "Release" of lat.md/development.md.
 #
-#   ci        calls ci.yml: check, test, and wasm on the pushed commit.
+#   ci        calls ci.yml: check, test, wasm, and lat on the pushed commit.
 #   plan      finds what the push publishes: the stable release when the
 #             version of the workspace has a changelog and no tag, else a
 #             nightly when the push adds a changeset, else nothing.

@@ -16,6 +16,7 @@ pub enum Answer {
     Nothing,
 }
 
+// @lat: [[architecture#Key abstractions#The prompt]]
 /// The prompt of a host.
 ///
 /// A locked server asks its owner through it when a request needs an entry. A host gives its own

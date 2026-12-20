@@ -41,6 +41,7 @@ const KEEPALIVE_UP_NEEDED: u8 = 0x02;
 /// security key that writes no packet for 20 seconds.
 const KEEPALIVE_EVERY: Duration = Duration::from_millis(100);
 
+// @lat: [[architecture#Key abstractions#The device of the bridge]]
 /// The HID device that the computer sees as a security key.
 pub trait Device {
     /// Reads the next packet of the browser, or `None` when there is none now.
@@ -78,6 +79,7 @@ pub fn make_device(vault: &str) -> Result<UhidDevice> {
     UhidDevice::create_fido_device_with_ids(Some(&device_name(vault)), None, None, None)
 }
 
+// @lat: [[architecture#Contracts#The bridge and the server]]
 /// The server as the bridge holds it: its address and the client token.
 pub struct Server {
     address: Address,
@@ -185,15 +187,8 @@ struct Waiting {
     next_keepalive: Instant,
 }
 
+// @lat: [[architecture#Contracts#The bridge and the server]]
 /// Runs the bridge on a device. It returns only when the device fails.
-///
-/// While a call to the server runs, the bridge sends a keepalive packet with the status
-/// "processing" on the channel of the request every 100 milliseconds, and every other packet
-/// runs as usual. A CTAPHID cancel on that channel ends the call.
-///
-/// When the server answers `202`, the bridge writes no answer, and the channel is silent: the
-/// keepalive packets go on with the status "user presence needed". Only a CTAPHID cancel on that
-/// channel ends the silence. Each cancel gets the CTAP status `KeepaliveCancel` as the answer.
 pub fn run(mut device: impl Device, server: Server) -> Result<Infallible> {
     let calls = Calls {
         server,
