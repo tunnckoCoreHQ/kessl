@@ -1,6 +1,6 @@
 # Settings
 
-This page gives every setting of `kessl-server`, `kessl-bridge`, and `kessl`: its names, the places that give its value, and the order of those places. The module `settings` of `kessl-core`, in `crates/kessl-core/src/settings.rs`, owns the names and the order, and the three binaries take their settings through it.
+This page gives every setting of the three programs: the server `kessl-server`, the bridge `kessl bridge`, and the client `kessl`. It gives the names of each setting, the places that give its value, and the order of those places. The module `settings` of `kessl-core`, in `crates/kessl-core/src/settings.rs`, owns the names and the order, and the three programs take their settings through it. The program name of the bridge is `kessl-bridge`, and `kessl settings` prints that name. See [ADR-0021](adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md).
 
 ## The four places
 
@@ -23,11 +23,11 @@ The function `Setting::first_given` in `crates/kessl-core/src/settings/setting.r
 | `listen` | `--listen` | `KESSL_LISTEN` | `kessl-server` | None: the server listens only on the socket of the vault. A value adds a TCP address, which has no TLS yet. |
 | `lock-after` | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server`, and only its command `run` has the flag | `10m` |
 | `pinentry` | `--pinentry` | `KESSL_PINENTRY` | `kessl-server`, and only its command `run` has the flag | `pinentry`: a path, or a name in a folder of `PATH` |
-| `server` | `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The address of the pairing of the client, else the socket of the vault, `$XDG_RUNTIME_DIR/kessl/<vault>.sock`. A value is a TCP address as a URL, which has no TLS yet. |
+| `server` | `--server` | `KESSL_SERVER` | `kessl bridge`, `kessl` | The address of the pairing of the client, else the socket of the vault, `$XDG_RUNTIME_DIR/kessl/<vault>.sock`. A value is a TCP address as a URL, which has no TLS yet. |
 | `client-token-file` | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | None: the pairing of the client gives the client token |
-| `bridge-token-file` | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl-bridge` | None: the pairing of the bridge gives its client token |
+| `bridge-token-file` | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl bridge` | None: the pairing of the bridge gives its client token |
 
-The enum `Setting` in `crates/kessl-core/src/settings/setting.rs` is this table: the name, the programs, and whether the config file can give the setting. A new setting adds a variant there, its default in `Machine::get` in `crates/kessl-core/src/settings/machine.rs`, and its flag in each binary that takes it. A test of each binary checks that its flags are the settings of its program.
+The enum `Setting` in `crates/kessl-core/src/settings/setting.rs` is this table: the name, the programs, and whether the config file can give the setting. A new setting adds a variant there, its default in `Machine::get` in `crates/kessl-core/src/settings/machine.rs`, and its flag in each program that takes it. A test of each program checks that its flags are the settings of that program.
 
 - The value of a setting is text. Each program reads the text as what it needs with `Value::parse`, and an error names the place that gave the text.
 - `vault` and `dir` find the config file, so the config file cannot give them.
@@ -90,4 +90,4 @@ kessl         server             http://127.0.0.1:7400              the flag --s
 
 `Setting`, `Setting::first_given`, `ConfigFile`, and `Value` read no file and no variable of a process, and they compile for `wasm32-unknown-unknown`. A host with no flags and no config file gives `None` for both, and its own lookup of a variable. So a server on Cloudflare Workers takes `KESSL_STORE` from the variables of the Worker with `Setting::Store.first_given(None, lookup, None)`.
 
-`Machine` and `Environment` in `crates/kessl-core/src/settings/machine.rs` are the host of the three binaries on a Linux machine: the variables of the process, the XDG folders, the config file, and the defaults. That module builds only for Unix.
+`Machine` and `Environment` in `crates/kessl-core/src/settings/machine.rs` are the host of the three programs on a Linux machine: the variables of the process, the XDG folders, the config file, and the defaults. That module builds only for Unix.

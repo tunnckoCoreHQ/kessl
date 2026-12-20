@@ -33,7 +33,7 @@ echo ok | systemd-creds --user encrypt --name=check - - | systemd-creds --user d
 ```sh
 mkdir -p ~/.local/bin
 curl -fsSL "https://github.com/tunnckoCoreHQ/kessl/releases/latest/download/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \
-  | tar -xz -C ~/.local/bin kessl kessl-server kessl-bridge
+  | tar -xz -C ~/.local/bin kessl kessl-server
 command -v kessl kessl-server            # both in ~/.local/bin, else add it to PATH
 ```
 
@@ -57,7 +57,7 @@ The client pairs itself over the socket on its first command, with the access `f
 
 | Path | What it holds |
 |------|---------------|
-| `~/.local/bin/` | The binaries `kessl`, `kessl-server`, and `kessl-bridge` |
+| `~/.local/bin/` | The binaries `kessl` and `kessl-server`. The client `kessl` runs the bridge as `kessl bridge`. |
 | `$XDG_CONFIG_HOME/kessl/<vault>/server.key` | The server key, sealed by `systemd-creds --user` |
 | `$XDG_CONFIG_HOME/kessl/<vault>/config.toml` | The config file, when you make one |
 | `$XDG_DATA_HOME/kessl/<vault>/` | The storage: the folders `vault` and `clients` |

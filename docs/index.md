@@ -17,7 +17,7 @@ This folder holds the documentation of kessl for agents and people. Start with `
 | [architecture.md](architecture.md) | The storage layout, the kinds, the data flow, the bridge contract, what a browser sees, and the server on a machine |
 | [api.md](api.md) | The HTTP API of the server: the routes, the answers, the recipes, and the error codes |
 | [cli.md](cli.md) | The client `kessl`: the commands, the exit codes, and which vault, server, and client token it uses |
-| [settings.md](settings.md) | Every setting of the three binaries: its names, the four places that give its value, the config file, and the command `kessl settings` |
+| [settings.md](settings.md) | Every setting of the server, the bridge, and the client: its names, the four places that give its value, the config file, and the command `kessl settings` |
 | [development.md](development.md) | The checks, the tests that need a real machine, the merge queue, the changesets, and the releases |
 | [nix.md](nix.md) | The flake with its two packages, and the NixOS module |
 | [linux-server.md](linux-server.md) | The server and the client on Linux with no Nix: what the machine needs, the packages of each distribution, the release binaries, the commands, and the files |

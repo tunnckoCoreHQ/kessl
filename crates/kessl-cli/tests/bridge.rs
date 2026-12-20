@@ -1,4 +1,6 @@
-//! The bridge, driven through a fake device and a local fake server, and the flags of the binary.
+//! The bridge, driven through a fake device and a local fake server, and the flags of the command
+//! `kessl bridge`.
+#![cfg(all(feature = "bridge", target_os = "linux"))]
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -10,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kessl_bridge::{Device, Server};
+use kessl_cli::bridge::{self, Device, Server};
 use kessl_core::client::Address;
 use kessl_core::settings::{Program, Setting};
 use soft_fido2_transport::ctaphid::BROADCAST_CID;
@@ -124,7 +126,7 @@ fn start_bridge(server: Server) -> Browser {
         from_browser,
         to_browser,
     };
-    thread::spawn(move || kessl_bridge::run(device, server));
+    thread::spawn(move || bridge::run(device, server));
 
     Browser {
         to_bridge,
@@ -568,8 +570,8 @@ fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
     let answer = answer_of_92_packets();
     let (address, _requests) = fake_server(200, answer.clone());
     let server = Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT);
-    let device = kessl_bridge::make_device("default").unwrap();
-    thread::spawn(move || kessl_bridge::run(device, server));
+    let device = bridge::make_device("default").unwrap();
+    thread::spawn(move || bridge::run(device, server));
     let browser = browser_on_hidraw(open_hidraw("kessl"));
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x01]);
@@ -579,10 +581,12 @@ fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
     assert_eq!(message.data, answer);
 }
 
-/// The binary with a config home, and with no variable of a setting from the test run.
+/// The command `kessl bridge` with a config home, and with no variable of a setting from the test
+/// run.
 fn binary(config_home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kessl"));
     command
+        .arg("bridge")
         .env("XDG_CONFIG_HOME", config_home)
         .env("XDG_RUNTIME_DIR", "/run/user/1000");
     for setting in Setting::ALL {
@@ -640,7 +644,7 @@ fn a_bridge_that_did_not_pair_pairs_over_the_socket_or_says_how_to_pair() {
     let over_the_network =
         why_the_binary_stops(&["--vault", "work", "--server", "http://127.0.0.1:9"]);
     assert!(
-        over_the_network.contains("`kessl-bridge pair <url>`"),
+        over_the_network.contains("`kessl bridge pair <url>`"),
         "{over_the_network}"
     );
 }
@@ -703,7 +707,7 @@ fn a_dir_holds_the_config_file_of_the_bridge() {
             reason.contains("the server is http://127.0.0.1:7500\n"),
             "{reason}"
         );
-        assert!(reason.contains("`kessl-bridge pair <url>`"), "{reason}");
+        assert!(reason.contains("`kessl bridge pair <url>`"), "{reason}");
     }
 }
 
@@ -736,8 +740,8 @@ fn a_bad_vault_name_is_refused() {
 
 #[test]
 fn the_device_is_named_kessl_for_the_default_vault_and_names_every_other_vault() {
-    assert_eq!(kessl_bridge::device_name("default"), "kessl");
-    assert_eq!(kessl_bridge::device_name("work"), "kessl (work)");
+    assert_eq!(bridge::device_name("default"), "kessl");
+    assert_eq!(bridge::device_name("work"), "kessl (work)");
 }
 
 #[test]
@@ -905,8 +909,8 @@ fn a_refused_pairing_code_keeps_no_pairing() {
 
 #[test]
 fn the_flags_are_the_settings_of_the_bridge() {
-    let help = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"))
-        .arg("--help")
+    let help = Command::new(env!("CARGO_BIN_EXE_kessl"))
+        .args(["bridge", "--help"])
         .output()
         .unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
@@ -917,4 +921,26 @@ fn the_flags_are_the_settings_of_the_bridge() {
         assert_eq!(help.contains(&flag), of_the_bridge, "{flag}: {help}");
     }
     assert!(help.contains("KESSL_<NAME>"), "{help}");
+}
+
+#[test]
+fn the_bridge_refuses_the_flags_of_the_client() {
+    for (flag, given) in [
+        ("--json", "--json"),
+        ("--client-token-file", "--client-token-file=/own.token"),
+    ] {
+        for arguments in [["bridge", given], [given, "bridge"]] {
+            let refused = Command::new(env!("CARGO_BIN_EXE_kessl"))
+                .args(arguments)
+                .output()
+                .unwrap();
+
+            let reason = String::from_utf8(refused.stderr).unwrap();
+            assert_eq!(refused.status.code(), Some(2), "{arguments:?}: {reason}");
+            assert!(
+                reason.contains(&format!("the bridge takes no {flag}")),
+                "{arguments:?}: {reason}"
+            );
+        }
+    }
 }

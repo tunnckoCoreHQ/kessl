@@ -12,11 +12,11 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      # Each program, and the crate that builds it.
+      # Each binary, and the crate that builds it. The binary `kessl` runs the bridge as
+      # `kessl bridge`.
       programs = {
         kessl = "kessl-cli";
         kessl-server = "kessl-server";
-        kessl-bridge = "kessl-bridge";
       };
     in
     {

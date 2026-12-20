@@ -72,7 +72,7 @@ Run every command in the folder `crates/kessl-worker`.
 7. Pair the bridge with a pairing URL of the access `sign`. For a phone, the QR code that the command prints on a terminal gives the URL.
 
    ```sh
-   kessl-bridge pair "$(kessl clients add bridge --access sign --address https://kessl.<your subdomain>.workers.dev)"
+   kessl bridge pair "$(kessl clients add bridge --access sign --address https://kessl.<your subdomain>.workers.dev)"
    ```
 
 ## Use it
@@ -80,7 +80,7 @@ Run every command in the folder `crates/kessl-worker`.
 The Worker has the HTTP API of every server, which the page [api.md](api.md) gives. Each client pairs with the Worker once, and then takes the address of the Worker and its client token from its pairing:
 
 - `kessl pair <url>` pairs the client `kessl`, and `kessl clients add <name> --access <full|sign> --address <the address of the Worker>` gives the pairing URL of another client.
-- `kessl-bridge pair <url>` pairs the bridge.
+- `kessl bridge pair <url>` pairs the bridge.
 - The settings `server`, `client-token-file`, and `bridge-token-file` win over the pairing. The page [settings.md](settings.md) gives the settings.
 
 ## How the server differs on this host

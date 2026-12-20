@@ -1,5 +1,4 @@
 ---
-cargo/kessl-bridge: minor
 cargo/kessl-cli: minor
 cargo/kessl-core: minor
 cargo/kessl-server: minor

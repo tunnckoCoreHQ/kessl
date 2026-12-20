@@ -11,6 +11,12 @@ publish = false
 name = "kessl"
 path = "src/main.rs"
 
+[features]
+default = ["bridge"]
+# The command `kessl bridge`, which makes the security key on `/dev/uhid`. Only Linux has
+# `/dev/uhid`, so on every other system the feature adds nothing.
+bridge = ["dep:soft-fido2-transport"]
+
 [dependencies]
 kessl-core = { path = "../kessl-core" }
 
@@ -20,7 +26,11 @@ percent-encoding = "2"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rpassword = "7"
 serde_json = "1"
-ureq = "3"
+ureq = "3.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+soft-fido2-transport = { version = "0.21", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+tiny_http = "0.12"

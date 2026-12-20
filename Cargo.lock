@@ -1611,19 +1611,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kessl-bridge"
-version = "0.0.0"
-dependencies = [
- "clap",
- "kessl-core",
- "serde_json",
- "soft-fido2-transport",
- "tempfile",
- "tiny_http",
- "ureq",
-]
-
-[[package]]
 name = "kessl-cli"
 version = "0.0.0"
 dependencies = [
@@ -1634,7 +1621,9 @@ dependencies = [
  "qrcode",
  "rpassword",
  "serde_json",
+ "soft-fido2-transport",
  "tempfile",
+ "tiny_http",
  "ureq",
 ]
 
@@ -1680,7 +1669,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "humantime",
- "kessl-bridge",
+ "kessl-cli",
  "kessl-core",
  "object_store",
  "percent-encoding",

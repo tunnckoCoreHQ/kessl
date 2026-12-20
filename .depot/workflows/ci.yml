@@ -3,7 +3,8 @@ name: CI
 # CI of the kessl workspace, on Depot CI. It runs for a pull request and for
 # the merge queue.
 #
-#   check    fmt and clippy on the workspace.
+#   check    fmt and clippy on the workspace, and clippy on the client
+#            without the cargo feature `bridge`.
 #   test     every test. No test needs /dev/uhid or a TPM.
 #   wasm     the crate kessl-core, the library of the server, and the Worker
 #            compile for WebAssembly. See docs/webassembly.md.
@@ -44,6 +45,9 @@ jobs:
           cache: check
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      # The feature `bridge` of `kessl-cli` is on by default, so this build
+      # is the only one without the command `kessl bridge`.
+      - run: cargo clippy -p kessl-cli --no-default-features --all-targets -- -D warnings
       # Sampo refuses a release when a crate is outside the fixed group, and
       # the notes of a release come from the changelog of `kessl-cli`, which
       # gets the line of a changeset only when the changeset names it.

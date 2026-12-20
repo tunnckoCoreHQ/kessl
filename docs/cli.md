@@ -2,6 +2,8 @@
 
 The binary `kessl` is the command-line client, in `crates/kessl-cli`. It pairs with a server once, and then it asks the server over the [HTTP API](api.md) with its client token, or with the service key of an agent. It opens no entry. It is made for agents first: every command works in a pipe.
 
+The command `kessl bridge` runs the bridge, which is a client of its own, with its own settings and its own pairing. The cargo feature `bridge` gives it on Linux, and the feature is on by default. The section [The server on a machine](architecture.md#the-server-on-a-machine) gives its settings, and [ADR-0021](adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md) says why it is in this binary. The rest of this page is about the other commands.
+
 ## Rules of every command
 
 - A command that needs a secret reads it from the standard input, and it fails when the standard input is a terminal or is empty.

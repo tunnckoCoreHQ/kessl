@@ -28,8 +28,8 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Server binary | `crates/kessl-server/src/main.rs` | The commands `init`, `run`, `join`, `add-server`, `recover`, `rotate`, `pin`, `copy`, and `clients`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, the timer of the idle lock, and the listeners: the socket of the vault, and a TCP address |
 | Pinentry | `crates/kessl-server/src/pinentry.rs` | `Pinentry`, the prompt of the server binary: it runs a pinentry program |
 | Client library | `crates/kessl-core/src/client.rs` | `Address`: where a client finds a server, and the `ureq` agent that reaches it over a Unix socket or over TCP. `Pairing`, `pair`, `pair_here`, `pairing_file`, and `pairing_url`: the pairing that a client keeps |
-| Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
-| Bridge binary | `crates/kessl-bridge/src/main.rs` | The settings, the command `pair`, the pairing, the address of the server, and the device on `/dev/uhid` |
+| Bridge library | `crates/kessl-cli/src/bridge.rs` | The module `bridge` of the library of `kessl-cli`: the loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
+| Bridge command | `crates/kessl-cli/src/bridge_command.rs` | The command `kessl bridge` of the binary `kessl`: the settings, the command `pair`, the pairing, the address of the server, and the device on `/dev/uhid`. The cargo feature `bridge` of `kessl-cli` gives it and the bridge library on Linux. The feature is on by default. |
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
 | Settings | `crates/kessl-core/src/settings.rs` | The names of the settings, the order of the places that give a value, the config file, and the settings of a program on a Linux machine. The page [settings.md](settings.md) gives its contract. |
 
@@ -129,7 +129,7 @@ The access is a rule of the HTTP API and not of the encryption. A service key an
 ```
 Website asks the browser for a passkey
   → Browser sends a CTAP request to the security key it sees
-    → Bridge (crates/kessl-bridge/src/lib.rs, run) reads the CTAPHID packets from /dev/uhid
+    → Bridge (crates/kessl-cli/src/bridge.rs, run) reads the CTAPHID packets from /dev/uhid
       → POST /v1/ctap on the server, over the socket of the vault, with the client token of the bridge
         → require_token (api.rs) reads the client from the storage, and checks that its access is good for the request
         → ctap (api.rs) takes the mutex of the unlocked state
@@ -182,14 +182,14 @@ The page [api.md](api.md) gives every route, every answer, and every error code.
 
 - The bridge sends `POST /v1/ctap` with the body of one CTAPHID `CBOR` message: the CTAP command byte, then the CBOR parameters. The content type is `application/octet-stream`.
 - The server answers `200` with the CTAP response: the status byte, then the CBOR data.
-- Each call to the server runs on a thread of its own, in the function `Server::call` in `crates/kessl-bridge/src/lib.rs`. While a call runs, the bridge sends a CTAPHID keepalive packet with the status "processing" on the channel of the request every 100 milliseconds, and every other packet runs as usual. Chromium drops a security key that writes no packet for 20 seconds, so the keepalive packets keep the browser waiting while the owner types the PIN in the prompt of a locked server. A CTAPHID cancel on that channel ends the call: the bridge closes the connection with `ureq::Agent::shutdown`, and it gives the browser the CTAP status `KeepaliveCancel`. The server then drops the request, and the prompt of that request goes away.
+- Each call to the server runs on a thread of its own, in the function `Server::call` in `crates/kessl-cli/src/bridge.rs`. While a call runs, the bridge sends a CTAPHID keepalive packet with the status "processing" on the channel of the request every 100 milliseconds, and every other packet runs as usual. Chromium drops a security key that writes no packet for 20 seconds, so the keepalive packets keep the browser waiting while the owner types the PIN in the prompt of a locked server. A CTAPHID cancel on that channel ends the call: the bridge closes the connection with `ureq::Agent::shutdown`, and it gives the browser the CTAP status `KeepaliveCancel`. The server then drops the request, and the prompt of that request goes away.
 - The server answers `202` with no body when the security key stays silent. The bridge then writes no answer, and the channel of the request is silent: the keepalive packets of the bridge go on with the status "user presence needed". Only a CTAPHID cancel on that channel ends the silence. Then the bridge gives the browser the one byte `0x2D` as the data of a CTAPHID `CBOR` answer, which is the CTAP status `KeepaliveCancel`. Every other packet runs as usual, and several channels can be silent at once. The bridge acts on the HTTP status alone.
 - A silence has no deadline. When a touch request fails or its keepalive packets stop, Chromium ends the login for every security key of the computer. So only the cancel of the browser ends a silence, and a browser that stops without a cancel leaves its channel silent until the bridge stops.
 - On any other answer, and when the server does not answer in two minutes, the bridge gives the browser the one byte `0x7F` as the data of a CTAPHID `CBOR` answer. So the browser reads it as the CTAP status `CTAP1_ERR_OTHER`, and not as a CTAPHID error.
 - The bridge passes only CTAPHID `CBOR` messages to the server. The CTAPHID handler of `soft-fido2-transport` answers `INIT` and `PING` itself. The bridge refuses every other command, such as a U2F `MSG` message, with a CTAPHID error and without a call to the server.
 - An answer of the server that is too long for CTAPHID gives the CTAPHID error `0x7F`.
 - The bridge holds only its pairing: the address of the server and its client token, with the access `sign`. The server takes the access `sign` for `POST /v1/ctap` and `GET /v1/status` only, so the bridge gets the secret of no entry, and it neither locks nor unlocks the server. See [ADR-0020](adr/0020-every-client-pairs-with-its-server.md).
-- The bridge and the client use no HTTP proxy. The function `Server::new` of each one, in `crates/kessl-bridge/src/lib.rs` and in `crates/kessl-cli/src/server.rs`, turns off the proxy of `ureq`. So they ignore the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms. The HTTP of a TCP address has no TLS, so an HTTP proxy would get the pairing code, the client token, the PIN, and every secret in plain text. The function `send` in `crates/kessl-core/src/client/pairing.rs` turns off the proxy too.
+- The bridge and the client use no HTTP proxy. The function `Server::new` of each one, in `crates/kessl-cli/src/bridge.rs` and in `crates/kessl-cli/src/server.rs`, turns off the proxy of `ureq`. So they ignore the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms. The HTTP of a TCP address has no TLS, so an HTTP proxy would get the pairing code, the client token, the PIN, and every secret in plain text. The function `send` in `crates/kessl-core/src/client/pairing.rs` turns off the proxy too.
 
 ### A client and the address of a server
 
@@ -205,14 +205,14 @@ The module `client` of `kessl-core` owns how the bridge and the client `kessl` f
 Every client pairs with a server once, in the same way on every host, and keeps what pairing gave it. See [ADR-0020](adr/0020-every-client-pairs-with-its-server.md).
 
 ```
-On the machine:   the first request of kessl or kessl-bridge with no pairing
+On the machine:   the first request of kessl or kessl bridge with no pairing
                     → kessl_core::client::pair_here sends POST /v1/pair with {"name", "access"} over the socket
                       → pair (api.rs) sees Via::Socket, and Clients::pair_here writes the new client
                     ← the client and its client token
 From another one: kessl-server clients add, or kessl clients add, with --address
                     → Clients::pairing_code writes clients/<id>.json with the hash of the pairing code
                     ← the pairing URL http://<address>/#<pairing code>, and a QR code on a terminal
-                  kessl pair <url>, or kessl-bridge pair <url>, on the other machine
+                  kessl pair <url>, or kessl bridge pair <url>, on the other machine
                     → kessl_core::client::pair sends POST /v1/pair with {"code"} and no client token
                       → Clients::pair checks the code, and writes the hash of a new client token in its place
                     ← the client and its client token
@@ -220,7 +220,7 @@ Then:             Pairing::write keeps {"server", "token", "id", "name", "access
 Each request:     Authorization: Bearer <client token> → require_token → Clients::access_of
 ```
 
-- A client on the machine of its server pairs itself on its first request: `kessl` with the access `full`, and the bridge with `sign`, with the names `kessl` and `kessl-bridge`. Only the user of the server can open the socket, so this pairing needs no code. Over the network, the server refuses it.
+- A client on the machine of its server pairs itself on its first request: `kessl` with the access `full`, and the bridge with `sign`, with the names `kessl` and `kessl-bridge`. The command `kessl bridge` pairs with the name `kessl-bridge`, so the pairings that bridges keep stay good. See [ADR-0021](adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md). Only the user of the server can open the socket, so this pairing needs no code. Over the network, the server refuses it.
 - The pairing file of a program is `$XDG_CONFIG_HOME/kessl-client/<vault>/<program>.json`, or the same under `$HOME/.config`: `kessl.json` for the client `kessl`, and `kessl-bridge.json` for the bridge. The function `pairing_file` in `crates/kessl-core/src/client/pairing.rs` gives it. It is not the folder of a server, so a client needs no server on its machine. The folder has the mode `0700`, and the file has the mode `0600`. A new pairing of the same program and vault replaces the file. The field `server` is `null` for a pairing over the socket, so that client finds the socket again.
 - A pairing URL is the address of the server, then `/#` and the pairing code. A browser sends no fragment of a URL to a server, so a pairing URL that someone opens in a browser gives the code to nobody. The function `pairing_url` makes it, and `pair` reads it. `pair` refuses a text with no `#`, with no code, or with an address that does not start with `http://` or `https://`, and its error quotes no part of the text.
 - The address in a pairing URL is the TCP address of the server as the new client reaches it: `--address`, or for `kessl-server clients add` the setting `listen`. A client on the same machine pairs over the socket, so the commands ask for an address that a client of another machine reaches.
@@ -275,7 +275,7 @@ One server process serves one vault, and it listens on the socket of that vault:
 - With `--listen <address>`, the server listens on that TCP address too, for a client on another machine. TCP has no TLS yet: the pairing code, the client token, the PIN, and every secret cross the network in plain text. Every process that reaches the address can send a request.
 - The server answers the same HTTP API on the socket and on the TCP address, with the same client tokens. Only a pairing with no pairing code is for the socket alone.
 
-The bridge takes four settings: `vault`, `dir`, `server`, and `bridge-token-file`, and the command `kessl-bridge pair <url>`. When no flag, no variable, and no key of the config file gives `server`, the bridge uses the address of its pairing, else the socket of the vault. A URL in `server` is a TCP address. The bridge prints the address that it uses on the standard error. It takes its client token from the file of `bridge-token-file`, else from its pairing. With neither, it pairs itself over the socket with the access `sign`, and over the network it stops with one line that says to run `kessl-bridge pair <url>`. The function `device_name` in `crates/kessl-bridge/src/lib.rs` gives the name of the device: `kessl` for the vault `default`, and `kessl (<name>)` for every other vault, so a browser can tell two security keys apart. The bridge needs read and write access to `/dev/uhid`.
+The command `kessl bridge` runs the bridge. It takes four settings: `vault`, `dir`, `server`, and `bridge-token-file`, and the command `kessl bridge pair <url>`. Its flags take the place of the global flags of `kessl` with the same names, and it refuses the flags `--json` and `--client-token-file` of the client. When no flag, no variable, and no key of the config file gives `server`, the bridge uses the address of its pairing, else the socket of the vault. A URL in `server` is a TCP address. The bridge prints the address that it uses on the standard error. It takes its client token from the file of `bridge-token-file`, else from its pairing. With neither, it pairs itself over the socket with the access `sign`, and over the network it stops with one line that says to run `kessl bridge pair <url>`. The function `device_name` in `crates/kessl-cli/src/bridge.rs` gives the name of the device: `kessl` for the vault `default`, and `kessl (<name>)` for every other vault, so a browser can tell two security keys apart. The bridge needs read and write access to `/dev/uhid`.
 
 The command `kessl-server clients` changes the paired clients with no running server and no PIN, because they are plain files in the storage. A running server takes each change at the next request.
 
@@ -411,7 +411,7 @@ The command `kessl-server pin` changes the PIN of the vault, and it cannot remov
 ### The device of the bridge
 
 - **What**: The trait `Device` with `read` and `write` of one 64-byte packet.
-- **Where**: `crates/kessl-bridge/src/lib.rs`. `UhidDevice` of `soft-fido2-transport` is the one on `/dev/uhid`.
+- **Where**: `crates/kessl-cli/src/bridge.rs`. `UhidDevice` of `soft-fido2-transport` is the one on `/dev/uhid`.
 - **Why it matters**: The tests run the bridge on a device in memory, so they need no `/dev/uhid`.
 
 ## External Dependencies

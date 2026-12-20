@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use std::{env, iter};
 
 use aws_lc_rs::{digest, signature as independent};
-use kessl_bridge::Device;
+use kessl_cli::bridge::Device;
 use kessl_core::client::Address;
 use soft_fido2_crypto::ecdh::KeyPair;
 use soft_fido2_crypto::pin_protocol::v2;
@@ -45,7 +45,7 @@ const SITE: &str = "example.com";
 const CLIENT_DATA_HASH: [u8; 32] = [0x11; 32];
 const PRF_INPUT: &[u8] = b"the PRF input of the website";
 
-/// The same timeout as the binary of the bridge.
+/// The same timeout as the command `kessl bridge`.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(120);
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -169,7 +169,7 @@ fn init(folder: &Path) {
 }
 
 /// Pairs the bridge with the running server of the vault in this folder over its socket, with the
-/// access `sign` and no pairing code, as the bridge binary does on its first start. It gives the
+/// access `sign` and no pairing code, as `kessl bridge` does on its first start. It gives the
 /// client token of the bridge.
 fn pair_the_bridge(folder: &Path) -> String {
     let address = Address::Socket(socket_of(folder));
@@ -400,8 +400,8 @@ impl Chromium {
             to_browser,
         };
         let server =
-            kessl_bridge::Server::new(&Address::Socket(socket), client_token, SERVER_TIMEOUT);
-        thread::spawn(move || kessl_bridge::run(device, server));
+            kessl_cli::bridge::Server::new(&Address::Socket(socket), client_token, SERVER_TIMEOUT);
+        thread::spawn(move || kessl_cli::bridge::run(device, server));
 
         Self {
             to_bridge,
