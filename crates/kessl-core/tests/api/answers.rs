@@ -80,18 +80,26 @@ fn a_listed_entry_has_the_kind_of_its_secret_and_no_secret() {
 }
 
 #[test]
-fn a_shown_entry_has_its_secret_but_a_passkey_shows_only_its_kind() {
-    for (secret, json) in every_kind() {
-        let shown = ShownEntry::of(entry(secret.clone()));
-        let (expected_secret, expected_json) = match secret {
-            Secret::Passkey { .. } => (
-                ShownSecret::Passkey(OnlyKind::Passkey),
-                json!({"kind": "passkey"}),
-            ),
-            secret => (ShownSecret::Secret(secret), json),
+fn a_shown_entry_has_its_secret_or_the_kind_passkey_alone() {
+    let shown_secrets = every_kind()
+        .into_iter()
+        .filter(|(secret, _)| !matches!(secret, Secret::Passkey { .. }))
+        .map(|(secret, json)| (ShownSecret::Secret(secret), json))
+        .chain([(
+            ShownSecret::Passkey(OnlyKind::Passkey),
+            json!({"kind": "passkey"}),
+        )]);
+
+    for (secret, json) in shown_secrets {
+        let shown = ShownEntry {
+            id: "00112233445566778899aabbccddeeff".to_owned(),
+            site: "example.com".to_owned(),
+            name: "mail".to_owned(),
+            created: 1_700_000_000,
+            updated: 1_700_000_100,
+            secret,
         };
 
-        assert_eq!(shown.secret, expected_secret);
         round_trip(
             shown,
             json!({
@@ -100,7 +108,7 @@ fn a_shown_entry_has_its_secret_but_a_passkey_shows_only_its_kind() {
                 "name": "mail",
                 "created": 1_700_000_000,
                 "updated": 1_700_000_100,
-                "secret": expected_json,
+                "secret": json,
             }),
         );
     }

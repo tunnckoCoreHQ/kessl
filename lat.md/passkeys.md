@@ -8,6 +8,15 @@ The server holds the passkeys and runs the passkey logic, and the bridge holds n
 
 The passkey logic and the loop of the bridge are in `kessl-fido`, the one crate that uses soft-fido2. See [[0026-only-the-code-on-soft-fido2-is-under-the-agpl]].
 
+## The passkey rules of the server
+
+One module, [[crates/kessl-server/src/passkey.rs]], holds every rule of the server for the kind `passkey`. The handlers of the entries call it for an entry of every kind, so no handler names a kind.
+
+- The site of a passkey entry is the site of its credential, and its id is the hex of the credential id. A passkey that breaks this is one that no login finds, so the server refuses such a passkey from a client with `invalid_secret`.
+- A read shows a passkey with its kind alone, because the server never gives a credential. The contract in `kessl-core` holds the shape of that answer, and the module picks it.
+- The module also answers the route of the bridge, as [[passkeys#One CTAP request]] says. A new passkey there takes its id by the same rule.
+- Without the feature `passkey`, the module answers a passkey of a client and the route of the bridge with `501`. See [[server#Passkeys are a feature]].
+
 ## The bridge and the server
 
 The bridge sends each CTAPHID `CBOR` message to `POST /v1/ctap`, and it acts on the HTTP status of the answer alone.
@@ -35,4 +44,4 @@ Chromium decides how a login goes from what a security key reports and from what
 
 The passkey logic calls its storage with no `async`, and the vault is `async`. So the server loads the passkeys of the site first, runs the request in memory, stores what changed, and only then answers.
 
-A request that names no site, such as `getInfo`, runs with no passkeys. A new passkey is an entry of the vault before the browser gets the answer. See [[crates/kessl-server/src/session.rs#answer]].
+A request that names no site, such as `getInfo`, runs with no passkeys. A new passkey is an entry of the vault before the browser gets the answer. See [[crates/kessl-server/src/passkey.rs#answer]].
