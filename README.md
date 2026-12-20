@@ -19,13 +19,13 @@ kessl is at version 0.1.0 and has no release yet. The section [Status and limits
 - **A recovery key that needs no kessl.** It has a slot in every entry, so it opens each file with `age` alone.
 - **A storage that shows no site name.** The folder of a site has a keyed hash as its name. The storage is a local folder, or a storage with the S3 API.
 - **A server key that needs the machine and a passphrase.** A passphrase encrypts it, and the command `systemd-creds --user` seals the result to the TPM. The server holds it in memory only while it is unlocked.
-- **No PIN and no touch.** An unlocked server answers every request at once and reports the user as present and verified. Unlocking the server is the one act of consent.
+- **No PIN and no touch.** An unlocked server signs each login at once and reports the user as present and verified. Unlocking the server is the one act of consent.
 - **A stable PRF output.** A passkey gives a PRF output for an input of a website. The same passkey and the same input give the same value, also after a restart of the server.
 - **Seven kinds of entries, stored the same way.** The server returns a note, an API key, or a password, computes a TOTP or HOTP code, signs with a passkey, and derives a key from a seed. A generator makes new secrets from six recipes.
 
 ## How it works
 
-The server holds the vault and the server key. While it is unlocked, it opens entries with the server key and answers each request at once. While it is locked, it refuses every request for an entry.
+The server holds the vault and the server key. While it is unlocked, it opens entries with the server key and answers without asking the owner. While it is locked, it refuses every request for an entry.
 
 A client holds no key and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client.
 

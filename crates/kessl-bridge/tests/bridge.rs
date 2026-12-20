@@ -84,6 +84,23 @@ impl Browser {
         (written, Packet::from_bytes(bytes))
     }
 
+    /// Receives the first answer of one packet that is no keepalive packet, as a message.
+    fn receive_after_keepalives(&self) -> Message {
+        loop {
+            let (_, packet) = self.receive_packet();
+            if packet.cmd() != Some(Cmd::Keepalive) {
+                return Message::from_packets(&[packet], None).unwrap();
+            }
+        }
+    }
+
+    /// Whether the bridge writes no packet for 300 milliseconds.
+    fn gets_nothing(&self) -> bool {
+        self.from_bridge
+            .recv_timeout(Duration::from_millis(300))
+            .is_err()
+    }
+
     /// Receives one answer as a message.
     fn receive(&self) -> Message {
         let packets: Vec<Packet> = self
@@ -273,7 +290,7 @@ fn an_answer_of_92_packets_comes_back_complete_in_order_and_with_the_pause() {
 }
 
 #[test]
-fn any_answer_of_the_server_but_200_gives_the_one_byte_0x7f() {
+fn any_answer_of_the_server_but_200_and_202_gives_the_one_byte_0x7f() {
     for status in [204, 401, 423, 500] {
         let (address, _requests) = fake_server(status, b"not a CTAP response".to_vec());
         let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
@@ -284,6 +301,81 @@ fn any_answer_of_the_server_but_200_gives_the_one_byte_0x7f() {
         assert_eq!(answer.cmd, Cmd::Cbor, "the answer for the status {status}");
         assert_eq!(answer.data, [0x7F], "the answer for the status {status}");
     }
+}
+
+#[test]
+fn on_202_the_bridge_writes_no_answer_and_sends_keepalives_until_the_browser_cancels() {
+    let (address, _requests) = fake_server(202, Vec::new());
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x02]);
+    let keepalives: Vec<(Instant, Packet)> = (0..4).map(|_| browser.receive_packet()).collect();
+    browser.send(CHANNEL, Cmd::Cancel, &[]);
+    let canceled = browser.receive_after_keepalives();
+
+    for (_, packet) in &keepalives {
+        assert_eq!(packet.cid(), CHANNEL);
+        assert_eq!(packet.cmd(), Some(Cmd::Keepalive));
+        assert_eq!(packet.payload_len(), Some(1));
+        assert_eq!(packet.payload()[0], 0x02, "user presence needed");
+    }
+    for pair in keepalives.windows(2) {
+        let pause = pair[1].0.duration_since(pair[0].0);
+        assert!(
+            pause >= Duration::from_millis(100) && pause < Duration::from_secs(1),
+            "the pause was {pause:?}"
+        );
+    }
+    assert_eq!(canceled.cid, CHANNEL);
+    assert_eq!(canceled.cmd, Cmd::Cbor);
+    assert_eq!(canceled.data, [0x2D]);
+    assert!(browser.gets_nothing(), "a packet after the cancel");
+}
+
+#[test]
+fn a_packet_on_another_channel_does_not_end_the_silence() {
+    let (address, _requests) = fake_server(202, Vec::new());
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x02]);
+    browser.receive_packet();
+    browser.send(CHANNEL + 1, Cmd::Cancel, &[]);
+    browser.send(BROADCAST_CID, Cmd::Init, &nonce);
+    let init = browser.receive_after_keepalives();
+    let (_, still_silent) = browser.receive_packet();
+    browser.send(CHANNEL, Cmd::Cancel, &[]);
+    let canceled = browser.receive_after_keepalives();
+
+    assert_eq!(init.cmd, Cmd::Init);
+    assert_eq!(init.data[..8], nonce);
+    assert_eq!(still_silent.cid(), CHANNEL);
+    assert_eq!(still_silent.cmd(), Some(Cmd::Keepalive));
+    assert_eq!(canceled.cid, CHANNEL);
+    assert_eq!(canceled.data, [0x2D]);
+}
+
+#[test]
+fn two_channels_are_silent_at_once_and_each_ends_with_its_own_cancel() {
+    let (address, _requests) = fake_server(202, Vec::new());
+    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let other = CHANNEL + 1;
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x02]);
+    browser.send(other, Cmd::Cbor, &[0x02]);
+    browser.send(other, Cmd::Cancel, &[]);
+    let canceled = browser.receive_after_keepalives();
+    let (_, still_silent) = browser.receive_packet();
+    browser.send(CHANNEL, Cmd::Cancel, &[]);
+    let last = browser.receive_after_keepalives();
+
+    assert_eq!(canceled.cid, other);
+    assert_eq!(canceled.data, [0x2D]);
+    assert_eq!(still_silent.cid(), CHANNEL);
+    assert_eq!(still_silent.cmd(), Some(Cmd::Keepalive));
+    assert_eq!(last.cid, CHANNEL);
+    assert_eq!(last.data, [0x2D]);
+    assert!(browser.gets_nothing(), "a packet after the two cancels");
 }
 
 #[test]

@@ -21,15 +21,17 @@ use soft_fido2_ctap::{
     UvResult,
 };
 
-/// The site of the passkey that Chromium makes when it asks a security key for a touch and for
-/// nothing else: `kDummyRpID` in its `device/fido`. No website has this site, and the passkey is
-/// never used, so it is not stored.
+/// The site of the passkey that Chromium asks a security key to make when it wants a touch and
+/// nothing else: `kDummyRpID` in its `device/fido`. No website has this site. Chromium sends this
+/// request only to report a failure after the touch, so the security key gives it no answer.
 const TOUCH_SITE: &str = ".dummy";
 
 /// The key of `rp`, which holds the site, in the parameters of `makeCredential`.
 const MAKE_CREDENTIAL_RP: i32 = 0x02;
 /// The key of `rpId`, which is the site, in the parameters of `getAssertion`.
 const GET_ASSERTION_RP_ID: i32 = 0x01;
+/// The key of the options in the parameters of `getAssertion`.
+const GET_ASSERTION_OPTIONS: i32 = 0x05;
 /// The key of the subcommand in the parameters of `clientPIN`.
 const CLIENT_PIN_SUBCOMMAND: i32 = 0x02;
 /// The subcommand of `clientPIN` that gives the key agreement of `hmac-secret`.
@@ -83,12 +85,25 @@ impl Passkey {
 
 /// What the security key answers to one CTAP request, and what the request changed.
 pub struct Answer {
-    /// The CTAP response: the status byte, then the CBOR data.
-    pub response: Vec<u8>,
+    /// The CTAP response: the status byte, then the CBOR data. It is `None` when the security key
+    /// stays silent: a login that asks for user presence found no passkey, or Chromium asks for a
+    /// touch.
+    pub response: Option<Vec<u8>>,
     /// The passkeys to store before the response goes out.
     pub store: Vec<Passkey>,
     /// The passkeys to delete.
     pub delete: Vec<Passkey>,
+}
+
+impl Answer {
+    /// The answer to a request that changed nothing.
+    fn without_change(response: Option<Vec<u8>>) -> Self {
+        Self {
+            response,
+            store: Vec::new(),
+            delete: Vec::new(),
+        }
+    }
 }
 
 /// The session of a CTAP request: the passkeys of one site, and what the request changed.
@@ -131,10 +146,6 @@ impl UserInteractionCallbacks for Callbacks {
 
 impl CredentialStorageCallbacks for Callbacks {
     fn write_credential(&self, credential: &Credential) -> Result<(), StatusCode> {
-        if credential.rp_id == TOUCH_SITE {
-            return Ok(());
-        }
-
         let passkey = Passkey::new(credential)?;
         let mut session = self.session();
 
@@ -256,6 +267,36 @@ fn runs(request: &[u8]) -> bool {
     }
 }
 
+/// Whether a request is the touch request of Chromium: a `makeCredential` for the site `.dummy`.
+fn is_touch_request(request: &[u8]) -> bool {
+    let command = request.first().copied().and_then(CommandCode::from_u8);
+
+    command == Some(CommandCode::MakeCredential) && site_of(request).as_deref() == Some(TOUCH_SITE)
+}
+
+/// Whether a request is a login that asks for user presence.
+///
+/// A `getAssertion` asks for it unless its option `up` is false. Chromium probes with `up` false.
+fn is_login_with_presence(request: &[u8]) -> bool {
+    let Some((command, parameters)) = request.split_first() else {
+        return false;
+    };
+    if CommandCode::from_u8(*command) != Some(CommandCode::GetAssertion) {
+        return false;
+    }
+
+    let options = MapParser::from_bytes(parameters)
+        .ok()
+        .and_then(|parameters| parameters.get_raw(GET_ASSERTION_OPTIONS));
+    let Some(cbor::Value::Map(options)) = options else {
+        return true;
+    };
+
+    !options.iter().any(|(name, value)| {
+        matches!((name, value), (cbor::Value::Text(name), cbor::Value::Bool(false)) if name == "up")
+    })
+}
+
 /// What a browser sees of the security key. See `docs/architecture.md`.
 fn config() -> AuthenticatorConfig {
     let options = AuthenticatorOptions {
@@ -299,11 +340,10 @@ impl SecurityKey {
     /// The session is the passkeys of the site of the request, which [`site_of`] reads.
     pub fn answer(&mut self, request: &[u8], session: Vec<Passkey>) -> Answer {
         if !runs(request) {
-            return Answer {
-                response: vec![StatusCode::OperationDenied.to_u8()],
-                store: Vec::new(),
-                delete: Vec::new(),
-            };
+            return Answer::without_change(Some(vec![StatusCode::OperationDenied.to_u8()]));
+        }
+        if is_touch_request(request) {
+            return Answer::without_change(None);
         }
 
         *self.callbacks().session() = Session {
@@ -314,8 +354,9 @@ impl SecurityKey {
         let session = mem::take(&mut *self.callbacks().session());
 
         let response = match result {
-            Ok(data) => [&[StatusCode::Success.to_u8()], data.as_slice()].concat(),
-            Err(status) => vec![status.to_u8()],
+            Ok(data) => Some([&[StatusCode::Success.to_u8()], data.as_slice()].concat()),
+            Err(StatusCode::NoCredentials) if is_login_with_presence(request) => None,
+            Err(status) => Some(vec![status.to_u8()]),
         };
 
         Answer {

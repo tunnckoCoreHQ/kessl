@@ -425,7 +425,7 @@ impl Server {
             });
         }
 
-        answer.response
+        answer.response.expect("the security key stays silent")
     }
 
     fn create_passkey(&mut self, user_id: &[u8], algorithms: &[i128]) -> NewPasskey {
@@ -472,7 +472,7 @@ fn get_info_shows_what_a_browser_sees() {
     let mut key = SecurityKey::new();
 
     let answer = key.answer(&[GET_INFO], Vec::new());
-    let info = data_of(&answer.response);
+    let info = data_of(&answer.response.unwrap());
 
     let versions = field(&info, &int(1)).unwrap();
     assert_eq!(versions, &Value::Array(vec![text("FIDO_2_0")]));
@@ -715,13 +715,15 @@ fn a_second_passkey_for_the_same_user_replaces_the_first() {
 }
 
 #[test]
-fn a_touch_request_of_chromium_gets_an_answer_and_stores_nothing() {
+fn a_touch_request_of_chromium_gets_no_answer_and_stores_nothing() {
     let mut server = Server::new();
 
-    let response = server.ctap(MAKE_CREDENTIAL, Some(touch_request()));
+    let answer = server
+        .key
+        .answer(&request(MAKE_CREDENTIAL, Some(touch_request())), Vec::new());
 
-    assert_eq!(response[0], CTAP_SUCCESS);
-    assert!(server.vault.is_empty());
+    assert_eq!(answer.response, None);
+    assert!(answer.store.is_empty());
 }
 
 #[test]
@@ -754,5 +756,31 @@ fn a_passkey_signs_nothing_for_another_site() {
         .key
         .answer(&request(GET_ASSERTION, Some(login)), session);
 
-    assert_eq!(answer.response, [NO_CREDENTIALS]);
+    assert_eq!(answer.response, None);
+}
+
+#[test]
+fn a_login_that_asks_for_user_presence_and_finds_no_passkey_gets_no_answer() {
+    let mut server = Server::new();
+    let of_a_phone = with(get_assertion(), 3, list_of(&[b"a-passkey-of-a-phone"]));
+    let presence_named = with(get_assertion(), 5, map([(text("up"), Value::Bool(true))]));
+
+    for login in [get_assertion(), of_a_phone, presence_named] {
+        let answer = server
+            .key
+            .answer(&request(GET_ASSERTION, Some(login)), Vec::new());
+
+        assert_eq!(answer.response, None);
+    }
+}
+
+#[test]
+fn a_probe_that_finds_no_passkey_gets_no_credentials_at_once() {
+    let mut server = Server::new();
+    let no_presence = map([(text("up"), Value::Bool(false))]);
+    let of_a_phone = with(get_assertion(), 3, list_of(&[b"a-passkey-of-a-phone"]));
+
+    let response = server.ctap(GET_ASSERTION, Some(with(of_a_phone, 5, no_presence)));
+
+    assert_eq!(response, [NO_CREDENTIALS]);
 }

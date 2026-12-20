@@ -296,7 +296,8 @@ async fn generate(body: Bytes) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({"value": value})))
 }
 
-/// Answers one CTAP request of the bridge: the status byte, then the CBOR data.
+/// Answers one CTAP request of the bridge: `200` with the status byte, then the CBOR data. When the
+/// security key stays silent, it answers `202` with no body.
 async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, ApiError> {
     let mut unlocked = server.unlocked().await?;
     let Unlocked {
@@ -304,7 +305,9 @@ async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, Api
         security_key,
     } = &mut *unlocked;
 
-    let answer = session::answer(vault, security_key, &body, now()).await?;
+    let Some(answer) = session::answer(vault, security_key, &body, now()).await? else {
+        return Ok(StatusCode::ACCEPTED.into_response());
+    };
 
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], answer).into_response())
 }

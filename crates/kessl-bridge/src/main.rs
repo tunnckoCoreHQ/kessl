@@ -8,7 +8,8 @@ use std::{env, fs};
 use clap::Parser;
 use kessl_bridge::Server;
 
-/// Chromium drops a security key that is silent for 20 seconds, so the bridge gives up before that.
+/// Chromium drops a security key that writes no packet for 20 seconds, so the bridge gives up
+/// before that.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(10);
 
 const DEFAULT_SERVER: &str = "http://127.0.0.1:7377";

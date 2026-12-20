@@ -6,6 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::LazyLock;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
@@ -22,8 +23,11 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kessl-server");
 
 const CTAPHID_INIT: u8 = 0x06;
 const CTAPHID_CBOR: u8 = 0x10;
+const CTAPHID_CANCEL: u8 = 0x11;
+const CTAPHID_KEEPALIVE: u8 = 0x3b;
 const BROADCAST_CHANNEL: [u8; 4] = [0xff; 4];
 const CAPABILITY_CBOR: u8 = 0x04;
+const USER_PRESENCE_NEEDED: u8 = 0x02;
 
 const MAKE_CREDENTIAL: u8 = 0x01;
 const GET_ASSERTION: u8 = 0x02;
@@ -32,6 +36,7 @@ const CLIENT_PIN: u8 = 0x06;
 const GET_KEY_AGREEMENT: i128 = 0x02;
 
 const CTAP_SUCCESS: u8 = 0x00;
+const KEEPALIVE_CANCEL: u8 = 0x2d;
 const ML_DSA_65: i128 = -49;
 
 const SITE: &str = "example.com";
@@ -77,6 +82,16 @@ fn bytes_of(value: &Value) -> &[u8] {
     bytes
 }
 
+/// One CTAP request: the command byte, then the CBOR parameters.
+fn request_of(command: u8, parameters: Option<Value>) -> Vec<u8> {
+    let mut request = vec![command];
+    if let Some(parameters) = parameters {
+        request.extend(cbor::encode(&parameters).unwrap());
+    }
+
+    request
+}
+
 /// The CBOR data of a CTAP response that reports success.
 fn data_of(response: &[u8]) -> Value {
     assert_eq!(response[0], CTAP_SUCCESS, "the CTAP status");
@@ -96,8 +111,9 @@ impl Drop for Running {
     }
 }
 
-/// A folder with a `systemd-creds` that seals nothing, so the test needs no TPM.
-fn no_key_protection() -> PathBuf {
+/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM. The tests run at
+/// the same time, so they write the script once and share it.
+static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("chain-no-key-protection");
     fs::create_dir_all(&folder).unwrap();
 
@@ -106,12 +122,12 @@ fn no_key_protection() -> PathBuf {
     fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
 
     folder
-}
+});
 
 /// One command of the binary on the vault in this folder, with no key protection.
 fn command(name: &str, folder: &Path) -> Command {
     let path = env::var_os("PATH").unwrap();
-    let folders = iter::once(no_key_protection()).chain(env::split_paths(&path));
+    let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
 
     let mut command = Command::new(BINARY);
     command
@@ -386,11 +402,16 @@ impl Chromium {
         }
     }
 
-    /// Sends one CTAPHID message, and returns the data of the answer.
-    fn exchange(&self, channel: [u8; 4], command: u8, data: &[u8]) -> Vec<u8> {
+    /// Sends one CTAPHID message.
+    fn send(&self, channel: [u8; 4], command: u8, data: &[u8]) {
         for packet in packets_of(channel, command, data) {
             self.to_bridge.send(packet).unwrap();
         }
+    }
+
+    /// Sends one CTAPHID message, and returns the data of the answer.
+    fn exchange(&self, channel: [u8; 4], command: u8, data: &[u8]) -> Vec<u8> {
+        self.send(channel, command, data);
 
         let first = self.receive_packet();
         assert_eq!(first[..4], channel, "the channel of the answer");
@@ -438,12 +459,7 @@ impl Chromium {
 
     /// Sends one CTAP request, and returns the CTAP response.
     fn ctap(&self, channel: [u8; 4], command: u8, parameters: Option<Value>) -> Vec<u8> {
-        let mut request = vec![command];
-        if let Some(parameters) = parameters {
-            request.extend(cbor::encode(&parameters).unwrap());
-        }
-
-        self.exchange(channel, CTAPHID_CBOR, &request)
+        self.exchange(channel, CTAPHID_CBOR, &request_of(command, parameters))
     }
 
     fn agree_on_keys(&self, channel: [u8; 4]) -> KeyAgreement {
@@ -509,4 +525,37 @@ fn a_passkey_made_through_the_bridge_logs_in_with_the_same_prf_output_after_a_re
     assert_eq!(again.id, passkey.id);
     assert!(passkey.signed(&again.auth_data, &again.signature));
     assert_eq!(prf_output_again, prf_output);
+}
+
+#[test]
+fn a_login_for_a_site_with_no_passkey_gets_keepalive_packets_until_chromium_cancels() {
+    let folder = tempfile::tempdir().unwrap();
+    let client_token = init(folder.path());
+    let address = free_address();
+    let _server = run(folder.path(), &address);
+    let chromium = Chromium::on_a_bridge(&address, &client_token);
+
+    let channel = chromium.open_channel();
+    let login = map([
+        (int(1), text(SITE)),
+        (int(2), bytes(&CLIENT_DATA_HASH)),
+        (int(5), map([(text("uv"), Value::Bool(true))])),
+    ]);
+    let keepalive = packets_of(channel, CTAPHID_KEEPALIVE, &[USER_PRESENCE_NEEDED])[0];
+    let canceled = packets_of(channel, CTAPHID_CBOR, &[KEEPALIVE_CANCEL])[0];
+
+    chromium.send(
+        channel,
+        CTAPHID_CBOR,
+        &request_of(GET_ASSERTION, Some(login)),
+    );
+    let waiting: Vec<[u8; 64]> = (0..3).map(|_| chromium.receive_packet()).collect();
+    chromium.send(channel, CTAPHID_CANCEL, &[]);
+    let answer = iter::repeat_with(|| chromium.receive_packet())
+        .find(|packet| *packet != keepalive)
+        .unwrap();
+
+    assert_eq!(waiting, [keepalive; 3]);
+    assert_eq!(answer, canceled);
+    data_of(&chromium.ctap(channel, GET_INFO, None));
 }
