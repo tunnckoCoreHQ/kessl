@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use common::{Client, PIN, Plain, TestHost, is_hex};
-use kessl_core::vault::{KeyPair, UnsealedServerKey};
+use kessl_core::vault::{Entry, KeyPair, Secret, UnsealedServerKey, Vault};
 use kessl_server::{ClientAccess, Error, KeyProtection, Server, Via};
 use serde_json::{Value, json};
 
@@ -64,17 +64,20 @@ impl Machine {
         client
     }
 
+    /// The vault of this machine, opened beside the API.
+    async fn vault(&self) -> Vault {
+        let server_key = std::str::from_utf8(&self.host.sealed_server_key).unwrap();
+        let server_key = KeyPair::from_text(server_key).unwrap();
+
+        Vault::open(self.host.storage.clone(), &server_key)
+            .await
+            .unwrap()
+    }
+
     /// The secret of an entry as the storage holds it. The API gives no credential of a passkey.
     #[cfg(feature = "passkey")]
     async fn stored_secret(&self, site: &str, id: &str) -> Value {
-        let server_key = std::str::from_utf8(&self.host.sealed_server_key).unwrap();
-        let server_key = KeyPair::from_text(server_key).unwrap();
-        let vault: kessl_core::vault::Vault =
-            kessl_core::vault::Vault::open(self.host.storage.clone(), &server_key)
-                .await
-                .unwrap();
-
-        json!(vault.get(site, id).await.unwrap().secret)
+        json!(self.vault().await.get(site, id).await.unwrap().secret)
     }
 }
 
@@ -616,6 +619,23 @@ async fn a_server_without_the_passkey_logic_answers_no_ctap_request_and_takes_no
     }
     let (_, kept) = client.get(&of_note).await;
     assert_eq!(kept["secret"]["kind"], "note");
+}
+
+/// A server with or without the passkey logic shows a passkey of its vault with its kind alone.
+#[tokio::test]
+async fn a_read_shows_a_passkey_with_its_kind_alone() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+    let credential = vec![0xa1, 0x01, 0x02, 0xff];
+    let passkey = Entry::new("example.com", "alice", Secret::Passkey { credential }, 0);
+    machine.vault().await.put(&passkey).await.unwrap();
+
+    let (status, shown) = client
+        .get(&format!("/v1/entries/example.com/{}", passkey.id))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shown["secret"], json!({"kind": "passkey"}));
 }
 
 /// The base32 of `12345678901234567890`, the key of the test values of RFC 4226.

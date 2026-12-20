@@ -1,10 +1,5 @@
 //! Every rule of the server for the kind `passkey`. The handlers of the entries call it for an
-//! entry of every kind, so no handler names a kind.
-//!
-//! The site and the id of a passkey entry come from its credential, a read never gives the
-//! credential, and the route of the bridge runs each CTAP request against the passkeys of its
-//! site. A server without the cargo feature `passkey` cannot read a credential, so it answers a
-//! passkey and a CTAP request with `501`.
+//! entry of every kind.
 
 // @lat: [[passkeys#The passkey rules of the server]]
 
@@ -30,7 +25,7 @@ use crate::server::{Server, Unlocked};
 /// The entry that a client adds. A passkey takes the id of its credential.
 pub(crate) fn new_entry(new: NewEntry, now: u64) -> Result<Entry, ApiError> {
     let mut entry = Entry::new(&new.site, &new.name, new.secret, now);
-    if let Some(id) = id_in(&entry.site, &entry.secret)? {
+    if let Some(id) = checked_id(&entry.site, &entry.secret)? {
         entry.id = id;
     }
 
@@ -40,7 +35,7 @@ pub(crate) fn new_entry(new: NewEntry, now: u64) -> Result<Entry, ApiError> {
 /// Refuses a new secret for the entry `id` of `site` when the secret is a passkey with another
 /// site or another id.
 pub(crate) fn check_replacement(site: &str, id: &str, secret: &Secret) -> Result<(), ApiError> {
-    match id_in(site, secret)? {
+    match checked_id(site, secret)? {
         Some(id_of_passkey) if id_of_passkey != id => Err(invalid_passkey()),
         _ => Ok(()),
     }
@@ -156,7 +151,7 @@ fn entry_of(passkey: &Passkey, now: u64) -> Entry {
 /// The id of the entry of a secret that a client sent, when the secret is a passkey. A passkey
 /// whose credential does not parse, or whose site is not `site`, is one that no login finds.
 #[cfg(feature = "passkey")]
-fn id_in(site: &str, secret: &Secret) -> Result<Option<String>, ApiError> {
+fn checked_id(site: &str, secret: &Secret) -> Result<Option<String>, ApiError> {
     let Secret::Passkey { credential } = secret else {
         return Ok(None);
     };
@@ -169,7 +164,7 @@ fn id_in(site: &str, secret: &Secret) -> Result<Option<String>, ApiError> {
 
 /// A server without the passkey logic cannot read a credential, so it takes no passkey.
 #[cfg(not(feature = "passkey"))]
-fn id_in(_: &str, secret: &Secret) -> Result<Option<String>, ApiError> {
+fn checked_id(_: &str, secret: &Secret) -> Result<Option<String>, ApiError> {
     match secret {
         Secret::Passkey { .. } => Err(no_passkeys()),
         _ => Ok(None),
