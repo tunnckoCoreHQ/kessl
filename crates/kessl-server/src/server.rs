@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use kessl_core::api::ClientAccess;
+use kessl_core::api::{ClientAccess, PairingCode};
 use kessl_core::vault::{
     Access, Error as VaultError, KeyPair, KeyProtection, Storage, Vault, seal_server_key,
 };
@@ -86,6 +86,15 @@ impl From<VaultError> for Error {
 pub struct Init {
     pub sealed_server_key: Vec<u8>,
     pub recovery_key: String,
+    /// The pairing code of the first client, when the host gave one.
+    pub first_pairing_code: Option<PairingCode>,
+}
+
+/// The first client of a new vault, for a host with no socket to pair it over: its name, and the
+/// clock that ends its pairing code. It gets the access `full`.
+pub struct FirstClient<'a> {
+    pub name: &'a str,
+    pub clock: Arc<dyn Clock>,
 }
 
 /// What `replace_server_key` makes for the host of the server.
@@ -190,24 +199,41 @@ struct Inner {
     unlocked: Mutex<Option<Unlocked>>,
 }
 
-// @lat: [[server#The host gives the machine#The key protection]]
-/// Makes a vault in the storage: the server key and the recovery key. A new vault has no client,
-/// and [`Clients::pairing_code`] gives the pairing code of its first one. The host decides if the
-/// vault has a PIN.
+// @lat: [[server#A new vault]]
+/// Makes a vault in the storage: the server key and the recovery key. Every host makes its vault
+/// here, and the host decides if the vault has a PIN.
+///
+/// With a first client, it also gives the pairing code of that client. It makes no client when
+/// it makes no vault, such as on a storage that already holds one, which gives
+/// [`Error::Vault`] with `VaultExists`.
 pub async fn init(
     storage: Storage,
     protection: &dyn KeyProtection,
     pin: Option<&str>,
+    first_client: Option<FirstClient<'_>>,
 ) -> Result<Init, Error> {
     let server_key = KeyPair::generate();
     let recovery_key = KeyPair::generate();
 
     let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
-    let _: Vault = Vault::create(storage, &server_key, &recovery_key).await?;
+    let first = match first_client {
+        Some(FirstClient { name, clock }) => {
+            let clients = Clients::new(storage.clone(), clock);
+            let pairing_code = clients.pairing_code(name, ClientAccess::Full).await?;
+            Some((clients, pairing_code))
+        }
+        None => None,
+    };
+    let made = Vault::create(storage, &server_key, &recovery_key).await;
+    if let (Err(_), Some((clients, pairing_code))) = (&made, &first) {
+        let _ = clients.remove(&pairing_code.client.id).await;
+    }
+    let _: Vault = made?;
 
     Ok(Init {
         sealed_server_key,
         recovery_key: recovery_key.to_text(),
+        first_pairing_code: first.map(|(_, pairing_code)| pairing_code),
     })
 }
 

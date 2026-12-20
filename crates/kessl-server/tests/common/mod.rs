@@ -13,7 +13,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use kessl_core::vault::Storage;
-use kessl_server::{ClientAccess, Clients, Clock, KeyProtection, Prompt, Server};
+use kessl_server::{
+    ClientAccess, Clients, Clock, FirstClient, KeyProtection, PairingCode, Prompt, Server,
+};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -45,6 +47,13 @@ impl KeyProtection for Plain {
 
 /// The clock of a test, in milliseconds: the time that the test set, from `NOW` on.
 pub struct TestClock(AtomicU64);
+
+/// The clock starts at `NOW`.
+impl Default for TestClock {
+    fn default() -> Self {
+        Self(AtomicU64::new(NOW * 1000))
+    }
+}
 
 impl TestClock {
     pub fn set(&self, seconds: u64) {
@@ -89,17 +98,40 @@ impl TestHost {
 
     /// A new vault with this PIN, in the storage at this URL.
     pub async fn init_in(storage_url: &str, pin: Option<&str>) -> Self {
+        Self::make(storage_url, pin, None).await.0
+    }
+
+    /// A new vault with this PIN, in the memory of the process, and the pairing code of a first
+    /// client with this name, as a host with no socket makes it.
+    pub async fn init_with_first_client(pin: Option<&str>, name: &str) -> (Self, PairingCode) {
+        let (host, pairing_code) = Self::make("memory:///", pin, Some(name)).await;
+
+        (host, pairing_code.unwrap())
+    }
+
+    async fn make(
+        storage_url: &str,
+        pin: Option<&str>,
+        first_client: Option<&str>,
+    ) -> (Self, Option<PairingCode>) {
         let storage = kessl_core::vault::storage_from_url(storage_url, []).unwrap();
-        let made = kessl_server::init(storage.clone(), &Plain, pin)
+        let clock = Arc::new(TestClock::default());
+        let first_client = first_client.map(|name| FirstClient {
+            name,
+            clock: clock.clone(),
+        });
+        let made = kessl_server::init(storage.clone(), &Plain, pin, first_client)
             .await
             .unwrap();
 
-        Self {
+        let host = Self {
             storage,
-            clock: Arc::new(TestClock(AtomicU64::new(NOW * 1000))),
+            clock,
             sealed_server_key: made.sealed_server_key,
             recovery_key: made.recovery_key,
-        }
+        };
+
+        (host, made.first_pairing_code)
     }
 
     /// The clients as `kessl server clients` reaches them: on the storage, with no server.

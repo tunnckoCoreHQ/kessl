@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use axum::Router;
 use kessl_core::api::{ErrorBody, ErrorCode, MadeVault, pairing_url};
-use kessl_core::vault::{KeyPair, Storage, Vault};
+use kessl_core::vault::{Error as VaultError, Storage};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tower_service::Service;
@@ -24,7 +24,7 @@ use worker::{
 };
 
 use self::storage::R2Storage;
-use crate::{ClientAccess, Clients, Clock, KeyProtection, Server, Via};
+use crate::{Clock, Error, FirstClient, KeyProtection, Server, Via};
 
 /// The binding of the Durable Object class `VaultServer`.
 const SERVER_BINDING: &str = "SERVER";
@@ -188,38 +188,33 @@ impl VaultServer {
             Err(missing) => return not_set_up(missing),
         };
 
-        // A new vault has no client, so it gives the pairing code of the first one. The code comes
-        // first, so a storage that fails here leaves no vault whose keys nobody got.
-        let clients = Clients::new(storage.clone(), Arc::new(WorkerClock));
-        let first = match clients.pairing_code(FIRST_CLIENT, ClientAccess::Full).await {
-            Ok(first) => first,
-            Err(failure) => return error(ErrorCode::Internal, &failure.to_string()),
+        // A Worker has no socket, so its first client pairs with a pairing code.
+        let first_client = FirstClient {
+            name: FIRST_CLIENT,
+            clock: Arc::new(WorkerClock),
         };
-
-        let server_key = KeyPair::generate();
-        let recovery_key = KeyPair::generate();
-        let made: Result<Vault, _> = Vault::create(storage, &server_key, &recovery_key).await;
-        // The token of this route gives no client of a vault that it did not make.
-        if made.is_err() {
-            let _ = clients.remove(&first.client.id).await;
-        }
-        match made {
-            Ok(_) => {}
-            Err(kessl_core::vault::Error::VaultExists) => {
+        let made = match crate::init(storage, &WorkerSecret, None, Some(first_client)).await {
+            Ok(made) => made,
+            Err(Error::Vault(VaultError::VaultExists)) => {
                 return error(ErrorCode::VaultExists, "the bucket already holds a vault");
             }
             Err(failure) => return error(ErrorCode::Internal, &failure.to_string()),
-        }
+        };
+        let server_key = String::from_utf8(made.sealed_server_key)
+            .expect("the key protection of a Worker seals nothing, so its server key is text");
+        let pairing_code = made
+            .first_pairing_code
+            .expect("init gives the pairing code of the first client that it got");
 
         let origin = request.url()?.origin().ascii_serialization();
 
-        let made = MadeVault {
-            server_key: server_key.to_text(),
-            recovery_key: recovery_key.to_text(),
-            pairing_url: pairing_url(&origin, &first.code),
+        let body = MadeVault {
+            server_key,
+            recovery_key: made.recovery_key,
+            pairing_url: pairing_url(&origin, &pairing_code.code),
         };
 
-        Ok(Response::from_json(&made)?.with_status(201))
+        Ok(Response::from_json(&body)?.with_status(201))
     }
 
     fn storage(&self) -> Result<Storage, Missing> {
