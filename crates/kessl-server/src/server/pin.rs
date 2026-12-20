@@ -25,7 +25,7 @@ pub(crate) struct Opened {
 }
 
 // @lat: [[server#The prompt]]
-/// The PIN of the user, and the sealed server key that it opens with the key protection.
+/// Gets the PIN of the user, and opens the sealed server key with it and the key protection.
 ///
 /// The server asks its user through the prompt of its host, to unlock and to confirm each new
 /// service key. One prompt shows at a time for both, and every other request waits for its
@@ -87,19 +87,41 @@ impl UserPin {
             return;
         };
 
+        // The prompt that this request waited for can have unlocked the server.
         let mut last_refusal = self.last_refusal.lock().await;
-        if !is_locked.await || self.refused_lately(*last_refusal) {
+        if !is_locked.await {
+            return;
+        }
+        if self.refused_lately(*last_refusal) {
             return;
         }
 
-        let unlocked = async {
-            let unsealed = self.unseal().ok().filter(UnsealedServerKey::has_pin)?;
-            let server_key = server_key_from_prompt(prompt.as_ref(), Reason::Unlock, &unsealed);
-            unlock(server_key.await?).await.ok()
-        };
-        if unlocked.await.is_none() {
+        if !self.unlock_with(prompt.as_ref(), unlock).await {
             *last_refusal = Some(self.now());
         }
+    }
+
+    /// Shows the prompt until a PIN opens the server key, gives `unlock` that key, and says if
+    /// the unlock worked. It gives up as [`server_key_from_prompt`] does.
+    async fn unlock_with<F, Fut>(&self, prompt: &dyn Prompt, unlock: F) -> bool
+    where
+        F: FnOnce(KeyPair) -> Fut,
+        Fut: Future<Output = Result<(), Error>>,
+    {
+        let Ok(unsealed) = self.unseal() else {
+            return false;
+        };
+        // A vault with no PIN has nothing to ask for.
+        if !unsealed.has_pin() {
+            return false;
+        }
+
+        let Some(server_key) = server_key_from_prompt(prompt, Reason::Unlock, &unsealed).await
+        else {
+            return false;
+        };
+
+        unlock(server_key).await.is_ok()
     }
 
     /// The server key that confirms a new service key, for that one request. It gives `None` for
@@ -156,6 +178,7 @@ impl UserPin {
         last_refusal.is_some_and(|refused| self.now().abs_diff(refused) < ASK_AGAIN_AFTER)
     }
 
+    /// The time of the clock of the host, in seconds since the Unix epoch.
     fn now(&self) -> u64 {
         self.clock.now().as_secs()
     }
@@ -219,10 +242,10 @@ mod tests {
         }
     }
 
-    /// A clock that shows the seconds that the test set.
-    struct FakeClock(AtomicU64);
+    /// The clock of a test: the time that the test set, in seconds since the Unix epoch.
+    struct TestClock(AtomicU64);
 
-    impl Clock for FakeClock {
+    impl Clock for TestClock {
         fn now(&self) -> Duration {
             Duration::from_secs(self.0.load(Ordering::SeqCst))
         }
@@ -230,7 +253,7 @@ mod tests {
 
     /// A prompt that shows until the test gives its next answer. It notes each time it showed,
     /// and it fails the test when two prompts show at the same time or no answer comes.
-    struct FakePrompt {
+    struct TestPrompt {
         answers: Mutex<UnboundedReceiver<Answer>>,
         next_answer: UnboundedSender<Answer>,
         /// The reason and the flag `wrong_pin` of each time that the prompt showed.
@@ -247,7 +270,7 @@ mod tests {
         }
     }
 
-    impl FakePrompt {
+    impl TestPrompt {
         fn new() -> Self {
             let (next_answer, answers) = mpsc::unbounded_channel();
 
@@ -278,7 +301,7 @@ mod tests {
         }
     }
 
-    impl Prompt for FakePrompt {
+    impl Prompt for TestPrompt {
         fn ask<'a>(
             &'a self,
             reason: Reason<'a>,
@@ -303,20 +326,20 @@ mod tests {
         }
     }
 
-    /// The PIN of a server whose host has a fake prompt and a fake clock.
-    struct Machine {
+    /// A host with a test prompt and a test clock, and the PIN of its server.
+    struct Host {
         pin: Arc<UserPin>,
-        prompt: Arc<FakePrompt>,
-        clock: Arc<FakeClock>,
+        prompt: Arc<TestPrompt>,
+        clock: Arc<TestClock>,
         server_key: KeyPair,
     }
 
-    impl Machine {
+    impl Host {
         fn new(pin: Option<&str>, with_prompt: bool) -> Self {
             let server_key = KeyPair::generate();
             let sealed = seal_server_key(&Plain, &server_key, pin).unwrap();
-            let prompt = Arc::new(FakePrompt::new());
-            let clock = Arc::new(FakeClock(AtomicU64::new(NOW)));
+            let prompt = Arc::new(TestPrompt::new());
+            let clock = Arc::new(TestClock(AtomicU64::new(NOW)));
             let host_prompt = with_prompt.then(|| prompt.clone() as Arc<dyn Prompt>);
             let pin = UserPin::new(Arc::new(Plain), sealed, host_prompt, clock.clone());
 
@@ -336,8 +359,8 @@ mod tests {
             self.clock.0.fetch_add(seconds, Ordering::SeqCst);
         }
 
-        /// Asks for the PIN to unlock, on a task of its own, and gives the server key that it
-        /// unlocked with. The server is locked until then.
+        /// Asks for the PIN to unlock, on a task of its own, and gives the recipient of the server
+        /// key that it unlocked with. The server is locked until then.
         fn unlocks(&self) -> JoinHandle<Option<String>> {
             self.unlocks_with(Ok(()))
         }
@@ -397,60 +420,60 @@ mod tests {
 
     #[test]
     fn open_takes_the_pin_of_the_host_or_of_a_request_and_asks_nobody() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let opened = machine.pin.open(Some(PIN)).unwrap();
+        let opened = host.pin.open(Some(PIN)).unwrap();
 
-        assert_eq!(Some(opened.server_key.recipient()), machine.recipient());
+        assert_eq!(Some(opened.server_key.recipient()), host.recipient());
         assert!(opened.has_pin);
-        assert!(matches!(machine.pin.open(None), Err(Error::PinNeeded)));
+        assert!(matches!(host.pin.open(None), Err(Error::PinNeeded)));
         assert!(matches!(
-            machine.pin.open(Some(WRONG_PIN)),
+            host.pin.open(Some(WRONG_PIN)),
             Err(Error::WrongPin)
         ));
-        assert!(machine.prompt.shown().is_empty());
+        assert!(host.prompt.shown().is_empty());
     }
 
     #[test]
     fn open_takes_no_pin_for_a_server_key_with_none() {
-        let machine = Machine::new(None, true);
+        let host = Host::new(None, true);
 
-        let opened = machine.pin.open(None).unwrap();
+        let opened = host.pin.open(None).unwrap();
 
-        assert_eq!(Some(opened.server_key.recipient()), machine.recipient());
+        assert_eq!(Some(opened.server_key.recipient()), host.recipient());
         assert!(!opened.has_pin);
     }
 
     #[tokio::test]
     async fn the_pin_of_the_prompt_unlocks_with_the_server_key() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let unlocked = machine.unlocks();
-        machine.prompt.gives_the_pin(PIN);
+        let unlocked = host.unlocks();
+        host.prompt.gives_the_pin(PIN);
 
-        assert_eq!(unlocked.await.unwrap(), machine.recipient());
-        assert_eq!(machine.prompt.shown(), [unlock(false)]);
+        assert_eq!(unlocked.await.unwrap(), host.recipient());
+        assert_eq!(host.prompt.shown(), [unlock(false)]);
     }
 
     #[tokio::test]
     async fn a_wrong_pin_shows_the_prompt_again_and_the_third_ends_as_a_refusal() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let unlocked = machine.unlocks();
+        let unlocked = host.unlocks();
         for _ in 0..3 {
-            machine.prompt.gives_the_pin(WRONG_PIN);
+            host.prompt.gives_the_pin(WRONG_PIN);
         }
 
         assert_eq!(unlocked.await.unwrap(), None);
         assert_eq!(
-            machine.prompt.shown(),
+            host.prompt.shown(),
             [unlock(false), unlock(true), unlock(true)]
         );
 
-        let unlocked = machine.unlocks();
+        let unlocked = host.unlocks();
         assert_eq!(unlocked.await.unwrap(), None);
         assert_eq!(
-            machine.prompt.shown().len(),
+            host.prompt.shown().len(),
             3,
             "a prompt showed after a refusal"
         );
@@ -458,83 +481,83 @@ mod tests {
 
     #[tokio::test]
     async fn a_refusal_of_an_unlock_shows_no_prompt_for_30_seconds_also_for_a_new_service_key() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let unlocked = machine.unlocks();
-        machine.prompt.gives_nothing();
+        let unlocked = host.unlocks();
+        host.prompt.gives_nothing();
         assert_eq!(unlocked.await.unwrap(), None);
 
-        machine.later(29);
-        assert_eq!(machine.unlocks().await.unwrap(), None);
-        let confirmed = machine.confirms("backup").await.unwrap();
+        host.later(29);
+        assert_eq!(host.unlocks().await.unwrap(), None);
+        let confirmed = host.confirms("backup").await.unwrap();
         assert!(matches!(confirmed, Err(Error::NotConfirmed)));
-        assert_eq!(machine.prompt.shown(), [unlock(false)]);
+        assert_eq!(host.prompt.shown(), [unlock(false)]);
 
-        machine.later(1);
-        let unlocked = machine.unlocks();
-        machine.prompt.gives_the_pin(PIN);
-        assert_eq!(unlocked.await.unwrap(), machine.recipient());
-        assert_eq!(machine.prompt.shown(), [unlock(false), unlock(false)]);
+        host.later(1);
+        let unlocked = host.unlocks();
+        host.prompt.gives_the_pin(PIN);
+        assert_eq!(unlocked.await.unwrap(), host.recipient());
+        assert_eq!(host.prompt.shown(), [unlock(false), unlock(false)]);
     }
 
     #[tokio::test]
     async fn a_refusal_of_a_new_service_key_shows_no_prompt_for_30_seconds_also_for_an_unlock() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let confirmed = machine.confirms("backup");
-        machine.prompt.gives_nothing();
+        let confirmed = host.confirms("backup");
+        host.prompt.gives_nothing();
         assert!(matches!(confirmed.await.unwrap(), Err(Error::NotConfirmed)));
 
-        machine.later(29);
-        assert_eq!(machine.unlocks().await.unwrap(), None);
-        assert_eq!(machine.prompt.shown(), [new_service_key("backup", false)]);
+        host.later(29);
+        assert_eq!(host.unlocks().await.unwrap(), None);
+        assert_eq!(host.prompt.shown(), [new_service_key("backup", false)]);
 
-        machine.later(1);
-        let confirmed = machine.confirms("backup");
-        machine.prompt.gives_the_pin(PIN);
-        assert_eq!(confirmed.await.unwrap().unwrap(), machine.recipient());
+        host.later(1);
+        let confirmed = host.confirms("backup");
+        host.prompt.gives_the_pin(PIN);
+        assert_eq!(confirmed.await.unwrap().unwrap(), host.recipient());
     }
 
     #[tokio::test]
     async fn an_unlock_that_fails_after_the_right_pin_is_a_refusal() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let unlocked = machine.unlocks_with(Err(Error::ServerKey));
-        machine.prompt.gives_the_pin(PIN);
+        let unlocked = host.unlocks_with(Err(Error::ServerKey));
+        host.prompt.gives_the_pin(PIN);
         unlocked.await.unwrap();
 
-        assert_eq!(machine.unlocks().await.unwrap(), None);
-        assert_eq!(machine.prompt.shown(), [unlock(false)]);
+        assert_eq!(host.unlocks().await.unwrap(), None);
+        assert_eq!(host.prompt.shown(), [unlock(false)]);
     }
 
     #[tokio::test]
     async fn one_prompt_shows_at_a_time_and_a_new_service_key_waits_for_the_unlock() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let unlocked = machine.unlocks();
-        machine.until_the_prompt_shows().await;
-        let confirmed = machine.confirms("backup");
+        let unlocked = host.unlocks();
+        host.until_the_prompt_shows().await;
+        let confirmed = host.confirms("backup");
         let_the_tasks_run().await;
         assert!(!confirmed.is_finished());
-        assert_eq!(machine.prompt.shown(), [unlock(false)]);
+        assert_eq!(host.prompt.shown(), [unlock(false)]);
 
-        machine.prompt.gives_the_pin(PIN);
-        assert_eq!(unlocked.await.unwrap(), machine.recipient());
-        machine.prompt.gives_the_pin(PIN);
-        assert_eq!(confirmed.await.unwrap().unwrap(), machine.recipient());
+        host.prompt.gives_the_pin(PIN);
+        assert_eq!(unlocked.await.unwrap(), host.recipient());
+        host.prompt.gives_the_pin(PIN);
+        assert_eq!(confirmed.await.unwrap().unwrap(), host.recipient());
         assert_eq!(
-            machine.prompt.shown(),
+            host.prompt.shown(),
             [unlock(false), new_service_key("backup", false)]
         );
     }
 
     #[tokio::test]
     async fn a_request_that_waited_for_the_prompt_asks_nobody_when_the_server_is_unlocked() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let first = machine.unlocks();
-        machine.until_the_prompt_shows().await;
-        let pin = machine.pin.clone();
+        let first = host.unlocks();
+        host.until_the_prompt_shows().await;
+        let pin = host.pin.clone();
         let waiting = tokio::spawn(async move {
             let mut unlocked = false;
             let unlock = |_| {
@@ -548,65 +571,62 @@ mod tests {
         let_the_tasks_run().await;
         assert!(!waiting.is_finished());
 
-        machine.prompt.gives_the_pin(PIN);
+        host.prompt.gives_the_pin(PIN);
 
-        assert_eq!(first.await.unwrap(), machine.recipient());
+        assert_eq!(first.await.unwrap(), host.recipient());
         assert!(!waiting.await.unwrap());
-        assert_eq!(machine.prompt.shown(), [unlock(false)]);
+        assert_eq!(host.prompt.shown(), [unlock(false)]);
     }
 
     #[tokio::test]
     async fn a_request_that_ended_while_its_prompt_showed_is_no_refusal() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let ended = machine.unlocks();
-        machine.until_the_prompt_shows().await;
+        let ended = host.unlocks();
+        host.until_the_prompt_shows().await;
         ended.abort();
         let_the_tasks_run().await;
-        assert!(!machine.prompt.is_showing(), "the prompt still shows");
+        assert!(!host.prompt.is_showing(), "the prompt still shows");
 
-        let unlocked = machine.unlocks();
-        machine.prompt.gives_the_pin(PIN);
+        let unlocked = host.unlocks();
+        host.prompt.gives_the_pin(PIN);
 
-        assert_eq!(unlocked.await.unwrap(), machine.recipient());
-        assert_eq!(machine.prompt.shown(), [unlock(false), unlock(false)]);
+        assert_eq!(unlocked.await.unwrap(), host.recipient());
+        assert_eq!(host.prompt.shown(), [unlock(false), unlock(false)]);
     }
 
     #[tokio::test]
     async fn a_host_with_a_prompt_takes_no_pin_in_the_request_for_a_new_service_key() {
-        let machine = Machine::with_prompt();
+        let host = Host::with_prompt();
 
-        let confirmed = machine.pin.confirm("backup", Access::Read, Some(PIN)).await;
+        let confirmed = host.pin.confirm("backup", Access::Read, Some(PIN)).await;
 
         assert!(matches!(confirmed, Err(Error::PinInRequest)));
-        assert!(machine.prompt.shown().is_empty());
+        assert!(host.prompt.shown().is_empty());
     }
 
     #[tokio::test]
     async fn a_host_with_no_prompt_unlocks_nothing_and_takes_the_pin_in_the_request() {
-        let machine = Machine::new(Some(PIN), false);
+        let host = Host::new(Some(PIN), false);
 
-        assert_eq!(machine.unlocks().await.unwrap(), None);
-        let confirm = |pin| machine.pin.confirm("backup", Access::Read, pin);
+        assert_eq!(host.unlocks().await.unwrap(), None);
+        let confirm = |pin| host.pin.confirm("backup", Access::Read, pin);
         let confirmed = confirm(Some(PIN)).await.unwrap();
-        assert_eq!(confirmed.map(|key| key.recipient()), machine.recipient());
+        assert_eq!(confirmed.map(|key| key.recipient()), host.recipient());
         assert!(matches!(confirm(None).await, Err(Error::PinNeeded)));
         assert!(matches!(
             confirm(Some(WRONG_PIN)).await,
             Err(Error::WrongPin)
         ));
-        assert!(machine.prompt.shown().is_empty());
+        assert!(host.prompt.shown().is_empty());
     }
 
     #[tokio::test]
     async fn a_server_key_with_no_pin_asks_nobody() {
-        let machine = Machine::new(None, true);
+        let host = Host::new(None, true);
 
-        assert_eq!(machine.unlocks().await.unwrap(), None);
-        assert!(matches!(
-            machine.confirms("backup").await.unwrap(),
-            Ok(None)
-        ));
-        assert!(machine.prompt.shown().is_empty());
+        assert_eq!(host.unlocks().await.unwrap(), None);
+        assert!(matches!(host.confirms("backup").await.unwrap(), Ok(None)));
+        assert!(host.prompt.shown().is_empty());
     }
 }
