@@ -68,7 +68,7 @@ kessl/
 ├── skills -> docs/skills       # The link to the skills for agents
 ├── GLOSSARY.md                 # The terms
 ├── AGENTS.md                   # The rules for agents, and CLAUDE.md beside it
-├── .depot/                     # Depot CI: workflows/ci.yml, and the actions setup and nightly-version
+├── .depot/                     # Depot CI: workflows/ci.yml and workflows/release.yml, and the actions setup and nightly-version
 ├── .sampo/                     # Sampo: config.toml, and the changesets that wait for a release in changesets/
 ├── README.md
 └── LICENSE                     # AGPL 3.0
@@ -116,3 +116,4 @@ kessl/
 - 2026-12-20: Added `prompt.rs`, `pinentry.rs`, and the test `prompt` of the server.
 - 2026-12-20: Added the crate `kessl-settings`, which the three binaries use.
 - 2026-12-20: Added `service_keys.rs` in the vault crate, and the tests `service_keys` of the vault and of the server.
+- 2026-12-20: Added the workflow `release.yml`.

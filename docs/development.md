@@ -104,7 +104,7 @@ The job `check` fails for a changeset that leaves a crate out. It also fails for
 
 ### What a push to `master` does
 
-Four jobs of `.depot/workflows/ci.yml` run on a push to `master` only: `plan`, `binaries`, `release`, and `nightly`. They do not run for a pull request or for the merge queue, and none of them is a required check.
+The workflow `.depot/workflows/release.yml` runs on a push to `master` only. It does not run for a pull request or for the merge queue, so a pull request shows none of its jobs, and none of them is a required check. Its job `ci` calls `.depot/workflows/ci.yml`, which runs `check`, `test`, and `wasm` on the pushed commit. Its other jobs are `plan`, `binaries`, `release`, and `nightly`. The jobs `release` and `nightly` wait for `ci`, so a commit that fails a check publishes nothing.
 
 1. **A nightly.** When the push adds a changeset, the job `nightly` builds the version `<version>-nightly.<date>.<count>`, for example `0.1.0-nightly.20261220.31`. The part `<version>` is the version of the release PR, `<date>` is the UTC date of the commit as `YYYYMMDD`, and `<count>` is the number of commits. The job moves the tag `nightly` to a commit that holds that version and its changelog, and it replaces the GitHub prerelease "Nightly" on that tag. The repo has one such prerelease, and it holds the last nightly.
 2. **The release PR.** While a changeset waits in `.sampo/changesets/`, the job `release` opens or updates the pull request "chore: release kessl" from the branch `release/master`. That pull request removes the changesets, sets the new version in `Cargo.toml` and `Cargo.lock`, and writes the `CHANGELOG.md` of each crate. Sampo makes the branch again from `master` on each run, with one commit, and pushes it with force.
@@ -139,3 +139,4 @@ The tag tells that a stable release is done. So a stable release that fails befo
 - 2026-12-20: Added the tests of the prompt. Every test that runs the binary `kessl-server` has a `pinentry` of the test first on its path, which shows no prompt, so no test shows a prompt of this machine.
 - 2026-12-20: Added the tests of `kessl-settings`, and its check for WebAssembly.
 - 2026-12-20: Added the tests of the service keys.
+- 2026-12-20: The release jobs moved to their own workflow, `.depot/workflows/release.yml`, which runs on a push to `master` only and calls `ci.yml` first.
