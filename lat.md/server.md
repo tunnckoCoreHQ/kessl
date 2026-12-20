@@ -52,6 +52,8 @@ A locked server asks the user for the PIN when a request needs an entry, so a lo
 - The server drops a request that its client ended, and its prompt goes away with it. The bridge ends its call when the browser cancels.
 - Each new service key shows the prompt too, also on an unlocked server, and the PIN opens the server key for that one request. See [[0024-every-new-service-key-needs-the-pin-of-the-user]].
 
+One module, [[crates/kessl-server/src/server/pin.rs#UserPin]], asks for the PIN for an unlock and for a new service key. It holds the sealed server key, the prompt, and the time of the last refusal. So the two share one prompt at a time and one wait of 30 seconds because they call the same module, and no caller keeps that rule by itself. On a host with no prompt, it takes the PIN that the request sent. Its tests use a fake prompt and a fake clock, and no router.
+
 The pinentry program of a Linux machine gets the name of a new service key in its text. A control character of the name shows as U+FFFD, and a `%` goes as `%25`, so a name cannot add a line or change how the access reads.
 
 ## The idle lock
