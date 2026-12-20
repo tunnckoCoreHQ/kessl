@@ -1,3 +1,7 @@
+use std::io;
+
+use crate::vault::server_key::MIN_PIN_LENGTH;
+
 /// What can go wrong in the vault.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -42,6 +46,14 @@ pub enum Error {
     InvalidKey,
     #[error("the PIN is wrong")]
     WrongPin,
+    #[error("a PIN has {min} characters or more", min = MIN_PIN_LENGTH)]
+    ShortPin,
+    #[error("the vault has a PIN, and the unlock gave none")]
+    PinNeeded,
+    #[error("the key protection failed: {0}")]
+    Protection(io::Error),
+    #[error("the unsealed bytes are no server key")]
+    InvalidServerKey,
     #[error("the key is not the recovery key of the vault")]
     WrongRecoveryKey,
     #[error("the vault has more than one server key, so name the recipient of the one to replace: {}", .0.join(", "))]

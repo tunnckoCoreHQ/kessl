@@ -7,6 +7,7 @@ mod entries;
 mod generator;
 mod keys;
 mod recipients;
+mod server_key;
 mod service_keys;
 mod storage;
 mod uses;

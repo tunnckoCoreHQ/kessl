@@ -9,3 +9,11 @@ Now one library crate, `kessl-core`, holds the three as the modules `vault`, `se
 We lose a check that cargo gave. The crate `kessl-vault` could not use HTTP, because its manifest had no HTTP crate. Now `ureq` is a dependency of `kessl-core` on Unix, and only the `use` lines keep it out of the module `vault`. The job `wasm` still fails when the module `vault` or `settings` uses a crate that does not build for WebAssembly. The server library uses only the module `vault`, and it now compiles the module `settings` too, which is small.
 
 We rejected a fourth crate that only re-exports the three, because the programs would depend on one crate, but the workspace would keep the three manifests and add a fourth.
+
+## The sealed server key
+
+The module `vault` also holds the sealed server key: the trait `KeyProtection`, the seal of a server key with a PIN or with none, its open, and the check of a new PIN.
+
+Three parts of kessl keep a server key: the commands of `kessl server`, the Worker, and the server library. The server library held the seal and the open, it asked the form of the unsealed bytes in four places, and the commands and the Worker leaned on that form too. Now the module [[crates/kessl-core/src/vault/server_key.rs]] holds the form, and the server asks it only whether the server key has a PIN. So the form has one owner, and the tests of the form need no `tokio` and no router. The crate `kessl-server` re-exports `KeyProtection`, `seal_server_key`, `open_server_key`, and `check_pin`, so the commands of `kessl server` and the Worker did not change. Its `Error` keeps its variants for the PIN, which its router matches on.
+
+The module `vault` now knows the PIN of a vault, but it still has no HTTP and starts no process: each host gives its key protection as a value, such as `systemd-creds` on a Linux machine. We rejected to keep the module in the crate `kessl-server`, because the commands of `kessl server` read and write the same form, and a test of the server needs `tokio` and a router.

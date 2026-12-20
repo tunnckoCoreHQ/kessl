@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_core::vault::{KeyPair, Storage, Vault};
+use kessl_core::vault::{KeyPair, Storage, UnsealedServerKey, Vault};
 use kessl_server::{ClientAccess, Clients, Clock, Error, KeyProtection, Opener, Server, Via};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -957,7 +957,8 @@ async fn the_generator_makes_a_value_from_every_recipe_and_stores_nothing() {
 #[tokio::test]
 async fn a_vault_with_a_pin_unlocks_only_with_the_pin() {
     let machine = Machine::init_with(Some(PIN)).await;
-    assert!(KeyPair::is_pin_file(&machine.sealed_server_key));
+    let unsealed = UnsealedServerKey::unseal(&Plain, &machine.sealed_server_key).unwrap();
+    assert!(unsealed.has_pin());
     let (_, client) = machine.server(None);
 
     let (status, body) = client.json(Method::POST, "/v1/unlock", None).await;
@@ -1349,13 +1350,9 @@ async fn a_second_server_has_a_server_key_of_its_own() {
     let first = Machine::init().await;
     let joined = kessl_server::join(&Plain, Some("1234")).unwrap();
 
-    assert!(KeyPair::is_pin_file(&joined.sealed_server_key));
-    let needed = kessl_server::open_server_key(&Plain, &joined.sealed_server_key, None);
-    assert!(matches!(needed, Err(kessl_server::Error::PinNeeded)));
-    let wrong = kessl_server::open_server_key(&Plain, &joined.sealed_server_key, Some("4321"));
-    assert!(matches!(wrong, Err(kessl_server::Error::WrongPin)));
-    let server_key =
-        kessl_server::open_server_key(&Plain, &joined.sealed_server_key, Some("1234")).unwrap();
+    let unsealed = UnsealedServerKey::unseal(&Plain, &joined.sealed_server_key).unwrap();
+    assert!(unsealed.has_pin());
+    let server_key = unsealed.open(Some("1234")).unwrap();
     assert_eq!(server_key.recipient(), joined.recipient);
     assert!(joined.recipient.starts_with("age1pq1"));
 

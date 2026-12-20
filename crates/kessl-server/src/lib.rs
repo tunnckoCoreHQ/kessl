@@ -15,16 +15,14 @@ pub mod machine;
 #[cfg(not(target_arch = "wasm32"))]
 mod pinentry;
 mod prompt;
-mod protection;
 mod server;
 #[cfg(feature = "passkey")]
 mod session;
 
 pub use clients::{Client, ClientAccess, Clients, Paired, PairingCode};
 pub use clock::Clock;
+pub use kessl_core::vault::{KeyProtection, check_pin, open_server_key, seal_server_key};
 pub use prompt::{Answer, Prompt, Reason};
-pub use protection::KeyProtection;
 pub use server::{
-    Error, Init, Joined, Opener, Replaced, Server, Via, check_pin, init, join, open_server_key,
-    replace_server_key, seal_server_key,
+    Error, Init, Joined, Opener, Replaced, Server, Via, init, join, replace_server_key,
 };

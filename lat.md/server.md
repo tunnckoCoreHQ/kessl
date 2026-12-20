@@ -21,7 +21,9 @@ The host also tells the router how each request came, with [[crates/kessl-server
 
 A host seals the server key at rest. On a Linux machine, the PIN encrypts the server key first, so an unlock needs the machine and the PIN, as [[0006-the-pin-and-the-machine-open-the-server-key]] says.
 
-The server seals the server key before it writes `vault/meta.age`, so a key protection that fails leaves no vault that nobody can open. With no PIN, the key protection seals the text of the server key itself, and the Worker takes this path. The server tells the two apart by the unsealed bytes, because a PIN file is an `age` file.
+The server seals the server key before it writes `vault/meta.age`, so a key protection that fails leaves no vault that nobody can open. With no PIN, the key protection seals the text of the server key itself, and the Worker takes this path.
+
+The module [[crates/kessl-core/src/vault/server_key.rs]] holds both forms and the check of a new PIN. The commands of `kessl server` and the server seal and open the server key with it, and the Worker opens its secret with it through the server. It tells the two forms apart by the unsealed bytes, because a PIN file is an `age` file, and the server asks it only whether the server key has a PIN. The server unseals once for an unlock, for its prompt, and for a new service key, and it tries each PIN of the prompt on those bytes, so the key protection runs once. The `Error` of `kessl-server` keeps its variants for the PIN, because the router matches on them. See [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client#The sealed server key]].
 
 ### The clock
 
