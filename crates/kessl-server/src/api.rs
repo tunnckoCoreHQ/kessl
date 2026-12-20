@@ -432,6 +432,12 @@ async fn add_entry(
 ) -> Result<(StatusCode, Json<ListedEntry>), ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let new: NewEntry = read_json(&body)?;
+    if new.site.is_empty() {
+        return Err(ApiError::new(
+            ErrorCode::BadRequest,
+            "the entry has an empty site: an entry is named <site>/<name>",
+        ));
+    }
 
     let entry = passkey::new_entry(new, server.now())?;
     vault.put(&entry).await?;

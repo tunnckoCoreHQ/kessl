@@ -77,7 +77,7 @@ An error is the JSON `{"error": "<code>", "message": "<text>"}`. A message quote
 
 | Status | Code | When |
 | --- | --- | --- |
-| `400` | `bad_request` | The body is not the JSON that the route takes, or it gives a PIN for a new service key to a server with a prompt |
+| `400` | `bad_request` | The body is not the JSON that the route takes, it gives a new entry an empty site, or it gives a PIN for a new service key to a server with a prompt |
 | `400` | `invalid_id` | The id of the entry is not lowercase hex |
 | `400` | `wrong_kind` | The entry has another kind than the route needs |
 | `400` | `invalid_secret` | The secret cannot be used, or the credential is no passkey of this site and id |
