@@ -23,9 +23,9 @@ The function `Setting::first_given` in `crates/kessl-settings/src/setting.rs` ho
 | `listen` | `--listen` | `KESSL_LISTEN` | `kessl-server` | None: the server listens only on the socket of the vault. A value adds a TCP address, which has no TLS yet. |
 | `lock-after` | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server`, and only its command `run` has the flag | `10m` |
 | `pinentry` | `--pinentry` | `KESSL_PINENTRY` | `kessl-server`, and only its command `run` has the flag | `pinentry`: a path, or a name in a folder of `PATH` |
-| `server` | `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The socket of the vault, `$XDG_RUNTIME_DIR/kessl/<vault>.sock`. A value is a TCP address as a URL, which has no TLS yet. |
-| `client-token-file` | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | `client.token` in the folder of the vault |
-| `bridge-token-file` | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl-bridge` | `bridge.token` in the folder of the vault |
+| `server` | `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The address of the pairing of the client, else the socket of the vault, `$XDG_RUNTIME_DIR/kessl/<vault>.sock`. A value is a TCP address as a URL, which has no TLS yet. |
+| `client-token-file` | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | None: the pairing of the client gives the client token |
+| `bridge-token-file` | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl-bridge` | None: the pairing of the bridge gives its client token |
 
 The enum `Setting` in `crates/kessl-settings/src/setting.rs` is this table: the name, the programs, and whether the config file can give the setting. A new setting adds a variant there, its default in `Machine::get` in `crates/kessl-settings/src/machine.rs`, and its flag in each binary that takes it. A test of each binary checks that its flags are the settings of its program.
 
@@ -53,16 +53,16 @@ server = "http://127.0.0.1:7400"
 
 ## Secrets
 
-A secret is never a setting, so no key of the config file holds one. Each secret stays in its variable and in its own file.
+A secret is never a setting, so no key of the config file holds one. Each secret stays in its variable, in its own file, or in the pairing of its client.
 
 | Secret | Variable | File |
 |--------|----------|------|
 | The PIN | `KESSL_PIN` | None |
-| The client token | `KESSL_TOKEN` | The file that `client-token-file` names |
-| The bridge token | None | The file that `bridge-token-file` names |
+| The client token of `kessl` | `KESSL_TOKEN` | The file that `client-token-file` names, else the pairing |
+| The client token of the bridge | None | The file that `bridge-token-file` names, else the pairing |
 | A service key | `KESSL_SERVICE_KEY` | None. The agent keeps it where it chooses. |
 
-The client takes the client token from the file of the flag `--client-token-file`, then from `KESSL_TOKEN`, then from the file that the setting `client-token-file` names. A service key in `KESSL_SERVICE_KEY` wins over all three.
+The client takes the client token from the file of the flag `--client-token-file`, then from `KESSL_TOKEN`, then from the file that the setting `client-token-file` names, then from its pairing. A service key in `KESSL_SERVICE_KEY` wins over all of them. The pairing of a client is in `$XDG_CONFIG_HOME/kessl-client/<vault>/`, apart from the folder of the vault, and the page [architecture.md](architecture.md#the-pairing-of-a-client) gives it. With no flag, no variable, and no config file for `server`, the address of the pairing wins over the socket, and `kessl settings` names the pairing as the place: `the pairing <file>`.
 
 ## The command `kessl settings`
 

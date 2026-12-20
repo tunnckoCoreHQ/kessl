@@ -15,10 +15,8 @@ use soft_fido2_crypto::pin_protocol::v2;
 use soft_fido2_ctap::cbor::{self, Value};
 
 const SERVER_KEY_SECRET: &str = "KESSL_SERVER_KEY";
-const CLIENT_TOKEN_SECRET: &str = "KESSL_CLIENT_TOKEN";
-const BRIDGE_TOKEN_SECRET: &str = "KESSL_BRIDGE_TOKEN";
-const CLIENT_TOKEN: &str = "the-client-token";
-const BRIDGE_TOKEN: &str = "the-bridge-token";
+const INIT_TOKEN_SECRET: &str = "KESSL_INIT_TOKEN";
+const INIT_TOKEN: &str = "the-init-token";
 
 /// The first start compiles the crate for `wasm32-unknown-unknown`.
 const START_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -100,6 +98,10 @@ struct Worker {
     wrangler: Child,
     address: String,
     agent: ureq::Agent,
+    /// The client token of a client with the access `full`, once one paired.
+    full_token: String,
+    /// The client token of a client with the access `sign`, the bridge, once one paired.
+    sign_token: String,
 }
 
 impl Worker {
@@ -133,6 +135,8 @@ impl Worker {
             wrangler: wrangler.spawn().expect("`wrangler` is on the PATH"),
             address: format!("http://127.0.0.1:{port}"),
             agent: ureq::Agent::new_with_config(config),
+            full_token: String::new(),
+            sign_token: String::new(),
         };
         worker.wait_for_an_answer();
 
@@ -185,12 +189,26 @@ impl Worker {
         )
     }
 
-    /// Sends one request as a client does, with the client token and JSON.
+    /// Sends a pairing code, as a new client does, and gives the client token that pairing gives.
+    fn pair(&self, code: &str, access: &str) -> String {
+        let url = format!("{}/v1/pair", self.address);
+        let body = json!({"code": code}).to_string();
+
+        let mut answer = self.agent.post(&url).send(body).unwrap();
+        let paired: Json =
+            serde_json::from_slice(&answer.body_mut().read_to_vec().unwrap()).unwrap();
+        assert_eq!(answer.status().as_u16(), 200, "{paired}");
+        assert_eq!(paired["access"], access);
+
+        paired["token"].as_str().unwrap().to_owned()
+    }
+
+    /// Sends one request as a client with the access `full` does, with its client token and JSON.
     fn json(&self, method: &str, path: &str, body: Option<Json>) -> (u16, Json) {
         let body = body.map(|body| body.to_string());
         let body = body.as_ref().map(|body| body.as_bytes());
 
-        let (status, answer) = self.send(method, path, CLIENT_TOKEN, body);
+        let (status, answer) = self.send(method, path, &self.full_token, body);
 
         (
             status,
@@ -198,12 +216,12 @@ impl Worker {
         )
     }
 
-    /// Sends one CTAP command as the bridge does, with the bridge token, and gives the CBOR data
+    /// Sends one CTAP command as the bridge does, with its client token, and gives the CBOR data
     /// of the answer.
     fn ctap(&self, command: u8, parameters: Value) -> Value {
         let request = [&[command], cbor::encode(&parameters).unwrap().as_slice()].concat();
 
-        let (status, answer) = self.send("POST", "/v1/ctap", BRIDGE_TOKEN, Some(&request));
+        let (status, answer) = self.send("POST", "/v1/ctap", &self.sign_token, Some(&request));
         assert_eq!(status, 200);
         assert_eq!(answer[0], CTAP_SUCCESS, "the CTAP status of {command:#04x}");
 
@@ -329,38 +347,47 @@ impl Drop for Worker {
 
 #[test]
 #[ignore = "needs `wrangler` and `worker-build` on the PATH, and the target `wasm32-unknown-unknown`"]
-fn a_worker_makes_its_vault_and_keeps_a_passkey_and_a_note_when_it_starts_again() {
+fn a_worker_makes_its_vault_with_a_first_pairing_url_and_keeps_a_passkey_and_a_note() {
     let state = tempfile::tempdir().unwrap();
-    let tokens = [
-        (CLIENT_TOKEN_SECRET, CLIENT_TOKEN),
-        (BRIDGE_TOKEN_SECRET, BRIDGE_TOKEN),
-    ];
+    let init_token = (INIT_TOKEN_SECRET, INIT_TOKEN);
 
-    let worker = Worker::start(state.path(), &tokens);
+    let mut worker = Worker::start(state.path(), &[init_token]);
     assert_eq!(worker.send("GET", "/v1/status", "no-token", None).0, 401);
-    assert_eq!(
-        worker.json("GET", "/v1/status", None),
-        (200, json!({"locked": true}))
-    );
-    assert_eq!(worker.send("POST", "/v1/init", BRIDGE_TOKEN, None).0, 401);
-    let (status, keys) = worker.json("POST", "/v1/init", None);
+    assert_eq!(worker.send("POST", "/v1/init", "no-token", None).0, 401);
+    let (status, made) = worker.send("POST", "/v1/init", INIT_TOKEN, None);
+    let made: Json = serde_json::from_slice(&made).unwrap();
     assert_eq!(status, 201);
-    assert_eq!(worker.json("POST", "/v1/init", None).0, 409);
-    let server_key = keys["server_key"].as_str().unwrap();
+    assert_eq!(worker.send("POST", "/v1/init", INIT_TOKEN, None).0, 409);
+    let server_key = made["server_key"].as_str().unwrap();
     assert!(
-        keys["recovery_key"]
+        made["recovery_key"]
             .as_str()
             .unwrap()
             .starts_with("AGE-SECRET-KEY-PQ-1")
     );
+    let pairing_url = made["pairing_url"].as_str().unwrap();
+    let (address, code) = pairing_url.split_once("/#").unwrap();
+    assert_eq!(address, worker.address);
+    worker.full_token = worker.pair(code, "full");
+    assert_eq!(
+        worker.json("GET", "/v1/status", None),
+        (200, json!({"locked": true})),
+        "a client pairs with a locked server"
+    );
+    let full_token = worker.full_token.clone();
     drop(worker);
 
-    let secrets = [tokens[0], tokens[1], (SERVER_KEY_SECRET, server_key)];
-    let worker = Worker::start(state.path(), &secrets);
+    let secrets = [init_token, (SERVER_KEY_SECRET, server_key)];
+    let mut worker = Worker::start(state.path(), &secrets);
+    worker.full_token = full_token.clone();
     assert_eq!(
         worker.json("GET", "/v1/status", None),
         (200, json!({"locked": false}))
     );
+    let new_client = json!({"name": "bridge", "access": "sign"});
+    let (status, bridge) = worker.json("POST", "/v1/clients", Some(new_client));
+    assert_eq!(status, 201);
+    worker.sign_token = worker.pair(bridge["code"].as_str().unwrap(), "sign");
     let passkey = worker.create_passkey();
     let login = worker.log_in(Some(PRF_INPUT));
     let login_with_no_prf = worker.log_in(None);
@@ -372,9 +399,12 @@ fn a_worker_makes_its_vault_and_keeps_a_passkey_and_a_note_when_it_starts_again(
     let body = json!({"site": SITE, "name": "alice", "secret": note});
     let (status, made) = worker.json("POST", "/v1/entries", Some(body));
     assert_eq!(status, 201);
+    let sign_token = worker.sign_token.clone();
     drop(worker);
 
-    let worker = Worker::start(state.path(), &secrets);
+    let mut worker = Worker::start(state.path(), &secrets);
+    worker.full_token = full_token;
+    worker.sign_token = sign_token;
     let login_after_restart = worker.log_in(Some(PRF_INPUT));
     assert!(passkey.signed(&login_after_restart));
     assert_eq!(login_after_restart.prf_output, login.prf_output);

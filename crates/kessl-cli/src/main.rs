@@ -16,12 +16,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kessl_client::Address;
+use kessl_client::{Address, Pairing};
 use kessl_settings::{Environment, Machine, Program, Setting, Source};
+use qrcode::render::unicode::Dense1x2;
 use serde_json::{Value, json};
 
 use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, NOT_REACHABLE, USAGE};
-use crate::server::{Send, Server, encoded};
+use crate::server::{Send, Server, TIMEOUT, encoded};
 
 const PIN_VARIABLE: &str = "KESSL_PIN";
 
@@ -37,15 +38,15 @@ struct Cli {
     #[arg(long, global = true)]
     vault: Option<String>,
 
-    /// The folder of the vault: config.toml and the client token file [default: $XDG_CONFIG_HOME/kessl/<VAULT>]
+    /// The folder of the vault, which holds config.toml [default: $XDG_CONFIG_HOME/kessl/<VAULT>]
     #[arg(long, global = true)]
     dir: Option<String>,
 
-    /// The TCP address of the server, as a URL. TCP has no TLS yet [default: the socket $XDG_RUNTIME_DIR/kessl/<VAULT>.sock]
+    /// The TCP address of the server, as a URL. TCP has no TLS yet [default: the address that `kessl pair` kept, then the socket $XDG_RUNTIME_DIR/kessl/<VAULT>.sock]
     #[arg(long, global = true)]
     server: Option<String>,
 
-    /// The file that holds the client token, for when $KESSL_TOKEN holds none [default: client.token in the folder of the vault]. A service key in $KESSL_SERVICE_KEY wins over it
+    /// The file that holds the client token, for when $KESSL_TOKEN holds none [default: the client token of the pairing]. A service key in $KESSL_SERVICE_KEY wins over it
     #[arg(long, global = true)]
     client_token_file: Option<String>,
 
@@ -101,6 +102,35 @@ enum Commands {
     Vault,
     /// Print every setting of each of the three programs, with its value and the place it came from
     Settings,
+    /// Pair this client with the server of a pairing URL, and keep its address and the client
+    /// token. A client on the machine of its server pairs itself over the socket with no URL
+    Pair { url: String },
+    /// List the clients of the server, or add or remove one
+    Clients {
+        #[command(subcommand)]
+        command: Option<ClientsCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClientsCommand {
+    /// Print a pairing URL for a new client, which works once, for ten minutes
+    Add {
+        /// The name of the new client
+        name: String,
+
+        /// What the client may ask: `full` is every request, and `sign` is only the requests of a
+        /// security key
+        #[arg(long, value_parser = ["full", "sign"])]
+        access: String,
+
+        /// The address of the server as the new client reaches it [default: the TCP address that
+        /// this client uses]
+        #[arg(long)]
+        address: Option<String>,
+    },
+    /// Remove a client by its id or its name, so its client token stops working at once
+    Rm { client: String },
 }
 
 #[derive(Subcommand)]
@@ -268,20 +298,24 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
     }
 
     let settings = Machine::load(Program::Client, flags, environment)?;
-    if let Commands::Vault = cli.command {
-        return Ok(which_vault(settings.vault()));
-    }
+    let command = match cli.command {
+        Commands::Vault => return Ok(which_vault(settings.vault())),
+        Commands::Pair { url } => return pair(&url, &settings.vault().text),
+        command => command,
+    };
 
     // Without a runtime folder, the default socket has no place, and no server answers.
-    let address = Address::of(&settings)
+    let vault = &settings.vault().text;
+    let kept = Pairing::kept(settings::PROGRAM, vault)?;
+    let address = Address::of(&settings, kept.as_ref())
         .map_err(|error| Failure::new(NOT_REACHABLE, "not_reachable", error.to_string()))?;
     let token = match settings::service_key() {
         Some(service_key) => service_key,
-        None => settings::client_token(&settings)?,
+        None => settings::client_token(&settings, kept.as_ref(), &address, vault)?,
     };
     let server = Server::new(address, &token);
 
-    match cli.command {
+    match command {
         Commands::Status => status(&server),
         Commands::Lock => lock(&server),
         Commands::Unlock => unlock(&server),
@@ -302,7 +336,21 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
             ServiceKeyCommands::Ls => list_service_keys(&server),
             ServiceKeyCommands::Rm { name } => remove_service_key(&server, &name),
         },
-        Commands::Vault | Commands::Settings => unreachable!("the command asks no server"),
+        Commands::Clients { command: None } => list_clients(&server),
+        Commands::Clients {
+            command:
+                Some(ClientsCommand::Add {
+                    name,
+                    access,
+                    address,
+                }),
+        } => add_client(&server, &name, &access, address),
+        Commands::Clients {
+            command: Some(ClientsCommand::Rm { client }),
+        } => remove_client(&server, &client),
+        Commands::Vault | Commands::Settings | Commands::Pair { .. } => {
+            unreachable!("the command asks no server with a client token")
+        }
     }
 }
 
@@ -328,8 +376,20 @@ fn every_setting(
 
     for program in Program::ALL {
         let settings = Machine::load(program, flags.to_vec(), environment.clone())?;
+        let kept = match program {
+            Program::Server => None,
+            Program::Bridge | Program::Client => {
+                Pairing::kept(program.name(), &settings.vault().text)?
+            }
+        };
 
         for (setting, value) in settings.every() {
+            let value = match setting {
+                Setting::Server => {
+                    value.map(|server| Pairing::server_setting(kept.as_ref(), server))
+                }
+                _ => value,
+            };
             let (text, place, source, file, reason) = match &value {
                 Ok(value) => {
                     let (source, file) = source_as_json(&value.source);
@@ -379,7 +439,148 @@ fn source_as_json(source: &Source) -> (&'static str, Option<&std::path::Path>) {
         Source::Flag => ("flag", None),
         Source::Variable => ("variable", None),
         Source::File(file) => ("file", Some(file)),
+        Source::Pairing(file) => ("pairing", Some(file)),
         Source::Default => ("default", None),
+    }
+}
+
+/// Pairs this client: sends the pairing code of the URL to its server, and keeps the address of
+/// the server and the client token under the vault name.
+fn pair(url: &str, vault: &str) -> Result<Answer, Failure> {
+    let file = kessl_client::pairing_file(settings::PROGRAM, vault)?;
+
+    let pairing = kessl_client::pair(url, TIMEOUT)?;
+    pairing.write(&file)?;
+
+    Ok(Answer {
+        text: String::new(),
+        json: json!({
+            "id": pairing.id,
+            "name": pairing.name,
+            "access": pairing.access,
+            "server": pairing.server,
+            "file": file,
+        }),
+    })
+}
+
+fn list_clients(server: &Server) -> Result<Answer, Failure> {
+    let clients = server.request(Send::Get, "/v1/clients")?;
+
+    let lines: Vec<String> = clients
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|client| {
+            let field = |name: &str| client[name].as_str().unwrap_or_default();
+            let state = match client["paired"].is_null() {
+                true => "waiting",
+                false => "paired",
+            };
+
+            format!(
+                "{}\t{}\t{}\t{state}",
+                field("id"),
+                field("name"),
+                field("access")
+            )
+        })
+        .collect();
+
+    Ok(Answer {
+        text: lines.join("\n"),
+        json: clients,
+    })
+}
+
+/// Asks for a pairing code for a new client, and gives it as a pairing URL. A standard error
+/// that is a terminal also gets the URL as a QR code, for a phone.
+fn add_client(
+    server: &Server,
+    name: &str,
+    access: &str,
+    address: Option<String>,
+) -> Result<Answer, Failure> {
+    // A client on the machine of the server pairs itself over the socket, so a pairing URL is
+    // for a client that reaches a TCP address.
+    let address = match (address, server.address()) {
+        (Some(address), _) => address,
+        (None, Address::Url(url)) => url.clone(),
+        (None, Address::Socket(_)) => {
+            let reason = "this client reaches the server over its socket, and a client on this \
+                machine pairs itself there: give `--address` with an address that the new \
+                client reaches";
+            return Err(Failure::usage(reason));
+        }
+    };
+    let body = json!({"name": name, "access": access});
+    let mut client = server.request(Send::Post(Some(&body)), "/v1/clients")?;
+
+    let code = client["code"].as_str().unwrap_or_default();
+    let url = kessl_client::pairing_url(&address, code);
+    client["url"] = json!(url);
+
+    if io::stderr().is_terminal() {
+        let qr_code = qrcode::QrCode::new(&url)
+            .map_err(|error| Failure::new(FAILED, "failed", error.to_string()))?;
+        eprintln!("{}", qr_code.render::<Dense1x2>().build());
+    }
+
+    Ok(Answer {
+        text: url,
+        json: client,
+    })
+}
+
+fn remove_client(server: &Server, name: &str) -> Result<Answer, Failure> {
+    let found = find_client(server, name)?;
+    let path = format!(
+        "/v1/clients/{}",
+        encoded(found["id"].as_str().unwrap_or_default())
+    );
+    server.request(Send::Delete, &path)?;
+
+    Ok(Answer {
+        text: String::new(),
+        json: found,
+    })
+}
+
+/// The client with this id, or the one client with this name.
+fn find_client(server: &Server, text: &str) -> Result<Value, Failure> {
+    let listed = server.request(Send::Get, "/v1/clients")?;
+    let clients = listed.as_array().map(Vec::as_slice).unwrap_or_default();
+
+    if let Some(client) = clients.iter().find(|client| client["id"] == text) {
+        return Ok(client.clone());
+    }
+
+    let named: Vec<&Value> = clients
+        .iter()
+        .filter(|client| client["name"] == text)
+        .collect();
+    match named.as_slice() {
+        [] => {
+            let reason = format!("the server has no client {text}");
+            Err(Failure::new(NOT_FOUND, "not_found", reason))
+        }
+        [client] => Ok((*client).clone()),
+        several => {
+            let ids: Vec<String> = several
+                .iter()
+                .filter_map(|client| client["id"].as_str().map(str::to_owned))
+                .collect();
+            let reason = format!(
+                "{} clients have the name {text}. Pick one by its id: {}",
+                ids.len(),
+                ids.join(", ")
+            );
+
+            Err(Failure {
+                ids,
+                ..Failure::new(MORE_THAN_ONE, "more_than_one", reason)
+            })
+        }
     }
 }
 

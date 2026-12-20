@@ -71,8 +71,7 @@ fn with_nothing_given_every_setting_has_its_default_under_the_xdg_folders() {
 
     let every: Vec<Value> = Setting::ALL
         .into_iter()
-        .filter(|setting| *setting != Setting::Listen)
-        .map(|setting| machine.get(setting).unwrap())
+        .filter_map(|setting| machine.get(setting).ok())
         .collect();
 
     let texts: Vec<(&str, &str)> = every
@@ -80,8 +79,6 @@ fn with_nothing_given_every_setting_has_its_default_under_the_xdg_folders() {
         .map(|value| (value.setting.name(), value.text.as_str()))
         .collect();
     let store = format!("file://{}", home.path("data/kessl/default").display());
-    let client_token_file = dir.join("client.token");
-    let bridge_token_file = dir.join("bridge.token");
     let socket = home.path("runtime/kessl/default.sock");
     assert_eq!(
         texts,
@@ -92,9 +89,19 @@ fn with_nothing_given_every_setting_has_its_default_under_the_xdg_folders() {
             ("lock-after", "10m"),
             ("pinentry", "pinentry"),
             ("server", socket.to_str().unwrap()),
-            ("client-token-file", client_token_file.to_str().unwrap()),
-            ("bridge-token-file", bridge_token_file.to_str().unwrap()),
         ]
+    );
+    assert_eq!(
+        Setting::ALL
+            .into_iter()
+            .filter(|setting| machine.get(*setting).is_err())
+            .collect::<Vec<_>>(),
+        [
+            Setting::Listen,
+            Setting::ClientTokenFile,
+            Setting::BridgeTokenFile
+        ],
+        "the server listens on its socket alone, and the pairing gives the client token"
     );
     assert!(every.iter().all(|value| value.source == Source::Default));
     let listen = machine.get(Setting::Listen).unwrap_err();
@@ -129,10 +136,8 @@ fn the_vault_name_picks_the_default_folders() {
         text_of(&machine, Setting::Store),
         format!("file://{}", home.path("data/kessl/work").display())
     );
-    assert_eq!(
-        text_of(&machine, Setting::BridgeTokenFile),
-        work.join("bridge.token").to_str().unwrap()
-    );
+    let no_value = machine.get(Setting::BridgeTokenFile).unwrap_err();
+    assert!(matches!(no_value, Error::NoValue { .. }), "{no_value}");
 }
 
 #[test]
@@ -197,7 +202,7 @@ fn the_three_programs_read_the_same_config_file_each_for_its_own_settings() {
 }
 
 #[test]
-fn a_dir_from_the_flag_or_the_variable_holds_the_config_file_and_the_token_files() {
+fn a_dir_from_the_flag_or_the_variable_holds_the_config_file() {
     let home = Home::new();
     let own = home.path("own");
     fs::create_dir(&own).unwrap();
@@ -212,14 +217,6 @@ fn a_dir_from_the_flag_or_the_variable_holds_the_config_file_and_the_token_files
         let dir = machine.get(Setting::Dir).unwrap();
         assert_eq!((dir.text.as_str(), dir.source), (own, source));
         assert_eq!(text_of(&machine, Setting::Listen), "127.0.0.1:7400");
-        assert_eq!(
-            text_of(&machine, Setting::ClientTokenFile),
-            format!("{own}/client.token")
-        );
-        assert_eq!(
-            text_of(&machine, Setting::BridgeTokenFile),
-            format!("{own}/bridge.token")
-        );
     }
 }
 
@@ -334,10 +331,12 @@ fn a_machine_with_no_home_gives_the_settings_that_need_no_folder() {
         machine.get(Setting::Listen),
         Err(Error::OnlySocket)
     ));
-    for setting in [Setting::Dir, Setting::Store, Setting::ClientTokenFile] {
+    for setting in [Setting::Dir, Setting::Store] {
         let refused = machine.get(setting).unwrap_err();
         assert!(matches!(refused, Error::NoHome), "{refused}");
     }
+    let no_value = machine.get(Setting::ClientTokenFile).unwrap_err();
+    assert!(matches!(no_value, Error::NoValue { .. }), "{no_value}");
 }
 
 #[test]

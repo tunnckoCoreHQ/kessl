@@ -18,7 +18,7 @@ kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` an
 
 ## Architecture Style
 
-A cargo workspace of seven crates: a library for the vault, a server with a library and a binary, a bridge with a library and a binary, a command-line client with a binary, a library for the settings of the three binaries, a library that the bridge and the client share to reach a server, and the server on Cloudflare Workers. The server is one process with one HTTP API. It answers on the socket of its vault, which only its user can open, and on a TCP address only when the owner adds one. Each client is a separate process that holds only the address of the server and one token: the bridge holds the bridge token, and every other client holds the client token. kessl wraps existing crates and has no cryptography of its own.
+A cargo workspace of seven crates: a library for the vault, a server with a library and a binary, a bridge with a library and a binary, a command-line client with a binary, a library for the settings of the three binaries, a library that the bridge and the client share to reach a server, and the server on Cloudflare Workers. The server is one process with one HTTP API. It answers on the socket of its vault, which only its user can open, and on a TCP address only when the owner adds one. Each client is a separate process that pairs with the server once, and then holds only the address of the server and its own client token. The access of the client says what that client token is good for: `full` for the client `kessl`, and `sign` for the bridge. A client on the machine of its server pairs itself over the socket, and a client on another machine pairs with a pairing URL. kessl wraps existing crates and has no cryptography of its own.
 
 ## Key Concepts
 
@@ -35,26 +35,28 @@ A cargo workspace of seven crates: a library for the vault, a server with a libr
 - **Prompt**: what a host shows to the owner to get the PIN, when a request needs an entry and the server is locked. See [GLOSSARY.md](../GLOSSARY.md).
 - **Bridge**: the client that the computer sees as a security key. See [GLOSSARY.md](../GLOSSARY.md).
 - **Socket**: the Unix socket where the server of a vault listens for the clients of its user. See [GLOSSARY.md](../GLOSSARY.md).
-- **Client token** and **bridge token**: the two secrets that a server takes with a request. The bridge token is good only for the requests of a security key and for the state of the server. See [GLOSSARY.md](../GLOSSARY.md).
+- **Pairing**, **pairing code**, and **pairing URL**: how a client gets its name, its access, and its client token from a server, once. See [GLOSSARY.md](../GLOSSARY.md).
+- **Client token**: the secret of one paired client, whose access is `full` or `sign`. See [GLOSSARY.md](../GLOSSARY.md).
 - **Service key** and **access**: the key pair that the owner makes for an agent, and what it gives. A request with a service key gets the entries with no owner there, also while the server is locked. See [GLOSSARY.md](../GLOSSARY.md).
 
 ## Entry Points
 
 | Entry Point | File | Purpose |
 |------------|------|---------|
-| `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, writes the two tokens, and prints the recovery key once |
+| `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, and prints the recovery key once |
 | `kessl-server run` | `crates/kessl-server/src/main.rs` | Listens on the socket of the vault. With no vault, it makes one first and starts unlocked. With a vault, it starts locked, and it asks for the PIN with a pinentry program when a request needs an entry. An unlocked server locks itself after its idle time. |
-| `kessl-server join` | `crates/kessl-server/src/main.rs` | Makes the server key and the two tokens of a second server, with no vault, and prints its recipient |
+| `kessl-server join` | `crates/kessl-server/src/main.rs` | Makes the server key of a second server, with no vault, and prints its recipient |
 | `kessl-server add-server` | `crates/kessl-server/src/main.rs` | Gives the server key of another server a slot in every file of the vault |
-| `kessl-server recover` | `crates/kessl-server/src/main.rs` | Takes the recovery key and gives this server a new server key, a new PIN, and two new tokens. The other servers keep their slots. |
+| `kessl-server recover` | `crates/kessl-server/src/main.rs` | Takes the recovery key and gives this server a new server key and a new PIN. The other servers keep their slots, and the paired clients stay. |
 | `kessl-server rotate` | `crates/kessl-server/src/main.rs` | Does what `recover` does, with the server key of this server and its PIN in place of the recovery key |
 | `kessl-server pin` | `crates/kessl-server/src/main.rs` | Changes the PIN of the vault |
 | `kessl-server copy` | `crates/kessl-server/src/main.rs` | Copies the files of the vault both ways between its storage and another storage |
-| `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
-| `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
+| `kessl-server clients` | `crates/kessl-server/src/main.rs` | Lists, adds, and removes the paired clients of the vault, with no running server |
+| `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server. It pairs itself over the socket, and `kessl-bridge pair <url>` pairs it from another machine. |
+| `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. It pairs itself over the socket, and `kessl pair <url>` pairs it from another machine. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
-| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `join`, `replace_server_key`, `Opener`, `open_server_key`, `seal_server_key`, `check_pin`, `Tokens`, `Via`, `KeyProtection`, `Clock`, `Prompt`, `Answer`, and the module `passkey` |
+| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `join`, `replace_server_key`, `Opener`, `open_server_key`, `seal_server_key`, `check_pin`, `Clients`, `ClientAccess`, `Via`, `KeyProtection`, `Clock`, `Prompt`, `Answer`, and the module `passkey` |
 | `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Copied`, `Entry`, `Secret`, `KeyPair`, `ServiceKey`, `Access`, `Storage`, `Recipe`, `generate`, and `replace_server_key` |
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 | `kessl_settings` | `crates/kessl-settings/src/lib.rs` | `Setting`, `Program`, `Value`, `Source`, `ConfigFile`, `Machine`, and `Environment`. See [settings.md](settings.md). |
-| `kessl_client` | `crates/kessl-client/src/lib.rs` | `Address` |
+| `kessl_client` | `crates/kessl-client/src/lib.rs` | `Address`, `Pairing`, `pair`, `pair_here`, `pairing_file`, and `pairing_url` |

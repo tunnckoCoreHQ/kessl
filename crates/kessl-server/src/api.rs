@@ -13,15 +13,18 @@ use serde::de::DeserializeOwned;
 use serde_json::error::Category;
 use serde_json::{Value, json};
 
+use crate::clients::ClientAccess;
 use crate::passkey::Passkey;
 use crate::server::{Bearer, Error, Locked, Server, Unlocked, Via};
 use crate::session;
 
 const STATUS_ROUTE: &str = "/v1/status";
 const CTAP_ROUTE: &str = "/v1/ctap";
+const PAIR_ROUTE: &str = "/v1/pair";
 
-/// The requests that the bridge token is good for. Every other request needs the client token.
-const BRIDGE_TOKEN_REQUESTS: [(Method, &str); 2] =
+/// The requests that a client with the access `sign` may send. Every other request of a client
+/// needs the access `full`.
+const SIGN_REQUESTS: [(Method, &str); 2] =
     [(Method::POST, CTAP_ROUTE), (Method::GET, STATUS_ROUTE)];
 
 /// The access that a request needs from a service key. It gives `None` for every request that
@@ -66,6 +69,19 @@ impl IntoResponse for ApiError {
         let body = json!({"error": self.code, "message": self.message});
 
         (self.status, Json(body)).into_response()
+    }
+}
+
+impl From<Error> for ApiError {
+    fn from(error: Error) -> Self {
+        let (status, code) = match error {
+            Error::ClientName => (StatusCode::BAD_REQUEST, "invalid_name"),
+            Error::WrongCode => (StatusCode::FORBIDDEN, "wrong_code"),
+            Error::NoClient => (StatusCode::NOT_FOUND, "not_found"),
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        };
+
+        Self::new(status, code, error.to_string())
     }
 }
 
@@ -127,6 +143,21 @@ struct Derivation {
 }
 
 #[derive(Deserialize)]
+struct NewClient {
+    name: String,
+    access: ClientAccess,
+}
+
+/// A request of pairing: a pairing code, or, over the socket of the vault only, the name and the
+/// access of a client that pairs itself.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Pairing {
+    Code { code: String },
+    Here { name: String, access: ClientAccess },
+}
+
+#[derive(Deserialize)]
 struct NewServiceKey {
     name: String,
     access: Access,
@@ -140,6 +171,9 @@ pub(crate) fn router(server: Server, via: Via) -> Router {
         .route(STATUS_ROUTE, get(status))
         .route("/v1/lock", post(lock))
         .route("/v1/unlock", post(unlock))
+        .route(PAIR_ROUTE, post(pair))
+        .route("/v1/clients", get(list_clients).post(add_client))
+        .route("/v1/clients/{id}", delete(remove_client))
         .route("/v1/entries", get(list_entries).post(add_entry))
         .route(
             "/v1/entries/{site}/{id}",
@@ -171,12 +205,18 @@ async fn lock_if_idle(State(server): State<Server>, request: Request, next: Next
     next.run(request).await
 }
 
-/// Lets a request through when it sent a token or a service key that is good for it: the client
-/// token for every request, the bridge token for the requests in `BRIDGE_TOKEN_REQUESTS`, and a
-/// service key for the requests that `service_key_access` gives to its access.
+/// Lets a request through when it sent a client token or a service key that is good for it: a
+/// client with the access `full` for every request, a client with the access `sign` for the
+/// requests in `SIGN_REQUESTS`, and a service key for the requests that `service_key_access`
+/// gives to its access. A new client has no client token yet, so the request that sends a pairing
+/// code needs none.
 ///
 /// The handler gets what the request sent as a `Bearer`.
 async fn require_token(State(server): State<Server>, mut request: Request, next: Next) -> Response {
+    if (request.method(), request.uri().path()) == (&Method::POST, PAIR_ROUTE) {
+        return next.run(request).await;
+    }
+
     let sent = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -194,7 +234,7 @@ async fn require_token(State(server): State<Server>, mut request: Request, next:
             return ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
-                "the server cannot check the service key",
+                "the server cannot check the client token or the service key",
             )
             .into_response();
         }
@@ -202,8 +242,8 @@ async fn require_token(State(server): State<Server>, mut request: Request, next:
 
     let (asked_method, asked_path) = (request.method(), request.uri().path());
     let allowed = match &bearer {
-        Some(Bearer::ClientToken) => true,
-        Some(Bearer::BridgeToken) => BRIDGE_TOKEN_REQUESTS
+        Some(Bearer::Client(ClientAccess::Full)) => true,
+        Some(Bearer::Client(ClientAccess::Sign)) => SIGN_REQUESTS
             .iter()
             .any(|(method, path)| method == asked_method && *path == asked_path),
         Some(Bearer::ServiceKey { access, .. }) => service_key_access(asked_method, asked_path)
@@ -409,6 +449,74 @@ async fn generate(body: Bytes) -> Result<Json<Value>, ApiError> {
     let value = kessl_vault::generate(&recipe)?;
 
     Ok(Json(json!({"value": value})))
+}
+
+/// Pairs the new client that sends a pairing code, and gives its client token. A client that
+/// reaches the server over the socket of the vault pairs itself with a name and an access, and
+/// no code, because only the user of the server can open that socket. It answers while the
+/// server is locked, because a client pairs before it can unlock.
+async fn pair(
+    State(server): State<Server>,
+    Extension(via): Extension<Via>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let pairing: Pairing = read_json(&body)?;
+
+    let paired = match (pairing, via) {
+        (Pairing::Code { code }, _) => server.clients().pair(&code).await,
+        (Pairing::Here { name, access }, Via::Socket) => {
+            server.clients().pair_here(&name, access).await
+        }
+        (Pairing::Here { .. }, Via::Network) => {
+            let message = "a client pairs with no pairing code only over the socket";
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "wrong_code", message));
+        }
+    };
+    // Nobody has shown who asks yet, so the answer quotes no error of the storage.
+    let paired = paired.map_err(|error| match error {
+        Error::WrongCode | Error::ClientName => ApiError::from(error),
+        _ => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the server cannot pair the client",
+        ),
+    })?;
+
+    Ok(Json(json!(paired)))
+}
+
+/// Lists the clients. A paired client obeys the lock, so the three routes of the clients need an
+/// unlocked server, and a locked server asks its owner for the PIN first, as for an entry.
+async fn list_clients(State(server): State<Server>) -> Result<Json<Value>, ApiError> {
+    let _unlocked = server.unlocked_or_ask().await?;
+
+    let clients = server.clients().list().await?;
+
+    Ok(Json(json!(clients)))
+}
+
+/// Makes a pairing code for a new client.
+async fn add_client(
+    State(server): State<Server>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let _unlocked = server.unlocked_or_ask().await?;
+    let new: NewClient = read_json(&body)?;
+
+    let pairing_code = server.clients().pairing_code(&new.name, new.access).await?;
+
+    Ok((StatusCode::CREATED, Json(json!(pairing_code))))
+}
+
+async fn remove_client(
+    State(server): State<Server>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let _unlocked = server.unlocked_or_ask().await?;
+
+    server.clients().remove(&id).await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_service_keys(State(server): State<Server>) -> Result<Json<Value>, ApiError> {

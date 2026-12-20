@@ -16,17 +16,18 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
-use kessl_server::{Clock, KeyProtection, Opener, Prompt, Server, Tokens, Via};
+use kessl_server::{
+    Client, ClientAccess, Clients, Clock, KeyProtection, Opener, Prompt, Server, Via,
+};
 use kessl_settings::{Environment, Machine, Program, Setting};
 use kessl_vault::{KeyPair, Storage, Vault};
+use qrcode::render::unicode::Dense1x2;
 use tokio::net::{TcpListener, UnixListener};
 use zeroize::Zeroizing;
 
 use crate::pinentry::Pinentry;
 
 const SERVER_KEY_FILE: &str = "server.key";
-const CLIENT_TOKEN_FILE: &str = "client.token";
-const BRIDGE_TOKEN_FILE: &str = "bridge.token";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
 const PIN_VARIABLE: &str = "KESSL_PIN";
 const NEW_PIN_VARIABLE: &str = "KESSL_NEW_PIN";
@@ -66,7 +67,7 @@ enum Commands {
         #[arg(long, value_name = "PROGRAM")]
         pinentry: Option<String>,
     },
-    /// Make the server key and the tokens of a second server, and print its recipient
+    /// Make the server key of a second server, and print its recipient
     ///
     /// The command makes no vault. Give the recipient to the command `add-server` of a server
     /// that holds the vault. The PIN of the new server key comes as `init` takes it.
@@ -84,7 +85,7 @@ enum Commands {
         /// it on the way gets a slot in every file
         recipient: String,
     },
-    /// Give this server a new server key and new tokens, with the recovery key
+    /// Give this server a new server key, with the recovery key
     ///
     /// The recovery key comes from a standard input that is no terminal, else from a prompt
     /// without echo. The new PIN comes from $KESSL_NEW_PIN, else from a prompt without echo that
@@ -99,7 +100,7 @@ enum Commands {
         #[arg(long, value_name = "RECIPIENT")]
         replace: Option<String>,
     },
-    /// Give this server a new server key and new tokens, with its current server key
+    /// Give this server a new server key, with its current server key
     ///
     /// The PIN comes from $KESSL_PIN, else from a prompt without echo. The new PIN comes from
     /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice. The command prints the
@@ -126,25 +127,57 @@ enum Commands {
         /// takes its settings from the AWS_* variables
         other: String,
     },
+    /// List the clients of the vault, or add or remove one
+    ///
+    /// With no command, it prints one line for each client: its id, its name, its access, and
+    /// `paired` or `waiting`. A running server takes each change at once.
+    #[command(after_help = kessl_settings::HELP)]
+    Clients {
+        #[command(flatten)]
+        flags: Flags,
+
+        #[command(subcommand)]
+        command: Option<ClientsCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClientsCommand {
+    /// Print a pairing URL for a new client, which works once, for ten minutes
+    Add {
+        /// The name of the new client
+        name: String,
+
+        /// What the client may ask: `full` is every request, and `sign` is only the requests of a
+        /// security key
+        #[arg(long, value_parser = access)]
+        access: ClientAccess,
+
+        /// The address of the server as the new client reaches it [default: http://<LISTEN>]
+        #[arg(long)]
+        address: Option<String>,
+    },
+    /// Remove a client by its id or its name, so its client token stops working at once
+    Rm { client: String },
 }
 
 /// The flag of each setting that every command takes.
 #[derive(Args)]
 struct Flags {
     /// The name of the vault, which picks the default folders [default: default]
-    #[arg(long)]
+    #[arg(long, global = true)]
     vault: Option<String>,
 
     /// The folder of the vault: config.toml and the server's own files [default: $XDG_CONFIG_HOME/kessl/<VAULT>]
-    #[arg(long)]
+    #[arg(long, global = true)]
     dir: Option<String>,
 
     /// The storage of the vault, as a URL [default: file://$XDG_DATA_HOME/kessl/<VAULT>]
-    #[arg(long)]
+    #[arg(long, global = true)]
     store: Option<String>,
 
     /// A TCP address to listen on too, for a client on another machine. TCP has no TLS yet [default: only the socket $XDG_RUNTIME_DIR/kessl/<VAULT>.sock]
-    #[arg(long)]
+    #[arg(long, global = true)]
     listen: Option<String>,
 }
 
@@ -228,6 +261,7 @@ async fn main() -> ExitCode {
         Commands::Rotate(flags) => rotate(flags).await,
         Commands::Pin(flags) => pin(flags),
         Commands::Copy { flags, other } => copy(flags, &other).await,
+        Commands::Clients { flags, command } => clients(flags, command).await,
     };
 
     if let Err(error) = result {
@@ -275,12 +309,6 @@ async fn run(
     };
 
     let sealed_server_key = fs::read(dir.join(SERVER_KEY_FILE))?;
-    let client_token = fs::read_to_string(dir.join(CLIENT_TOKEN_FILE))?;
-    let bridge_token = fs::read_to_string(dir.join(BRIDGE_TOKEN_FILE))?;
-    let tokens = Tokens {
-        client: client_token.trim().to_owned(),
-        bridge: bridge_token.trim().to_owned(),
-    };
 
     let prompt = Pinentry::find(&pinentry, &settings.vault().text)
         .map(|pinentry| Arc::new(pinentry) as Arc<dyn Prompt>);
@@ -301,7 +329,6 @@ async fn run(
         Arc::new(SystemClock),
         prompt,
         sealed_server_key,
-        tokens,
         idle_time,
     );
     match pin {
@@ -337,12 +364,137 @@ async fn run(
     Ok(())
 }
 
-/// Makes the vault of `init`, and of a `run` that finds none: it writes the sealed server key and
-/// the two tokens, and prints the recovery key once. It gives the PIN of the new vault.
+/// The command `clients`: the owner at the server binary lists the clients of the vault, asks for
+/// a pairing code for a new one, or removes one. It needs no running server and no PIN, because
+/// the clients are plain files in the storage.
+async fn clients(flags: Flags, command: Option<ClientsCommand>) -> Result<(), Box<dyn Error>> {
+    let settings = flags.settings(Vec::new())?;
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    if !dir.join(SERVER_KEY_FILE).exists() {
+        return Err(format!("{} holds no vault", dir.display()).into());
+    }
+    let storage = open_storage(&settings)?;
+    let clients = Clients::new(storage, Arc::new(SystemClock));
+
+    match command {
+        None => list_clients(&clients).await,
+        Some(ClientsCommand::Add {
+            name,
+            access,
+            address,
+        }) => {
+            // A client on this machine pairs itself over the socket, so a pairing URL is for a
+            // client that reaches a TCP address.
+            let address = match (address, settings.get(Setting::Listen)) {
+                (Some(address), _) => address,
+                (None, Ok(listen)) => {
+                    let listen: SocketAddr = listen.parse()?;
+                    // A client cannot reach an address that names every interface.
+                    if listen.ip().is_unspecified() {
+                        let reason = "the server listens on every interface: give `--address` \
+                            with an address that the new client reaches";
+                        return Err(reason.into());
+                    }
+
+                    format!("http://{listen}")
+                }
+                (None, Err(kessl_settings::Error::OnlySocket)) => {
+                    let reason = "the server listens only on its socket, and a client on this \
+                        machine pairs itself there: give `--address` with an address that the \
+                        new client reaches";
+                    return Err(reason.into());
+                }
+                (None, Err(error)) => return Err(error.into()),
+            };
+
+            add_client(&clients, &name, access, &address).await
+        }
+        Some(ClientsCommand::Rm { client }) => remove_client(&clients, &client).await,
+    }
+}
+
+async fn list_clients(clients: &Clients) -> Result<(), Box<dyn Error>> {
+    for client in clients.list().await? {
+        let access = match client.access {
+            ClientAccess::Full => "full",
+            ClientAccess::Sign => "sign",
+        };
+        let state = match client.paired {
+            Some(_) => "paired",
+            None => "waiting",
+        };
+
+        println!("{}\t{}\t{access}\t{state}", client.id, client.name);
+    }
+
+    Ok(())
+}
+
+/// Prints the pairing URL of a new client on the standard output, and its QR code on a standard
+/// error that is a terminal, for a phone.
+async fn add_client(
+    clients: &Clients,
+    name: &str,
+    access: ClientAccess,
+    address: &str,
+) -> Result<(), Box<dyn Error>> {
+    let made = clients.pairing_code(name, access).await?;
+    let url = format!("{}/#{}", address.trim().trim_end_matches('/'), made.code);
+
+    println!("{url}");
+    if io::stderr().is_terminal() {
+        let qr_code = qrcode::QrCode::new(&url)?;
+        eprintln!("{}", qr_code.render::<Dense1x2>().build());
+    }
+    eprintln!(
+        "This pairing URL works once, for ten minutes: `kessl pair <URL>`, or `kessl-bridge pair <URL>`."
+    );
+
+    Ok(())
+}
+
+/// Removes the client with this id, or the one client with this name.
+async fn remove_client(clients: &Clients, client: &str) -> Result<(), Box<dyn Error>> {
+    let listed = clients.list().await?;
+    let with_id = listed.iter().find(|listed| listed.id == client);
+    let with_name: Vec<&Client> = listed
+        .iter()
+        .filter(|listed| listed.name == client)
+        .collect();
+
+    let found = match (with_id, with_name.as_slice()) {
+        (Some(found), _) => found,
+        (None, [found]) => found,
+        (None, []) => return Err(format!("the vault has no client {client}").into()),
+        (None, several) => {
+            let ids: Vec<&str> = several.iter().map(|client| client.id.as_str()).collect();
+            let reason = format!(
+                "{} clients have the name {client}. Pick one by its id: {}",
+                ids.len(),
+                ids.join(", ")
+            );
+            return Err(reason.into());
+        }
+    };
+    clients.remove(&found.id).await?;
+
+    Ok(())
+}
+
+fn access(text: &str) -> Result<ClientAccess, &'static str> {
+    match text {
+        "full" => Ok(ClientAccess::Full),
+        "sign" => Ok(ClientAccess::Sign),
+        _ => Err("an access is `full` or `sign`"),
+    }
+}
+
+/// Makes the vault of `init`, and of a `run` that finds none: it writes the sealed server key, and
+/// prints the recovery key once. It gives the PIN of the new vault.
 ///
 /// The server on a Linux machine makes no vault without a PIN.
 async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, Box<dyn Error>> {
-    refuse_server_files(dir)?;
+    refuse_server_key(dir)?;
 
     let no_terminal =
         "no vault yet, and no terminal to ask for a PIN: run `kessl-server init` in a terminal";
@@ -350,7 +502,7 @@ async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, B
 
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let made = kessl_server::init(storage, &SystemdCreds, Some(&pin)).await?;
-    write_server_files(dir, &made.sealed_server_key, &made.tokens)?;
+    write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
 
     println!("{}", made.recovery_key);
     eprintln!("This is the recovery key. Keep it offline: kessl does not show it again.");
@@ -361,7 +513,7 @@ async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, B
 fn join(flags: Flags) -> Result<(), Box<dyn Error>> {
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    refuse_server_files(&dir)?;
+    refuse_server_key(&dir)?;
 
     let pin = new_pin(
         PIN_VARIABLE,
@@ -370,7 +522,7 @@ fn join(flags: Flags) -> Result<(), Box<dyn Error>> {
 
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     let made = kessl_server::join(&SystemdCreds, Some(&pin))?;
-    write_server_files(&dir, &made.sealed_server_key, &made.tokens)?;
+    write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
 
     println!("{}", made.recipient);
     eprintln!("This is the recipient of the new server key. It opens no file yet.");
@@ -431,14 +583,10 @@ async fn replace_server_key(settings: Machine, opener: Opener) -> Result<(), Box
         kessl_server::replace_server_key(storage, &SystemdCreds, opener, &server_key, Some(&pin))
             .await?;
     replace_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
-    replace_private(&dir.join(CLIENT_TOKEN_FILE), made.tokens.client.as_bytes())?;
-    replace_private(&dir.join(BRIDGE_TOKEN_FILE), made.tokens.bridge.as_bytes())?;
 
     eprintln!("This is the recipient of the new server key. The old server key opens no file.");
-    eprintln!("The vault has a new client token and a new bridge token.");
-    eprintln!(
-        "Start the server and the bridge of the vault again, and make its service keys again."
-    );
+    eprintln!("The paired clients stay, because the storage keeps them.");
+    eprintln!("Start the server of the vault again, and make its service keys again.");
 
     Ok(())
 }
@@ -479,22 +627,14 @@ async fn copy(flags: Flags, other: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Stops a command that would write over a server key or a token.
-fn refuse_server_files(dir: &Path) -> Result<(), Box<dyn Error>> {
-    for file in [SERVER_KEY_FILE, CLIENT_TOKEN_FILE, BRIDGE_TOKEN_FILE] {
-        if dir.join(file).exists() {
-            return Err(format!("{} already exists", dir.join(file).display()).into());
-        }
+/// Stops a command that would write over a server key.
+fn refuse_server_key(dir: &Path) -> Result<(), Box<dyn Error>> {
+    let server_key = dir.join(SERVER_KEY_FILE);
+    if server_key.exists() {
+        return Err(format!("{} already exists", server_key.display()).into());
     }
 
     Ok(())
-}
-
-/// Writes the sealed server key and the two tokens to the folder of the server's own files.
-fn write_server_files(dir: &Path, sealed_server_key: &[u8], tokens: &Tokens) -> io::Result<()> {
-    write_private(&dir.join(SERVER_KEY_FILE), sealed_server_key)?;
-    write_private(&dir.join(CLIENT_TOKEN_FILE), tokens.client.as_bytes())?;
-    write_private(&dir.join(BRIDGE_TOKEN_FILE), tokens.bridge.as_bytes())
 }
 
 /// Opens the server key of a folder, as an unlock does. The PIN comes from the variable

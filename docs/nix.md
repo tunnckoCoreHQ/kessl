@@ -44,13 +44,13 @@ The output `nixosModules.default` is the file `nix/module.nix`. Add the flake as
 | The udev rule `KERNEL=="uhid", GROUP="fido", MODE="0660"` | The bridge needs read and write access to `/dev/uhid` |
 | The kernel module `uhid` | It makes `/dev/uhid` |
 | The systemd user service `kessl-server` | It runs `kessl-server run`, with the `systemd-creds` of the system on its path. Its path holds no pinentry program, so this server shows no prompt for the PIN. |
-| The systemd user service `kessl-bridge` | It runs `kessl-bridge`, after the server. With no flags, the bridge reads the file `bridge.token`, so it holds no client token. |
+| The systemd user service `kessl-bridge` | It runs `kessl-bridge`, after the server. With no flags, the bridge pairs itself over the socket of the vault on its first start, with the access `sign`, so it holds no client token of the access `full`. |
 | The three binaries on the path of every user of `programs.kessl.users` | For `kessl-server init`, and for the client `kessl` |
 
 The module makes no vault. After the first switch to the new configuration:
 
 1. Log out and log in again, so the user is in the group `fido`.
-2. Run `kessl-server init`, give a new PIN twice, and keep the recovery key offline. The command writes the file `client.token` for the client `kessl` and the file `bridge.token` for the bridge. The service has no terminal to ask for a PIN, so it makes no vault itself: until the `init`, it stops with one line that says to run `kessl-server init`.
+2. Run `kessl-server init`, give a new PIN twice, and keep the recovery key offline. The client `kessl` and the bridge pair themselves over the socket on their first request, so they need no step. The service has no terminal to ask for a PIN, so it makes no vault itself: until the `init`, it stops with one line that says to run `kessl-server init`.
 3. Run `kessl unlock` and give the PIN after each start of the service, because a server starts locked. Run it again after the idle time, because the server locks itself after 10 minutes with no use of an entry.
 4. Look at the two services with `systemctl --user status kessl-server kessl-bridge`. A service that fails starts again after 5 seconds, so the two services need no start by hand after the `init`.
 

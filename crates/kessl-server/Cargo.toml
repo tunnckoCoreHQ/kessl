@@ -16,10 +16,13 @@ s3 = ["kessl-vault/s3"]
 kessl-vault = { path = "../kessl-vault" }
 
 axum = { version = "0.8", default-features = false, features = ["json", "query"] }
+futures-util = "0.3"
 getrandom = "0.4"
 hex = "0.4"
+object_store = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 soft-fido2-ctap = { version = "0.21", default-features = false, features = ["experimental-ml-dsa"] }
 subtle = "2"
 thiserror = "2"
@@ -36,6 +39,7 @@ clap = { version = "4", features = ["derive"] }
 humantime = "2"
 kessl-settings = { path = "../kessl-settings" }
 percent-encoding = "2"
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rpassword = "7"
 soft-fido2-ctap = { version = "0.21", features = ["std"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }

@@ -31,21 +31,23 @@ kessl/
 │   │   │   ├── server.rs       # Server, init, replace_server_key, the locked and unlocked state, the idle lock, the bearer of a request
 │   │   │   ├── clock.rs        # The trait Clock
 │   │   │   ├── api.rs          # The router, the handlers, the error codes
+│   │   │   ├── clients.rs      # Clients: the paired clients in the storage, the pairing codes
 │   │   │   ├── passkey.rs      # SecurityKey, Passkey: the passkey logic
 │   │   │   ├── session.rs      # One CTAP request against the vault
 │   │   │   ├── protection.rs   # The trait KeyProtection
 │   │   │   ├── prompt.rs       # The trait Prompt
 │   │   │   ├── pinentry.rs     # Pinentry: the prompt of the binary, with a pinentry program
 │   │   │   └── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer, the listeners
-│   │   └── tests/              # api, passkey, prompt, service_keys, chain, and machine (needs a TPM)
+│   │   └── tests/              # api, clients, passkey, prompt, service_keys, chain, and machine (needs a TPM)
 │   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
 │   │   ├── src/
 │   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
-│   │   │   └── main.rs         # The settings, the address of the server, the bridge token file, the device
+│   │   │   └── main.rs         # The settings, the command pair, the pairing, the address of the server, the device
 │   │   └── tests/              # bridge, and proxy
 │   ├── kessl-client/           # What the clients share: a library
 │   │   ├── src/
 │   │   │   ├── lib.rs          # Address: the socket of a vault, or a TCP address
+│   │   │   ├── pairing.rs      # Pairing, pair, pair_here: the pairing that a client keeps
 │   │   │   └── socket.rs       # The transport of ureq over a Unix socket
 │   │   └── tests/              # socket
 │   ├── kessl-settings/         # The settings: their names, and the order of the places that give a value
@@ -59,8 +61,8 @@ kessl/
 │   │   └── tests/              # names, order, file, and machine
 │   └── kessl-cli/              # The client: the binary kessl
 │       ├── src/
-│       │   ├── main.rs         # The commands, the name of an entry, the answers
-│       │   ├── settings.rs     # The client token and the service key
+│       │   ├── main.rs         # The commands, the name of an entry and of a client, the answers
+│       │   ├── settings.rs     # The client token, its pairing over the socket, and the service key
 │       │   ├── server.rs       # The calls to the HTTP API
 │       │   └── failure.rs      # Failure and the exit codes
 │       └── tests/              # cli: the binary kessl against a real kessl-server
@@ -99,6 +101,6 @@ kessl/
 - The tests of `kessl-server` → `kessl-bridge` and `kessl-client`. The test of the whole chain in `tests/chain.rs` runs the loop of the bridge, and the tests reach the binary over the socket of its vault. No code in `src/` uses the two crates.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.
 - `kessl-settings` → no other crate of the workspace. Its names and its order read no file and no variable of a process. Only the module `machine.rs` does that, and it builds only for Unix.
-- `kessl-client` → `kessl-settings`, for the address of the server. It has the `ureq` agent for that address, and it knows no route of the HTTP API.
-- `kessl-bridge` → `kessl-settings` for its settings, and `kessl-client` for the address of the server. It talks to the server only over `POST /v1/ctap`.
+- `kessl-client` → `kessl-settings`, for the address of the server. It has the `ureq` agent for that address, and it knows one route of the HTTP API: `POST /v1/pair`. It reads and writes only the pairing file of a client.
+- `kessl-bridge` → `kessl-settings` for its settings, and `kessl-client` for the address of the server. It talks to the server only over `POST /v1/pair` and `POST /v1/ctap`.
 - `kessl-cli` → `kessl-settings` for its settings, and `kessl-client` for the address of the server. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.

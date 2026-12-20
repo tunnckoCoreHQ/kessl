@@ -132,13 +132,6 @@ impl Home {
         self.config().join("kessl").join(vault).join(file)
     }
 
-    /// The text of a file in the folder of a vault, without the line end.
-    fn read(&self, vault: &str, file: &str) -> String {
-        let text = fs::read_to_string(self.vault_file(vault, file)).unwrap();
-
-        text.trim().to_owned()
-    }
-
     /// One command of `kessl-server` with the PIN in the variable, so `init` makes the vault and
     /// `run` starts unlocked. The server has no idle lock, so its status is `unlocked` alone.
     fn server_command(&self, name: &str, vault: &str) -> Command {
@@ -193,12 +186,41 @@ impl Home {
         assert!(init.status.success(), "init of {vault}");
     }
 
-    /// Runs the server of a vault, and waits until it listens on the socket of the vault.
+    /// Runs the server of a vault, waits until it listens on the socket of the vault, and pairs
+    /// `kessl` of this home with it over that socket, as the first command of `kessl` does.
     fn run_server(&mut self, vault: &str, mut server: Command) {
         self.servers.push(server.spawn().unwrap());
 
         let socket = self.socket(vault);
         wait_for_the_server(|| UnixStream::connect(&socket).is_ok());
+        self.value(&["status", "--vault", vault]);
+    }
+
+    /// The pairing that `kessl` keeps for a vault in this home.
+    fn pairing(&self, vault: &str) -> Value {
+        let text = fs::read_to_string(self.pairing_file(vault)).unwrap();
+
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn pairing_file(&self, vault: &str) -> PathBuf {
+        self.config()
+            .join("kessl-client")
+            .join(vault)
+            .join("kessl.json")
+    }
+
+    /// The client token of the pairing of a vault.
+    fn token(&self, vault: &str) -> String {
+        self.pairing(vault)["token"].as_str().unwrap().to_owned()
+    }
+
+    /// A file that holds the client token of the pairing of a vault, for `--client-token-file`.
+    fn token_file(&self, vault: &str) -> PathBuf {
+        let file = self.folder.path().join(format!("{vault}.token"));
+        fs::write(&file, self.token(vault)).unwrap();
+
+        file
     }
 
     /// `kessl` with only the XDG folders and the runtime folder of this home: no flag and no
@@ -612,7 +634,17 @@ fn each_kind_of_failure_has_its_own_exit_code() {
     let no_token = home.run(&["status", "--client-token-file", "/no-folder/own.token"]);
     assert_eq!(no_token.exit, 6, "{no_token:?}");
 
-    let not_reachable = home.run(&["status", "--server", "http://127.0.0.1:1", "--json"]);
+    let not_paired_there = home.run(&["status", "--server", "http://127.0.0.1:1", "--json"]);
+    assert_eq!(
+        (not_paired_there.exit, &not_paired_there.error()["error"]),
+        (6, &json!("no_token")),
+        "the client token of a pairing goes only to the server of that pairing"
+    );
+    let not_reachable = run(
+        home.kessl(&["status", "--server", "http://127.0.0.1:1", "--json"])
+            .env("KESSL_TOKEN", "any"),
+        "",
+    );
     assert_eq!(not_reachable.exit, 7, "{not_reachable:?}");
     assert_eq!(not_reachable.error()["error"], "not_reachable");
     let no_server_of_the_vault = run(
@@ -826,7 +858,7 @@ fn a_service_key_in_the_variable_works_on_a_locked_server_and_wins_over_the_clie
 
     // The service key wins over the client token of the file, of the variable, and of the flag.
     // So a command of the owner fails, and `unlock` reads no PIN and unlocks nothing.
-    let own_token = home.vault_file("default", "client.token");
+    let own_token = home.token_file("default");
     for arguments in [
         &["unlock"][..],
         &["lock"],
@@ -837,7 +869,7 @@ fn a_service_key_in_the_variable_works_on_a_locked_server_and_wins_over_the_clie
         let mut command = home.kessl(arguments);
         command
             .env("KESSL_SERVICE_KEY", write_key.trim())
-            .env("KESSL_TOKEN", home.read("default", "client.token"));
+            .env("KESSL_TOKEN", home.token("default"));
         let refused = run(&mut command, "a PIN that nothing reads\n");
         assert_eq!(
             (refused.exit, refused.out.as_str()),
@@ -874,26 +906,33 @@ fn the_flags_win_over_the_variables_and_the_variables_over_the_socket_and_the_fi
     let mut home = Home::new();
     let address = home.serve_with_a_tcp_address("default");
     home.serve("work");
-    let token = home.read("default", "client.token");
+    let token = home.token("default");
     let nowhere = "http://127.0.0.1:1";
 
-    let by_variable = run(home.kessl(&["status"]).env("KESSL_SERVER", nowhere), "");
+    // The client token of a pairing over the socket goes to no TCP address, so these give it.
+    let by_variable = run(
+        home.kessl(&["status"])
+            .env("KESSL_SERVER", nowhere)
+            .env("KESSL_TOKEN", &token),
+        "",
+    );
     assert_eq!(by_variable.exit, 7, "{by_variable:?}");
     let by_flag = run(
         home.kessl(&["status", "--server", &address])
-            .env("KESSL_SERVER", nowhere),
+            .env("KESSL_SERVER", nowhere)
+            .env("KESSL_TOKEN", &token),
         "",
     );
     assert_eq!(by_flag.out, "unlocked\n", "{by_flag:?}");
 
-    let work_token = home.vault_file("work", "client.token");
+    let work_token = home.token_file("work");
     let other_token = home.run(&[
         "status",
         "--client-token-file",
         work_token.to_str().unwrap(),
     ]);
     assert_eq!(other_token.exit, 6, "{other_token:?}");
-    let own_token = home.vault_file("default", "client.token");
+    let own_token = home.token_file("default");
     let by_flag = run(
         home.kessl(&["status", "--client-token-file", own_token.to_str().unwrap()])
             .env("KESSL_TOKEN", "wrong"),
@@ -1049,10 +1088,8 @@ fn settings_prints_every_setting_of_each_program_with_its_value_and_the_place_it
         "kessl-bridge\tvault\tdefault\tthe default".to_owned(),
         format!("kessl-bridge\tdir\t{}\tthe default", default.display()),
         format!("kessl-bridge\tserver\thttp://127.0.0.1:7400\tthe file {config_file}"),
-        format!(
-            "kessl-bridge\tbridge-token-file\t{}\tthe default",
-            default.join("bridge.token").display()
-        ),
+        "kessl-bridge\tbridge-token-file\t\tno value: no flag, no variable, and no config file gives `bridge-token-file`, so the pairing gives the client token"
+            .to_owned(),
         format!("kessl\tvault\twork\tthe file {}", vault_file.display()),
         format!("kessl\tdir\t{}\tthe default", work.display()),
         format!(
@@ -1106,13 +1143,13 @@ fn settings_prints_a_setting_with_no_value_and_the_reason() {
 fn the_config_file_in_the_folder_of_the_vault_finds_the_server_and_the_client_token() {
     let mut home = Home::new();
     let address = home.serve_with_a_tcp_address("default");
-    let token = home.read("default", "client.token");
+    let token = home.token("default");
     let own = home.folder.path().join("own");
     fs::create_dir(&own).unwrap();
     let config = format!(
         "server = \"{}\"\nclient-token-file = \"{}\"\n",
         address,
-        home.vault_file("default", "client.token").display()
+        home.token_file("default").display()
     );
     fs::write(own.join("config.toml"), config).unwrap();
     let own = own.to_str().unwrap();
@@ -1189,4 +1226,211 @@ fn the_flags_of_every_command_are_the_settings_of_the_client() {
     let help = Command::new(KESSL).arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("KESSL_<NAME>"), "{help}");
+}
+
+#[test]
+fn a_client_on_the_machine_of_its_server_pairs_itself_over_the_socket_once() {
+    let mut home = Home::new();
+    home.init("default");
+    home.servers
+        .push(home.server_command("run", "default").spawn().unwrap());
+    let socket = home.socket("default");
+    wait_for_the_server(|| UnixStream::connect(&socket).is_ok());
+    assert!(!home.pairing_file("default").exists());
+
+    assert_eq!(home.value(&["status"]), "unlocked\n");
+    let pairing = home.pairing("default");
+    assert_eq!(pairing["server"], Value::Null, "{pairing}");
+    assert_eq!(pairing["name"], "kessl");
+    assert_eq!(pairing["access"], "full");
+    assert_eq!(pairing["token"].as_str().unwrap().len(), 80, "{pairing}");
+    let file = home.pairing_file("default");
+    let mode = fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let folder = fs::metadata(file.parent().unwrap()).unwrap().permissions();
+    assert_eq!(folder.mode() & 0o777, 0o700);
+    let files: Vec<_> = fs::read_dir(home.config().join("kessl/default"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        !files.iter().any(|file| file.ends_with(".token")),
+        "{files:?}"
+    );
+
+    assert_eq!(home.value(&["status"]), "unlocked\n");
+    let listed = home.value(&["clients"]);
+    let rows: Vec<&str> = listed
+        .lines()
+        .map(|line| line.split_once('\t').unwrap().1)
+        .collect();
+    assert_eq!(
+        rows,
+        ["kessl\tfull\tpaired"],
+        "a second command pairs no second time"
+    );
+
+    let no_address = home.run(&["clients", "add", "phone", "--access", "full", "--json"]);
+    assert_eq!(
+        (no_address.exit, &no_address.error()["error"]),
+        (2, &json!("usage")),
+        "a pairing URL needs an address that a client of another machine reaches"
+    );
+}
+
+#[test]
+fn a_client_on_another_machine_pairs_with_a_url_alone() {
+    let mut home = Home::new();
+    let tcp_address = home.serve_with_a_tcp_address("default");
+    let url = home.value(&[
+        "clients",
+        "add",
+        "phone",
+        "--access",
+        "full",
+        "--address",
+        &tcp_address,
+    ]);
+    let url = url.trim();
+    let other_machine = tempfile::tempdir().unwrap();
+    let on_the_other_machine = |arguments: &[&str]| {
+        let mut command = home.kessl(arguments);
+        command
+            .env("XDG_CONFIG_HOME", other_machine.path().join("config"))
+            .env("XDG_RUNTIME_DIR", other_machine.path().join("runtime"));
+
+        run(&mut command, "")
+    };
+
+    assert!(url.starts_with(&format!("{tcp_address}/#")), "{url}");
+    let not_paired = on_the_other_machine(&["status", "--json"]);
+    assert_eq!(
+        not_paired.exit, 7,
+        "no server of its own user: {not_paired:?}"
+    );
+
+    let paired = on_the_other_machine(&["pair", url, "--json"]);
+    assert_eq!(paired.exit, 0, "{paired:?}");
+    assert_eq!(paired.json()["server"], tcp_address);
+    assert_eq!(
+        paired.json().get("token"),
+        None,
+        "the answer of pair shows no client token"
+    );
+    let status = on_the_other_machine(&["status"]);
+    assert_eq!(status.out, "unlocked\n", "{status:?}");
+    assert!(
+        other_machine
+            .path()
+            .join("config/kessl-client/default/kessl.json")
+            .is_file()
+    );
+    assert!(!other_machine.path().join("config/kessl").exists());
+
+    let again = on_the_other_machine(&["pair", url, "--vault", "work", "--json"]);
+    assert_eq!(
+        (again.exit, &again.error()["error"]),
+        (1, &json!("wrong_code")),
+        "a pairing URL works once"
+    );
+    for not_a_url in [
+        "",
+        "no-url",
+        "http://127.0.0.1:7377",
+        "ftp://host/#s3cret",
+        "http://host/#",
+    ] {
+        let refused = on_the_other_machine(&["pair", not_a_url, "--json"]);
+        assert_eq!(refused.exit, 2, "{not_a_url:?}: {refused:?}");
+        assert!(
+            !refused.err.contains("s3cret"),
+            "{not_a_url:?}: {refused:?}"
+        );
+    }
+    let nobody = on_the_other_machine(&["pair", "http://127.0.0.1:1/#00", "--json"]);
+    assert_eq!(nobody.exit, 7, "{nobody:?}");
+}
+
+#[test]
+fn clients_lists_adds_and_removes_the_clients_of_the_server() {
+    let mut home = Home::new();
+    let tcp_address = home.serve_with_a_tcp_address("default");
+    let other_machine = tempfile::tempdir().unwrap();
+    let phone = |arguments: &[&str]| {
+        let mut command = home.kessl(arguments);
+        command.env("XDG_CONFIG_HOME", other_machine.path());
+
+        run(&mut command, "")
+    };
+
+    let added = home.run(&[
+        "clients",
+        "add",
+        "phone",
+        "--access",
+        "sign",
+        "--address",
+        &tcp_address,
+        "--json",
+    ]);
+    let made = added.json();
+    let url = made["url"].as_str().unwrap();
+    assert_eq!(
+        url,
+        format!("{tcp_address}/#{}", made["code"].as_str().unwrap())
+    );
+    assert_eq!(made["access"], "sign");
+    home.value(&[
+        "clients",
+        "add",
+        "watch",
+        "--access",
+        "sign",
+        "--address",
+        &tcp_address,
+    ]);
+
+    let listed = home.value(&["clients"]);
+    let lines: Vec<Vec<&str>> = listed
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .collect();
+    let rows: Vec<&[&str]> = lines.iter().map(|line| &line[1..]).collect();
+    assert_eq!(
+        rows,
+        [
+            &["kessl", "full", "paired"][..],
+            &["phone", "sign", "waiting"],
+            &["watch", "sign", "waiting"],
+        ]
+    );
+
+    assert_eq!(phone(&["pair", url]).exit, 0);
+    assert_eq!(phone(&["status"]).out, "unlocked\n");
+    let refused = phone(&["ls", "--json"]);
+    assert_eq!(
+        (refused.exit, &refused.error()["error"]),
+        (6, &json!("unauthorized")),
+        "the access `sign` gives no entry"
+    );
+    assert_eq!(phone(&["clients"]).exit, 6);
+
+    assert_eq!(home.value(&["clients", "rm", "phone"]), "");
+    let removed = phone(&["status", "--json"]);
+    assert_eq!(
+        (removed.exit, &removed.error()["error"]),
+        (6, &json!("unauthorized")),
+        "a removed client stops working at once"
+    );
+    let gone = home.run(&["clients", "rm", "phone", "--json"]);
+    assert_eq!(
+        (gone.exit, &gone.error()["error"]),
+        (3, &json!("not_found"))
+    );
+
+    let watch_id = &lines[2][0];
+    assert_eq!(home.value(&["clients", "rm", watch_id]), "");
+    let listed = home.run(&["clients", "--json"]).json();
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["name"], "kessl");
 }
