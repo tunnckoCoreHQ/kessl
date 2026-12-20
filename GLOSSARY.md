@@ -33,8 +33,12 @@ _Avoid_: Domain, service, relying party, folder
 **Site hash**:
 The keyed hash of a site that names the folder of its entries, so the storage shows no site name.
 
+**Copy**:
+The work of a server that makes two storages of one vault hold the same files. Of two files of one entry, the later one wins.
+_Avoid_: Sync, replication
+
 **Delete mark**:
-The file that a deleted entry leaves at its path, with the time of the delete. A copy from another storage does not bring the entry back over it.
+The file that a deleted entry leaves at its path, with the time of the delete. A copy from another storage does not bring an older file of the entry back over it.
 _Avoid_: Tombstone
 
 **Slot**:

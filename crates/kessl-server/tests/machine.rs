@@ -1581,3 +1581,49 @@ fn pin_changes_nothing_without_the_pin_and_a_new_one() {
     assert_eq!(fs::read(&file).unwrap(), before);
     assert!(!file.with_file_name("server.key.new").exists());
 }
+
+/// The owner's two servers: one on the storage of this machine, and one on another storage.
+/// The command `copy` makes the two storages hold the same files, both ways.
+#[test]
+fn two_servers_on_two_storages_see_the_entries_of_each_other_after_a_copy() {
+    let home = Home::new();
+    home.init(&[]);
+    let other_store = format!("file://{}", home.folder.path().join("other").display());
+    let first_token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let join = home
+        .command("join")
+        .args(["--vault", "second"])
+        .output()
+        .unwrap();
+    let recipient = String::from_utf8(join.stdout).unwrap();
+    let added = home.command("add-server").arg(&recipient).output().unwrap();
+    assert!(added.status.success());
+    let first = home.run("default", &[]);
+    add_note(&first, &first_token, "of the first");
+
+    let copy = || {
+        let copied = home.command("copy").arg(&other_store).output().unwrap();
+        let report = String::from_utf8(copied.stderr).unwrap();
+        assert!(copied.status.success(), "{report}");
+
+        report
+    };
+    let first_copy = copy();
+    let second = home.run("second", &["--store", &other_store]);
+    let second_token = fs::read_to_string(home.config().join("kessl/second/client.token")).unwrap();
+    let of_second = entries_of_example_com(&second, &second_token);
+    add_note(&second, &second_token, "of the second");
+    let second_copy = copy();
+
+    let of_first = entries_of_example_com(&first, &first_token);
+    assert!(
+        first_copy.contains("went to the other storage: 1."),
+        "{first_copy}"
+    );
+    assert!(
+        of_second.contains(r#""name":"of the first""#),
+        "{of_second}"
+    );
+    assert!(second_copy.contains("came from it: 1."), "{second_copy}");
+    assert!(of_first.contains(r#""name":"of the second""#), "{of_first}");
+}

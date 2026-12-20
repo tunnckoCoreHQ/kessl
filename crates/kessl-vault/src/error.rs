@@ -7,6 +7,15 @@ pub enum Error {
     VaultExists,
     #[error("the vault has no slot for this key")]
     NoSlot,
+    #[error("the other storage holds another vault")]
+    OtherVault,
+    #[error(
+        "the two storages list other recipients: only this one lists {only_ours:?}, and only the other one lists {only_theirs:?}"
+    )]
+    OtherRecipients {
+        only_ours: Vec<String>,
+        only_theirs: Vec<String>,
+    },
     #[error("the text is not a recipient")]
     InvalidRecipient,
     #[error("the vault holds no such entry")]

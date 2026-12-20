@@ -15,6 +15,7 @@ kessl/
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
 │   │   │   ├── vault.rs        # Entry, Vault: the layout, the file formats, the slots, replace_server_key
+│   │   │   ├── vault/copy.rs   # Vault::copy_with: the copy between two storages
 │   │   │   ├── secret.rs       # Secret: one variant for each kind
 │   │   │   ├── uses.rs         # The codes and the derived keys
 │   │   │   ├── generator.rs    # Recipe and generate
@@ -23,7 +24,7 @@ kessl/
 │   │   │   ├── storage.rs      # Storage and storage_from_url
 │   │   │   ├── error.rs        # Error
 │   │   │   └── utils.rs        # Bytes as base64 text in JSON
-│   │   └── tests/              # deletes, entries, generator, keys, recipients, service_keys, storage, uses, vault, writers, and common/
+│   │   └── tests/              # copy, deletes, entries, generator, keys, recipients, service_keys, storage, uses, vault, writers, and common/
 │   ├── kessl-server/           # The server: a library and the binary kessl-server
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
