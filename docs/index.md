@@ -10,6 +10,10 @@ kessl is a post-quantum vault for passkeys and secrets, in the line of [pass](ht
 
 An entry is a note, an API key, a password, a TOTP or HOTP key, a passkey, or a seed for derived keys. The [kinds](reference/kinds.md) page gives what the server does with each one.
 
+## Post-quantum passkeys
+
+kessl logs in to websites with post-quantum passkeys today. Run a server and [the bridge](guide/bridge.md) on Linux, and a website that asks for an ML-DSA-65 passkey gets one, with PRF (the extension `hmac-secret`). A website or a browser that does not ask for ML-DSA gets an EdDSA or ES256 passkey. Only these logins need the bridge, and every other part of kessl works without it.
+
 ## The parts
 
 You use kessl through the CLI, the command `kessl`. The CLI is a client of a server that holds the vault, and it has no use without one. The server is remote, such as a Worker on Cloudflare, or local, run by the CLI itself on a Linux machine.

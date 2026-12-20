@@ -10,18 +10,19 @@ A post-quantum vault for passkeys and secrets that you host yourself, in the lin
 
 **Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds and releases.**
 
+## Highlights
+
+- **Post-quantum passkeys with PRF, today.** Run a server and the bridge on Linux, and a website that asks for an ML-DSA-65 passkey gets one, with PRF (the extension `hmac-secret`). A website or a browser that does not ask for ML-DSA gets an EdDSA or ES256 passkey. Only these logins need the bridge.
 - **Post-quantum encryption.** Each entry is one `age` file, sealed to post-quantum recipients. A recovery key opens every file with `age` alone.
 - **A CLI for pipes and agents.** A secret comes in on the standard input and goes out on the standard output. An agent asks for a service key of its own, and you confirm it with the PIN.
-- **Your own server.** The CLI is a client of a server and has no use without one. The server is remote, such as a Worker in your Cloudflare account, or local, on your Linux machine, where the CLI runs it with the server key sealed to the TPM and a PIN.
-- **Passkeys in the browser, when you want them.** The optional bridge shows the computer a security key, and the server signs each login with ML-DSA-65, ML-DSA-44, EdDSA, or ES256.
+- **Self-hosted.** The CLI is a client of a server that you run: a Worker in your Cloudflare account, or a server on your Linux machine with the server key sealed to the TPM and a PIN.
 
 ## Quick start
 
-On Linux x86_64 or arm64, with a TPM and systemd 256 or newer:
+On Linux, with a TPM, systemd 256 or newer, and a stable Rust toolchain. kessl is not on crates.io, so Cargo builds the branch `master`, the code of the nightly:
 
 ```sh
-curl -fsSL "https://github.com/tunnckoCoreHQ/kessl/releases/latest/download/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \
-  | tar -xz -C ~/.local/bin kessl
+cargo install --locked --git https://github.com/tunnckoCoreHQ/kessl kessl-cli --features server,passkey,bridge
 kessl server run                                # in its own terminal: asks for a new PIN, prints the recovery key once
 kessl gen | kessl add example.com/alice --username alice
 kessl show example.com/alice
