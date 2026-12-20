@@ -20,7 +20,7 @@ An entry is named `<site>/<name>`.
 
 | Task | Command |
 |------|---------|
-| See if the server is locked | `kessl status` prints `locked` or `unlocked` |
+| See if the server is locked | `kessl status` prints `locked` or `unlocked` as its first field. A tab and the time until the idle lock can follow, and the command `kessl status \| cut -f1` gives the first field alone. |
 | List the entries of a site | `kessl ls example.com` prints `<site>/<name>`, the kind, and the id, with tabs between |
 | Read a secret | `kessl show example.com/alice` |
 | Read every field, such as the username | `kessl show example.com/alice --json` |
@@ -43,7 +43,7 @@ An entry is named `<site>/<name>`.
 | `2` | Wrong arguments, or no secret on the standard input | Fix the command |
 | `3` | No such entry | Run `kessl ls <site>` to see the names |
 | `4` | More than one entry of the site has the name | The error lists the ids. Use `<site>/<id>`. |
-| `5` | The server is locked | Stop and ask the user. Do not run `kessl unlock` unless the user asked for it. |
+| `5` | The server is locked. It locks itself after its idle time with no use of an entry, so this code can come in the middle of a task. | Stop and ask the user. Do not run `kessl unlock` unless the user asked for it. |
 | `6` | The client token is wrong or missing | Stop and ask the user |
 | `7` | No server answers | Stop and ask the user to start `kessl-server run` |
 

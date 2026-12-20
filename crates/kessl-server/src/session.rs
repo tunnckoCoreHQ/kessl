@@ -2,10 +2,10 @@
 
 use kessl_vault::{Entry, Error, Secret, Vault};
 
-use crate::passkey::{self, Passkey, SecurityKey};
+use crate::passkey::{self, Answer, Passkey, SecurityKey};
 
-/// Answers one CTAP request with the CTAP response: the status byte, then the CBOR data. It gives
-/// `None` when the security key stays silent.
+/// Answers one CTAP request with the answer of the security key, and stores what the request
+/// changed.
 ///
 /// `soft-fido2-ctap` calls its storage without `async`, so the request runs against the passkeys
 /// of its site in memory. What the request changed is in the vault before the response goes out.
@@ -14,7 +14,7 @@ pub(crate) async fn answer(
     security_key: &mut SecurityKey,
     request: &[u8],
     now: u64,
-) -> Result<Option<Vec<u8>>, Error> {
+) -> Result<Answer, Error> {
     let passkeys = match passkey::site_of(request) {
         Some(site) => load(vault, &site).await?,
         None => Vec::new(),
@@ -30,7 +30,7 @@ pub(crate) async fn answer(
             .await?;
     }
 
-    Ok(answer.response)
+    Ok(answer)
 }
 
 async fn load(vault: &Vault, site: &str) -> Result<Vec<Passkey>, Error> {

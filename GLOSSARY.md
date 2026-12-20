@@ -93,7 +93,19 @@ The state in which a server holds no server key in memory and refuses every requ
 **Unlocked**:
 The state in which a server holds its server key in memory and answers without asking the owner.
 
+**Idle time**:
+How long a server stays unlocked with no use of an entry.
+_Avoid_: Timeout, TTL, session
+
+**Idle lock**:
+The lock that a server gives itself when its idle time is over.
+_Avoid_: Auto-lock, timeout
+
 ### Using entries
+
+**Use**:
+A request that a server answers from its vault: it lists, reads, stores, changes, or removes entries, or it makes a passkey or signs with one. A request for the status and a request that the server refuses are no use.
+_Avoid_: Activity, access
 
 **Passkey**:
 The kind whose secret is a WebAuthn credential. The server signs with it and never gives the private key to a client.

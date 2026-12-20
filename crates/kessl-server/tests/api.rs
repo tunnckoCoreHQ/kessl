@@ -3,6 +3,7 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -11,6 +12,9 @@ use kessl_server::{Clock, Error, KeyProtection, Server, Tokens};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+const PIN: &str = "1234";
+const HALF_AN_HOUR: u64 = 30 * 60;
 
 /// A protection that seals nothing, for a machine with no TPM.
 struct Plain;
@@ -28,18 +32,31 @@ impl KeyProtection for Plain {
 /// The time of the clock of a machine when a test sets no other, in seconds since the Unix epoch.
 const NOW: u64 = 1_766_188_800;
 
-/// The clock of a test: the time that the test set.
+/// The clock of a test, in milliseconds: the time that the test set.
 struct TestClock(AtomicU64);
 
 impl TestClock {
     fn set(&self, now: u64) {
-        self.0.store(now, Ordering::Relaxed);
+        self.0.store(now * 1000, Ordering::Relaxed);
+    }
+
+    fn pass(&self, seconds: u64) {
+        self.pass_millis(seconds * 1000);
+    }
+
+    fn pass_millis(&self, milliseconds: u64) {
+        self.0.fetch_add(milliseconds, Ordering::Relaxed);
+    }
+
+    /// The whole seconds since the Unix epoch.
+    fn seconds(&self) -> u64 {
+        self.now().as_secs()
     }
 }
 
 impl Clock for TestClock {
-    fn now(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Relaxed))
     }
 }
 
@@ -52,9 +69,14 @@ struct Machine {
 }
 
 impl Machine {
+    /// A machine with a vault that has no PIN.
     async fn init() -> Self {
+        Self::init_with(None).await
+    }
+
+    async fn init_with(pin: Option<&str>) -> Self {
         let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
-        let made = kessl_server::init(storage.clone(), &Plain, None)
+        let made = kessl_server::init(storage.clone(), &Plain, pin)
             .await
             .unwrap();
 
@@ -62,25 +84,34 @@ impl Machine {
             storage,
             sealed_server_key: made.sealed_server_key,
             tokens: made.tokens,
-            clock: Arc::new(TestClock(AtomicU64::new(NOW))),
+            clock: Arc::new(TestClock(AtomicU64::new(NOW * 1000))),
         }
     }
 
-    /// Builds the whole server state again on the same storage, as `run` does after a restart.
-    async fn run(&self) -> Client {
+    /// A locked server on this machine with this idle time, and its client.
+    fn server(&self, idle_time: Option<Duration>) -> (Server, Client) {
         let server = Server::new(
             self.storage.clone(),
             Arc::new(Plain),
             self.clock.clone(),
             self.sealed_server_key.clone(),
             self.tokens.clone(),
+            idle_time,
         );
-        server.unlock(None).await.unwrap();
-
-        Client {
+        let client = Client {
             router: server.router(),
             token: Some(self.tokens.client.clone()),
-        }
+        };
+
+        (server, client)
+    }
+
+    /// Builds the whole server state again on the same storage, as `run` does after a restart.
+    async fn run(&self) -> Client {
+        let (server, client) = self.server(None);
+        server.unlock(None).await.unwrap();
+
+        client
     }
 
     /// The secret of an entry as the storage holds it. The API gives no credential of a passkey.
@@ -307,6 +338,7 @@ mod browser {
     const GET_ASSERTION: u8 = 0x02;
     pub const GET_INFO: u8 = 0x04;
     const CLIENT_PIN: u8 = 0x06;
+    pub const RESET: u8 = 0x07;
     const GET_KEY_AGREEMENT: i128 = 2;
     const CTAP_SUCCESS: u8 = 0x00;
 
@@ -376,6 +408,14 @@ mod browser {
             }
 
             cbor::decode(&answer[1..]).unwrap()
+        }
+
+        /// Sends one CTAP command with no parameters, and returns the CTAP status of the answer.
+        pub async fn ctap_status_of(&self, command: u8) -> u8 {
+            let (status, answer) = self.answer_to(command, None).await;
+            assert_eq!(status, StatusCode::OK);
+
+            answer[0]
         }
 
         /// Sends a login without a list of passkeys, and returns the HTTP answer as it is.
@@ -916,22 +956,9 @@ async fn the_generator_makes_a_value_from_every_recipe_and_stores_nothing() {
 
 #[tokio::test]
 async fn a_vault_with_a_pin_unlocks_only_with_the_pin() {
-    let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
-    let made = kessl_server::init(storage.clone(), &Plain, Some("1234"))
-        .await
-        .unwrap();
-    assert!(KeyPair::is_pin_file(&made.sealed_server_key));
-    let server = Server::new(
-        storage,
-        Arc::new(Plain),
-        Arc::new(TestClock(AtomicU64::new(0))),
-        made.sealed_server_key,
-        made.tokens.clone(),
-    );
-    let client = Client {
-        router: server.router(),
-        token: Some(made.tokens.client),
-    };
+    let machine = Machine::init_with(Some(PIN)).await;
+    assert!(KeyPair::is_pin_file(&machine.sealed_server_key));
+    let (_, client) = machine.server(None);
 
     let (status, body) = client.json(Method::POST, "/v1/unlock", None).await;
     assert_eq!(
@@ -949,7 +976,7 @@ async fn a_vault_with_a_pin_unlocks_only_with_the_pin() {
         (StatusCode::OK, json!({"locked": true}))
     );
 
-    let right = json!({"pin": "1234"});
+    let right = json!({"pin": PIN});
     let (status, _) = client.json(Method::POST, "/v1/unlock", Some(right)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(
@@ -967,4 +994,282 @@ async fn a_pin_under_4_characters_makes_no_vault() {
 
     let of_4_characters = kessl_server::init(storage, &Plain, Some("äöü1")).await;
     assert!(of_4_characters.is_ok(), "the first init made no vault");
+}
+
+/// An unlocked server with an idle time of half an hour, on a vault with a PIN.
+async fn unlocked_with_an_idle_lock() -> (Machine, Server, Client) {
+    let machine = Machine::init_with(Some(PIN)).await;
+    let (server, client) = machine.server(Some(Duration::from_secs(HALF_AN_HOUR)));
+    server.unlock(Some(PIN)).await.unwrap();
+
+    (machine, server, client)
+}
+
+impl Client {
+    /// The time at which the server locks itself, as the status says it.
+    async fn locks_at(&self) -> Option<u64> {
+        let (status, body) = self.get("/v1/status").await;
+        assert_eq!(status, StatusCode::OK);
+
+        body["locks_at"].as_u64()
+    }
+
+    /// The same client with a client token that the server does not know.
+    fn with_a_wrong_token(&self) -> Client {
+        Client {
+            router: self.router.clone(),
+            token: Some("not-the-client-token".to_owned()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_server_locks_itself_after_its_idle_time_with_no_use_of_an_entry() {
+    let (machine, _server, client) = unlocked_with_an_idle_lock().await;
+    let clock = &machine.clock;
+    let unlocked_at = clock.seconds();
+    assert_eq!(
+        client.get("/v1/status").await,
+        (
+            StatusCode::OK,
+            json!({"locked": false, "locks_at": unlocked_at + HALF_AN_HOUR})
+        )
+    );
+
+    clock.pass(HALF_AN_HOUR - 1);
+    assert_eq!(client.get("/v1/entries").await, (StatusCode::OK, json!([])));
+    let used_at = clock.seconds();
+    assert_eq!(client.locks_at().await, Some(used_at + HALF_AN_HOUR));
+
+    clock.pass(HALF_AN_HOUR - 1);
+    assert_eq!(client.locks_at().await, Some(used_at + HALF_AN_HOUR));
+
+    clock.pass(1);
+    assert_eq!(
+        client.get("/v1/status").await,
+        (StatusCode::OK, json!({"locked": true}))
+    );
+    let (status, body) = client.get("/v1/entries").await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::LOCKED, &json!("locked"))
+    );
+
+    let (status, body) = client.json(Method::POST, "/v1/unlock", None).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::BAD_REQUEST, &json!("pin_needed"))
+    );
+    let right = json!({"pin": PIN});
+    let (status, _) = client.post("/v1/unlock", right).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        client.locks_at().await,
+        Some(clock.seconds() + HALF_AN_HOUR)
+    );
+    assert_eq!(client.get("/v1/entries").await, (StatusCode::OK, json!([])));
+}
+
+#[tokio::test]
+async fn only_a_request_that_uses_an_entry_starts_the_idle_time_again() {
+    let (machine, _server, client) = unlocked_with_an_idle_lock().await;
+    let clock = &machine.clock;
+    let locks_at = clock.seconds() + HALF_AN_HOUR;
+    let body = json!({"context": "ssh-key", "length": 32});
+    let not_an_entry = json!({"site": "example.com"});
+
+    for (method, path, body, expected) in [
+        (Method::GET, "/v1/status", None, StatusCode::OK),
+        (Method::GET, "/v1/nothing", None, StatusCode::NOT_FOUND),
+        (Method::POST, "/v1/unlock", None, StatusCode::NO_CONTENT),
+        (
+            Method::POST,
+            "/v1/generate",
+            Some(json!({"recipe": "uuid"})),
+            StatusCode::OK,
+        ),
+        (
+            Method::POST,
+            "/v1/entries",
+            Some(not_an_entry),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::GET,
+            "/v1/entries/example.com/00",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::DELETE,
+            "/v1/entries/example.com/00",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            "/v1/entries/example.com/00/code",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            Method::POST,
+            "/v1/entries/example.com/00/derive",
+            Some(body.clone()),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        clock.pass(60);
+        let (status, _) = client.json(method.clone(), path, body).await;
+        assert_eq!(status, expected, "{method} {path}");
+        assert_eq!(client.locks_at().await, Some(locks_at), "{method} {path}");
+    }
+
+    clock.pass(60);
+    let stranger = client.with_a_wrong_token();
+    assert_eq!(
+        stranger.get("/v1/entries").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(client.ctap_status_of(browser::GET_INFO).await, 0x00);
+    assert_eq!(client.ctap_status_of(browser::RESET).await, 0x27);
+    let silence = client.answer_to_login("no-passkey.example", true).await;
+    assert_eq!(silence, (StatusCode::ACCEPTED, Vec::new()));
+    let probe = client.answer_to_login("no-passkey.example", false).await;
+    assert_eq!(probe, (StatusCode::OK, vec![0x2e]));
+    assert_eq!(client.locks_at().await, Some(locks_at));
+
+    let hotp = json!({"kind": "hotp", "key": RFC_4226_KEY, "digits": 6, "counter": 0, "algorithm": "sha1"});
+    let seed = json!({"kind": "seed", "seed": SEED});
+    let mut paths = Vec::new();
+    for secret in [hotp, seed] {
+        clock.pass(60);
+        let entry = json!({"site": "example.com", "name": "alice", "secret": secret});
+        let (status, made) = client.post("/v1/entries", entry.clone()).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            client.locks_at().await,
+            Some(clock.seconds() + HALF_AN_HOUR)
+        );
+
+        paths.push(format!(
+            "/v1/entries/example.com/{}",
+            made["id"].as_str().unwrap()
+        ));
+    }
+    let [hotp, seed] = paths.as_slice() else {
+        panic!("two entries");
+    };
+    let replacement = json!({"name": "bob", "secret": {"kind": "seed", "seed": SEED}});
+
+    for (method, path, body, expected) in [
+        (Method::GET, "/v1/entries".to_owned(), None, StatusCode::OK),
+        (
+            Method::GET,
+            "/v1/entries?site=other.example".to_owned(),
+            None,
+            StatusCode::OK,
+        ),
+        (Method::GET, hotp.clone(), None, StatusCode::OK),
+        (Method::POST, format!("{hotp}/code"), None, StatusCode::OK),
+        (
+            Method::POST,
+            format!("{seed}/derive"),
+            Some(body),
+            StatusCode::OK,
+        ),
+        (Method::PUT, seed.clone(), Some(replacement), StatusCode::OK),
+        (Method::DELETE, hotp.clone(), None, StatusCode::NO_CONTENT),
+    ] {
+        clock.pass(60);
+        let (status, _) = client.json(method.clone(), &path, body).await;
+        assert_eq!(status, expected, "{method} {path}");
+        assert_eq!(
+            client.locks_at().await,
+            Some(clock.seconds() + HALF_AN_HOUR),
+            "{method} {path}"
+        );
+    }
+
+    clock.pass(60);
+    client.create_passkey(browser::ML_DSA_65).await;
+    assert_eq!(
+        client.locks_at().await,
+        Some(clock.seconds() + HALF_AN_HOUR)
+    );
+    clock.pass(60);
+    client.log_in([0x33; 32]).await;
+    assert_eq!(
+        client.locks_at().await,
+        Some(clock.seconds() + HALF_AN_HOUR)
+    );
+}
+
+#[tokio::test]
+async fn an_idle_server_locks_at_the_next_request_or_when_its_host_looks() {
+    let (machine, server, client) = unlocked_with_an_idle_lock().await;
+    let clock = &machine.clock;
+
+    clock.pass(HALF_AN_HOUR - 1);
+    assert!(!server.lock_if_idle().await);
+    clock.pass(1);
+    assert!(!server.is_locked().await, "nothing looked yet");
+    let stranger = client.with_a_wrong_token();
+    assert_eq!(
+        stranger.get("/v1/nothing").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(server.is_locked().await, "a refused request looks too");
+
+    server.unlock(Some(PIN)).await.unwrap();
+    clock.pass(HALF_AN_HOUR);
+    assert!(server.lock_if_idle().await);
+    assert!(server.is_locked().await);
+    assert!(
+        !server.lock_if_idle().await,
+        "a locked server stays as it is"
+    );
+}
+
+#[tokio::test]
+async fn a_server_with_no_idle_time_and_a_vault_with_no_pin_have_no_idle_lock() {
+    let no_pin = Machine::init().await;
+    let (machine_alone, of_machine_alone) = no_pin.server(Some(Duration::from_secs(HALF_AN_HOUR)));
+    machine_alone.unlock(None).await.unwrap();
+    let with_pin = Machine::init_with(Some(PIN)).await;
+    let (no_idle_time, of_no_idle_time) = with_pin.server(None);
+    no_idle_time.unlock(Some(PIN)).await.unwrap();
+
+    for (machine, server, client) in [
+        (&no_pin, &machine_alone, &of_machine_alone),
+        (&with_pin, &no_idle_time, &of_no_idle_time),
+    ] {
+        let unlocked = (StatusCode::OK, json!({"locked": false}));
+        assert_eq!(client.get("/v1/status").await, unlocked);
+
+        machine.clock.pass(365 * 24 * 60 * 60);
+        assert!(!server.lock_if_idle().await);
+        assert_eq!(client.get("/v1/status").await, unlocked);
+        assert_eq!(client.get("/v1/entries").await, (StatusCode::OK, json!([])));
+    }
+}
+
+#[tokio::test]
+async fn a_server_stays_unlocked_until_its_whole_idle_time_is_over() {
+    let machine = Machine::init_with(Some(PIN)).await;
+    let (server, _client) = machine.server(Some(Duration::from_secs(1)));
+    let clock = &machine.clock;
+
+    clock.pass_millis(900);
+    server.unlock(Some(PIN)).await.unwrap();
+    clock.pass_millis(200);
+    assert!(!server.lock_if_idle().await, "0.2 seconds after the unlock");
+    clock.pass_millis(799);
+    assert!(
+        !server.lock_if_idle().await,
+        "0.999 seconds after the unlock"
+    );
+
+    clock.pass_millis(1);
+    assert!(server.lock_if_idle().await, "one second after the unlock");
 }

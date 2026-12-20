@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::LazyLock;
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
 use serde_json::{Value, json};
@@ -123,7 +123,7 @@ impl Home {
     }
 
     /// One command of `kessl-server` with the PIN in the variable, so `init` makes the vault and
-    /// `run` starts unlocked.
+    /// `run` starts unlocked. The server has no idle lock, so its status is `unlocked` alone.
     fn server_command(&self, name: &str, vault: &str) -> Command {
         let path = env::var_os("PATH").unwrap();
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
@@ -135,6 +135,7 @@ impl Home {
             .env("XDG_DATA_HOME", self.folder.path().join("data"))
             .env("PATH", env::join_paths(folders).unwrap())
             .env("KESSL_PIN", PIN)
+            .env("KESSL_LOCK_AFTER", "never")
             .stderr(Stdio::null());
 
         command
@@ -738,4 +739,35 @@ fn a_secret_that_the_server_cannot_read_stays_out_of_the_error() {
             assert!(!refused.err.contains("271828"), "{refused:?}");
         }
     }
+}
+
+#[test]
+fn status_says_when_the_server_locks_itself_and_an_idle_server_is_locked() {
+    let mut home = Home::new();
+    for vault in ["default", "work"] {
+        let init = home.server_command("init", vault).output().unwrap();
+        assert!(init.status.success(), "init of {vault}");
+    }
+    let mut server = home.server_command("run", "default");
+    server.args(["--lock-after", "1h"]);
+    home.run_server("default", server);
+    let mut server = home.server_command("run", "work");
+    server.args(["--lock-after", "1s"]);
+    home.run_server("work", server);
+
+    let status = home.value(&["status"]);
+    let time_left = status.strip_prefix("unlocked\tlocks in ");
+    assert!(
+        time_left.is_some_and(|left| left == "1h\n" || left.starts_with("59m ")),
+        "{status}"
+    );
+    let status = home.run(&["status", "--json"]).json();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let time_left = status["locks_at"].as_u64().unwrap() - now.as_secs();
+    assert_eq!(status["locked"], false);
+    assert!((60 * 60 - 30..=60 * 60).contains(&time_left), "{status}");
+
+    sleep(Duration::from_secs(2));
+    assert_eq!(home.value(&["--vault", "work", "status"]), "locked\n");
+    assert_eq!(home.run(&["--vault", "work", "ls"]).exit, 5);
 }

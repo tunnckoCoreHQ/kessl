@@ -13,6 +13,7 @@ use std::env;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -50,7 +51,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Print `locked` or `unlocked`
+    /// Print `locked` or `unlocked`, and the time until a server with an idle lock locks itself
     Status,
     /// Lock the server
     Lock,
@@ -267,15 +268,22 @@ fn which_vault(vault: VaultChoice) -> Answer {
 
 fn status(server: &Server) -> Result<Answer, Failure> {
     let status = server.request(Send::Get, "/v1/status")?;
-    let text = match status["locked"].as_bool() {
-        Some(true) => "locked",
-        _ => "unlocked",
+    let text = match (status["locked"].as_bool(), status["locks_at"].as_u64()) {
+        (Some(true), _) => "locked".to_owned(),
+        (_, Some(locks_at)) => format!("unlocked\tlocks in {}", time_until(locks_at)),
+        _ => "unlocked".to_owned(),
     };
 
-    Ok(Answer {
-        text: text.to_owned(),
-        json: status,
-    })
+    Ok(Answer { text, json: status })
+}
+
+/// The time from now until a time in seconds since the Unix epoch, such as `9m 58s`.
+fn time_until(time: u64) -> humantime::FormattedDuration {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+
+    humantime::format_duration(Duration::from_secs(time.saturating_sub(now)))
 }
 
 fn lock(server: &Server) -> Result<Answer, Failure> {

@@ -1,5 +1,5 @@
-//! The startup of the server on a Linux machine: the flags, the storage, the key protection, and
-//! the clock.
+//! The startup of the server on a Linux machine: the flags, the storage, the key protection, the
+//! clock, and the timer of the idle lock.
 
 use std::error::Error;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -8,8 +8,9 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
 use kessl_server::{Clock, KeyProtection, Server, Tokens};
@@ -23,6 +24,10 @@ const BRIDGE_TOKEN_FILE: &str = "bridge.token";
 const SERVER_ADDRESS_FILE: &str = "server.address";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
 const PIN_VARIABLE: &str = "KESSL_PIN";
+const LOCK_AFTER_VARIABLE: &str = "KESSL_LOCK_AFTER";
+const DEFAULT_IDLE_TIME: Duration = Duration::from_secs(10 * 60);
+/// How often the timer of this machine looks if the idle time of the server is over.
+const IDLE_TIMER_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(name = "kessl-server", version, about)]
@@ -41,7 +46,15 @@ enum Commands {
     ///
     /// A new vault takes its PIN as `init` does, and the server starts unlocked. A server with a
     /// vault starts locked, unless $KESSL_PIN holds the PIN.
-    Run(Settings),
+    Run {
+        #[command(flatten)]
+        settings: Settings,
+
+        /// Lock the server after this long with no use of an entry, such as 30m or 8h. The value
+        /// `never` turns the idle lock off [default: $KESSL_LOCK_AFTER, then 10m]
+        #[arg(long, value_name = "TIME")]
+        lock_after: Option<LockAfter>,
+    },
 }
 
 #[derive(Args)]
@@ -63,6 +76,28 @@ struct Settings {
     listen: SocketAddr,
 }
 
+/// What `--lock-after` and `KESSL_LOCK_AFTER` take: an idle time such as `30m`, or `never` for no
+/// idle lock.
+#[derive(Clone, Copy)]
+struct LockAfter(Option<Duration>);
+
+impl FromStr for LockAfter {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text == "never" {
+            return Ok(Self(None));
+        }
+
+        let idle_time = humantime::parse_duration(text).map_err(|error| error.to_string())?;
+        if idle_time.as_secs() == 0 {
+            return Err("an idle time has one second at least, and `never` is no idle lock".into());
+        }
+
+        Ok(Self(Some(idle_time)))
+    }
+}
+
 /// The key protection of a Linux machine: `systemd-creds --user`.
 struct SystemdCreds;
 
@@ -80,10 +115,10 @@ impl KeyProtection for SystemdCreds {
 struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now(&self) -> u64 {
+    fn now(&self) -> Duration {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
+            .unwrap_or_default()
     }
 }
 
@@ -91,7 +126,10 @@ impl Clock for SystemClock {
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Commands::Init(settings) => init(settings).await,
-        Commands::Run(settings) => run(settings).await,
+        Commands::Run {
+            settings,
+            lock_after,
+        } => run(settings, lock_after).await,
     };
 
     if let Err(error) = result {
@@ -111,7 +149,8 @@ async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
+async fn run(settings: Settings, lock_after: Option<LockAfter>) -> Result<(), Box<dyn Error>> {
+    let idle_time = idle_time_from(lock_after)?;
     let dir = server_dir(settings.dir, &settings.vault)?;
     let storage = open_storage(settings.store, &settings.vault)?;
 
@@ -134,10 +173,15 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
         Arc::new(SystemClock),
         sealed_server_key,
         tokens,
+        idle_time,
     );
     match pin {
         Some(pin) => server.unlock(Some(&pin)).await?,
         None => eprintln!("kessl-server: the server starts locked, and `kessl unlock` unlocks it"),
+    }
+
+    if idle_time.is_some() {
+        tokio::spawn(idle_timer(server.clone()));
     }
 
     let listener = tokio::net::TcpListener::bind(settings.listen).await?;
@@ -176,6 +220,39 @@ async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, B
     eprintln!("This is the recovery key. Keep it offline: kessl does not show it again.");
 
     Ok(pin)
+}
+
+/// The idle time of the server: from the flag, else from the variable `KESSL_LOCK_AFTER`, else 10
+/// minutes. It gives `None` for no idle lock. An empty variable counts as not set.
+fn idle_time_from(flag: Option<LockAfter>) -> Result<Option<Duration>, Box<dyn Error>> {
+    if let Some(LockAfter(idle_time)) = flag {
+        return Ok(idle_time);
+    }
+
+    let variable = std::env::var(LOCK_AFTER_VARIABLE)
+        .ok()
+        .filter(|text| !text.is_empty());
+    let Some(text) = variable else {
+        return Ok(Some(DEFAULT_IDLE_TIME));
+    };
+    let LockAfter(idle_time) = text
+        .parse()
+        .map_err(|reason| format!("the variable {LOCK_AFTER_VARIABLE} holds {text:?}: {reason}"))?;
+
+    Ok(idle_time)
+}
+
+/// Locks the server when its idle time is over, also when no request comes. The server looks
+/// only when a request arrives, so this timer makes it look in between. Then the server key
+/// leaves the memory one second after the idle time at the latest.
+async fn idle_timer(server: Server) {
+    loop {
+        tokio::time::sleep(IDLE_TIMER_INTERVAL).await;
+
+        if server.lock_if_idle().await {
+            eprintln!("kessl-server: the idle time is over, so the server is locked");
+        }
+    }
 }
 
 /// The PIN in the variable `KESSL_PIN`. An empty variable counts as not set.

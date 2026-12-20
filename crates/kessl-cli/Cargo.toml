@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+humantime = "2"
 percent-encoding = "2"
 rpassword = "7"
 serde_json = "1"
