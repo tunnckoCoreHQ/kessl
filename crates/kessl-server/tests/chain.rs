@@ -141,7 +141,7 @@ fn command(name: &str, folder: &Path) -> Command {
     command
 }
 
-/// Makes the vault in this folder, and returns its client token.
+/// Makes the vault in this folder, and returns its bridge token.
 fn init(folder: &Path) -> String {
     let init = command("init", folder)
         .arg("--no-passphrase")
@@ -153,7 +153,7 @@ fn init(folder: &Path) -> String {
         String::from_utf8_lossy(&init.stderr)
     );
 
-    fs::read_to_string(folder.join("config/client.token")).unwrap()
+    fs::read_to_string(folder.join("config/bridge.token")).unwrap()
 }
 
 /// Starts the server of the vault in this folder on an address, and waits until it listens.
@@ -382,7 +382,7 @@ struct Chromium {
 
 impl Chromium {
     /// Starts the bridge on a device in memory against the server on this address.
-    fn on_a_bridge(address: &str, client_token: &str) -> Self {
+    fn on_a_bridge(address: &str, bridge_token: &str) -> Self {
         let (to_bridge, from_browser) = mpsc::channel();
         let (to_browser, from_bridge) = mpsc::channel();
         let device = DeviceInMemory {
@@ -391,7 +391,7 @@ impl Chromium {
         };
         let server = kessl_bridge::Server::new(
             &format!("http://{address}"),
-            client_token.trim(),
+            bridge_token.trim(),
             SERVER_TIMEOUT,
         );
         thread::spawn(move || kessl_bridge::run(device, server));
@@ -494,10 +494,10 @@ impl Chromium {
 #[test]
 fn a_passkey_made_through_the_bridge_logs_in_with_the_same_prf_output_after_a_restart() {
     let folder = tempfile::tempdir().unwrap();
-    let client_token = init(folder.path());
+    let bridge_token = init(folder.path());
     let address = free_address();
     let server = run(folder.path(), &address);
-    let chromium = Chromium::on_a_bridge(&address, &client_token);
+    let chromium = Chromium::on_a_bridge(&address, &bridge_token);
 
     let channel = chromium.open_channel();
     let info = data_of(&chromium.ctap(channel, GET_INFO, None));
@@ -530,10 +530,10 @@ fn a_passkey_made_through_the_bridge_logs_in_with_the_same_prf_output_after_a_re
 #[test]
 fn a_login_for_a_site_with_no_passkey_gets_keepalive_packets_until_chromium_cancels() {
     let folder = tempfile::tempdir().unwrap();
-    let client_token = init(folder.path());
+    let bridge_token = init(folder.path());
     let address = free_address();
     let _server = run(folder.path(), &address);
-    let chromium = Chromium::on_a_bridge(&address, &client_token);
+    let chromium = Chromium::on_a_bridge(&address, &bridge_token);
 
     let channel = chromium.open_channel();
     let login = map([

@@ -13,7 +13,7 @@ use kessl_bridge::{Device, Server};
 use soft_fido2_transport::ctaphid::BROADCAST_CID;
 use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
 
-const CLIENT_TOKEN: &str = "the-client-token";
+const BRIDGE_TOKEN: &str = "the-bridge-token";
 const CHANNEL: u32 = 0x0102_0304;
 const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_secs(5);
@@ -244,9 +244,9 @@ fn answer_of_92_packets() -> Vec<u8> {
 }
 
 #[test]
-fn a_request_of_several_packets_reaches_the_server_as_one_body_with_the_client_token() {
+fn a_request_of_several_packets_reaches_the_server_as_one_body_with_the_bridge_token() {
     let (address, requests) = fake_server(200, vec![0x00]);
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
     let request: Vec<u8> = (1..=150).collect();
 
     let packets = browser.send(CHANNEL, Cmd::Cbor, &request);
@@ -259,7 +259,7 @@ fn a_request_of_several_packets_reaches_the_server_as_one_body_with_the_client_t
     assert_eq!(got[0].path, "/v1/ctap");
     assert_eq!(
         got[0].authorization.as_deref(),
-        Some("Bearer the-client-token")
+        Some("Bearer the-bridge-token")
     );
     assert_eq!(
         got[0].content_type.as_deref(),
@@ -272,7 +272,7 @@ fn a_request_of_several_packets_reaches_the_server_as_one_body_with_the_client_t
 fn an_answer_of_92_packets_comes_back_complete_in_order_and_with_the_pause() {
     let answer = answer_of_92_packets();
     let (address, _requests) = fake_server(200, answer.clone());
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x01]);
     let written = browser.receive_packets();
@@ -293,7 +293,7 @@ fn an_answer_of_92_packets_comes_back_complete_in_order_and_with_the_pause() {
 fn any_answer_of_the_server_but_200_and_202_gives_the_one_byte_0x7f() {
     for status in [204, 401, 423, 500] {
         let (address, _requests) = fake_server(status, b"not a CTAP response".to_vec());
-        let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+        let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
 
         browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
         let answer = browser.receive();
@@ -306,7 +306,7 @@ fn any_answer_of_the_server_but_200_and_202_gives_the_one_byte_0x7f() {
 #[test]
 fn on_202_the_bridge_writes_no_answer_and_sends_keepalives_until_the_browser_cancels() {
     let (address, _requests) = fake_server(202, Vec::new());
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x02]);
     let keepalives: Vec<(Instant, Packet)> = (0..4).map(|_| browser.receive_packet()).collect();
@@ -335,7 +335,7 @@ fn on_202_the_bridge_writes_no_answer_and_sends_keepalives_until_the_browser_can
 #[test]
 fn a_packet_on_another_channel_does_not_end_the_silence() {
     let (address, _requests) = fake_server(202, Vec::new());
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
     let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x02]);
@@ -358,7 +358,7 @@ fn a_packet_on_another_channel_does_not_end_the_silence() {
 #[test]
 fn two_channels_are_silent_at_once_and_each_ends_with_its_own_cancel() {
     let (address, _requests) = fake_server(202, Vec::new());
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
     let other = CHANNEL + 1;
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x02]);
@@ -383,7 +383,7 @@ fn a_server_that_is_down_gives_the_one_byte_0x7f() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
     let answer = browser.receive();
@@ -397,7 +397,7 @@ fn a_server_that_does_not_answer_gives_the_one_byte_0x7f() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let timeout = Duration::from_millis(100);
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, timeout));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, timeout));
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
     let answer = browser.receive();
@@ -409,7 +409,7 @@ fn a_server_that_does_not_answer_gives_the_one_byte_0x7f() {
 #[test]
 fn an_answer_too_long_for_ctaphid_gives_a_ctaphid_error() {
     let (address, _requests) = fake_server(200, vec![0x00; 8000]);
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
     let answer = browser.receive();
@@ -422,7 +422,7 @@ fn an_answer_too_long_for_ctaphid_gives_a_ctaphid_error() {
 #[test]
 fn init_and_ping_are_answered_without_the_server() {
     let (address, requests) = fake_server(200, vec![0x00]);
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
     let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
 
     browser.send(BROADCAST_CID, Cmd::Init, &nonce);
@@ -443,7 +443,7 @@ fn init_and_ping_are_answered_without_the_server() {
 #[test]
 fn a_u2f_message_is_refused_without_the_server() {
     let (address, requests) = fake_server(200, vec![0x00]);
-    let browser = start_bridge(Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT));
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
     let u2f_version = [0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00];
 
     browser.send(CHANNEL, Cmd::Msg, &u2f_version);
@@ -458,7 +458,7 @@ fn a_u2f_message_is_refused_without_the_server() {
 fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
     let answer = answer_of_92_packets();
     let (address, _requests) = fake_server(200, answer.clone());
-    let server = Server::new(&address, CLIENT_TOKEN, SERVER_TIMEOUT);
+    let server = Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT);
     let device = kessl_bridge::make_device("default").unwrap();
     thread::spawn(move || kessl_bridge::run(device, server));
     let browser = browser_on_hidraw(open_hidraw("kessl"));
@@ -470,7 +470,7 @@ fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
     assert_eq!(message.data, answer);
 }
 
-/// Runs the binary with a config home that holds no client token, and returns why it stops.
+/// Runs the binary with a config home that holds no bridge token, and returns why it stops.
 fn why_the_binary_stops(flags: &[&str]) -> String {
     let stopped = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"))
         .args(flags)
@@ -486,13 +486,13 @@ fn why_the_binary_stops(flags: &[&str]) -> String {
 fn a_vault_name_picks_the_default_token_file() {
     let default = why_the_binary_stops(&[]);
     assert!(
-        default.contains("/no-config-home/kessl/default/client.token"),
+        default.contains("/no-config-home/kessl/default/bridge.token"),
         "{default}"
     );
 
     let work = why_the_binary_stops(&["--vault", "work"]);
     assert!(
-        work.contains("/no-config-home/kessl/work/client.token"),
+        work.contains("/no-config-home/kessl/work/bridge.token"),
         "{work}"
     );
 }
@@ -513,7 +513,7 @@ fn a_bad_vault_name_is_refused() {
         let reason = why_the_binary_stops(&[&format!("--vault={name}")]);
 
         assert!(reason.contains("--vault"), "{name:?}: {reason}");
-        assert!(!reason.contains("client token"), "{name:?}: {reason}");
+        assert!(!reason.contains("bridge token"), "{name:?}: {reason}");
     }
 }
 

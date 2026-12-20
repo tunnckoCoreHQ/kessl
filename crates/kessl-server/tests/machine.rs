@@ -255,6 +255,54 @@ fn two_vault_names_get_separate_folders_keys_tokens_and_entries() {
 }
 
 #[test]
+fn init_writes_a_bridge_token_that_run_takes_for_the_status_and_for_no_entry() {
+    let home = Home::new();
+    home.init(&[]);
+    let dir = home.config().join("kessl/default");
+    let bridge_token = fs::read_to_string(dir.join("bridge.token")).unwrap();
+    let client_token = fs::read_to_string(dir.join("client.token")).unwrap();
+    let mode = fs::metadata(dir.join("bridge.token"))
+        .unwrap()
+        .permissions();
+    assert_eq!(mode.mode() & 0o777, 0o600);
+    assert_eq!(bridge_token.len(), 64, "{bridge_token}");
+    assert_ne!(bridge_token, client_token);
+
+    let server = home.run(&[]);
+    let status = ureq::get(format!("http://{}/v1/status", server.address))
+        .header("Authorization", format!("Bearer {bridge_token}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap();
+    assert_eq!(status, r#"{"locked":false}"#);
+    let refused = ureq::get(format!("http://{}/v1/entries", server.address))
+        .header("Authorization", format!("Bearer {bridge_token}"))
+        .call();
+    assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
+    assert_eq!(entries_of_example_com(&server, &client_token), "[]");
+}
+
+#[test]
+fn init_makes_no_vault_in_a_folder_that_holds_a_bridge_token() {
+    let home = Home::new();
+    let only_a_bridge_token = home.folder.path().join("own");
+    fs::create_dir(&only_a_bridge_token).unwrap();
+    fs::write(only_a_bridge_token.join("bridge.token"), "kept").unwrap();
+    let init = home
+        .command("init")
+        .args(["--no-passphrase", "--dir"])
+        .arg(&only_a_bridge_token)
+        .output()
+        .unwrap();
+
+    assert!(!init.status.success(), "init keeps a bridge token");
+    assert!(!only_a_bridge_token.join("server.key").exists());
+    assert!(!home.data().exists());
+}
+
+#[test]
 fn a_bad_vault_name_is_refused_and_makes_no_folder() {
     let home = Home::new();
     let too_long = "a".repeat(65);

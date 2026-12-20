@@ -22,7 +22,7 @@ kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` an
 
 ## Architecture Style
 
-A cargo workspace of four crates: a library for the vault, a server with a library and a binary, a bridge with a library and a binary, and a command-line client with a binary. The server is one process with one HTTP API. Each client is a separate process that holds only the address of the server and the client token. kessl wraps existing crates and has no cryptography of its own.
+A cargo workspace of four crates: a library for the vault, a server with a library and a binary, a bridge with a library and a binary, and a command-line client with a binary. The server is one process with one HTTP API. Each client is a separate process that holds only the address of the server and one token: the bridge holds the bridge token, and every other client holds the client token. kessl wraps existing crates and has no cryptography of its own.
 
 ## Key Concepts
 
@@ -34,17 +34,18 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - **Server key** and **recovery key**: the two key pairs with a slot in every entry. See [GLOSSARY.md](../GLOSSARY.md).
 - **Locked** and **unlocked**: the two states of a server. See [GLOSSARY.md](../GLOSSARY.md).
 - **Bridge**: the client that the computer sees as a security key. See [GLOSSARY.md](../GLOSSARY.md).
+- **Client token** and **bridge token**: the two secrets that a server takes with a request. The bridge token is good only for the requests of a security key and for the state of the server. See [GLOSSARY.md](../GLOSSARY.md).
 
 ## Entry Points
 
 | Entry Point | File | Purpose |
 |------------|------|---------|
-| `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, and prints the recovery key once |
+| `kessl-server init` | `crates/kessl-server/src/main.rs` | Makes a vault, seals the server key, writes the two tokens, and prints the recovery key once |
 | `kessl-server run` | `crates/kessl-server/src/main.rs` | Opens the vault and listens. A vault with a passphrase starts locked. |
 | `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
-| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `KeyProtection`, and the module `passkey` |
+| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `Tokens`, `KeyProtection`, and the module `passkey` |
 | `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `Storage`, `Recipe`, and `generate` |
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 
@@ -55,3 +56,4 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - 2026-12-20: Added the client `kessl`.
 - 2026-12-20: The opening says what kessl is: a post-quantum vault in the line of `pass` and passless.
 - 2026-12-20: `kessl-server run` starts locked for a vault with a passphrase.
+- 2026-12-20: Added the bridge token.

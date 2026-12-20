@@ -31,7 +31,7 @@ fn a_proxy_of_the_environment_gets_no_request_of_the_bridge() {
         }
     });
 
-    let mut server = Server::new(&address, "the-client-token", Duration::from_secs(2));
+    let mut server = Server::new(&address, "the-bridge-token", Duration::from_secs(2));
     let answer = server.handle_command(Cmd::Cbor, &[0x04]).unwrap();
 
     assert_eq!(answer, [0x00]);

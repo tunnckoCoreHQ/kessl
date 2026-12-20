@@ -10,13 +10,14 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
-use kessl_server::{KeyProtection, Server};
+use kessl_server::{KeyProtection, Server, Tokens};
 use kessl_vault::Storage;
 use url::Url;
 use zeroize::Zeroizing;
 
 const SERVER_KEY_FILE: &str = "server.key";
 const CLIENT_TOKEN_FILE: &str = "client.token";
+const BRIDGE_TOKEN_FILE: &str = "bridge.token";
 const SERVER_ADDRESS_FILE: &str = "server.address";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
 const PASSPHRASE_VARIABLE: &str = "KESSL_PASSPHRASE";
@@ -102,7 +103,7 @@ async fn init(settings: Settings, no_passphrase: bool) -> Result<(), Box<dyn Err
     let storage = open_storage(settings.store, &settings.vault)?;
 
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-    for file in [SERVER_KEY_FILE, CLIENT_TOKEN_FILE] {
+    for file in [SERVER_KEY_FILE, CLIENT_TOKEN_FILE, BRIDGE_TOKEN_FILE] {
         if dir.join(file).exists() {
             return Err(format!("{} already exists", dir.join(file).display()).into());
         }
@@ -120,7 +121,8 @@ async fn init(settings: Settings, no_passphrase: bool) -> Result<(), Box<dyn Err
     )
     .await?;
     write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
-    write_private(&dir.join(CLIENT_TOKEN_FILE), made.client_token.as_bytes())?;
+    write_private(&dir.join(CLIENT_TOKEN_FILE), made.tokens.client.as_bytes())?;
+    write_private(&dir.join(BRIDGE_TOKEN_FILE), made.tokens.bridge.as_bytes())?;
 
     println!("{}", made.recovery_key);
     eprintln!("This is the recovery key. Keep it offline: kessl does not show it again.");
@@ -133,13 +135,13 @@ async fn run(settings: Settings) -> Result<(), Box<dyn Error>> {
     let storage = open_storage(settings.store, &settings.vault)?;
     let sealed_server_key = fs::read(dir.join(SERVER_KEY_FILE))?;
     let client_token = fs::read_to_string(dir.join(CLIENT_TOKEN_FILE))?;
+    let bridge_token = fs::read_to_string(dir.join(BRIDGE_TOKEN_FILE))?;
+    let tokens = Tokens {
+        client: client_token.trim().to_owned(),
+        bridge: bridge_token.trim().to_owned(),
+    };
 
-    let server = Server::new(
-        storage,
-        Arc::new(SystemdCreds),
-        sealed_server_key,
-        client_token.trim().to_owned(),
-    );
+    let server = Server::new(storage, Arc::new(SystemdCreds), sealed_server_key, tokens);
     match passphrase_variable() {
         Some(passphrase) => server.unlock(Some(&passphrase)).await?,
         None => match server.unlock(None).await {

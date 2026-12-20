@@ -41,7 +41,7 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 | `crates/kessl-server/tests/api.rs`, `passkey.rs` | A key protection of the test, and CTAP requests that the test builds as a browser does |
 | `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing |
 | `crates/kessl-server/tests/chain.rs` | The binary `kessl-server` on a temp folder with the same `systemd-creds` of the test, the loop of the bridge on a `Device` in memory, and CTAPHID packets that the test builds as Chromium 159.0.8154.107 sends them. Its tests are the only ones that run the server and the bridge together. |
-| `crates/kessl-bridge/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http`. The tests of the flags run the binary `kessl-bridge` with no client token file, so it stops before it makes a device. |
+| `crates/kessl-bridge/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http`. The tests of the flags run the binary `kessl-bridge` with no bridge token file, so it stops before it makes a device. |
 | `crates/kessl-bridge/tests/proxy.rs` | A fake server and a listener in the place of an HTTP proxy. The test sets the proxy variables of its own process, so it has a file of its own. |
 | `crates/kessl-cli/tests/cli.rs` | The binary `kessl` against the binary `kessl-server` on a temp folder, with a `systemd-creds` of the test that seals nothing. The server binary is the one beside `kessl` in the target folder: `cargo test` of the workspace builds it, and a test run of this crate alone builds it with `cargo build`. |
 
@@ -73,3 +73,4 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 - 2026-12-20: The chain has a second test: a login for a site with no passkey.
 - 2026-12-20: Added the test of the bridge with an HTTP proxy in the environment.
 - 2026-12-20: Added the merge queue of `master`.
+- 2026-12-20: The tests of the server and of the whole chain use the bridge token.
