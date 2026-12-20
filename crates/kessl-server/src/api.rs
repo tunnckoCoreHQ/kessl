@@ -1,11 +1,14 @@
 //! The HTTP API of the server.
 
+use std::sync::Arc;
+
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, Request, State};
+use axum::handler::Handler;
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::{Json, Router};
 use kessl_core::vault::{Access, Entry, Recipe, Secret};
 #[cfg(feature = "passkey")]
@@ -20,33 +23,165 @@ use crate::server::{Bearer, Error, Locked, Refusal, Server, Via};
 #[cfg(feature = "passkey")]
 use crate::{server::Unlocked, session};
 
-const STATUS_ROUTE: &str = "/v1/status";
-const CTAP_ROUTE: &str = "/v1/ctap";
-const PAIR_ROUTE: &str = "/v1/pair";
-
-/// The requests that a client with the access `sign` may send. Every other request of a client
-/// needs the access `full`.
-const SIGN_REQUESTS: [(Method, &str); 2] =
-    [(Method::POST, CTAP_ROUTE), (Method::GET, STATUS_ROUTE)];
-
-/// The access that a request needs from a service key. It gives `None` for every request that
-/// no service key is good for: lock, unlock, the service keys themselves, and a CTAP request.
-fn service_key_access(method: &Method, path: &str) -> Option<Access> {
+// @lat: [[server#The route table]]
+/// Every route of the API, with what a paired client and a service key need to use it. A route
+/// that names no access is for a client with the access `full`, and for no service key.
+fn routes() -> Vec<Route> {
     use Access::{Read, Write};
+    use ClientAccess::{Full, Sign};
 
-    let parts: Vec<&str> = path.split('/').skip(1).collect();
-    let access = match (method.as_str(), parts.as_slice()) {
-        ("GET", ["v1", "status"]) => Read,
-        ("GET", ["v1", "entries"]) => Read,
-        ("GET", ["v1", "entries", _site, _id]) => Read,
-        ("POST", ["v1", "entries", _site, _id, "code" | "derive"]) => Read,
-        ("POST", ["v1", "generate"]) => Read,
-        ("POST", ["v1", "entries"]) => Write,
-        ("PUT" | "DELETE", ["v1", "entries", _site, _id]) => Write,
-        _ => return None,
+    vec![
+        Route::get("/v1/status", status).access(Sign, Some(Read)),
+        Route::post("/v1/lock", lock),
+        Route::post("/v1/unlock", unlock),
+        Route::post("/v1/pair", pair).no_token(),
+        Route::get("/v1/clients", list_clients),
+        Route::post("/v1/clients", add_client),
+        Route::delete("/v1/clients/{id}", remove_client),
+        Route::get("/v1/entries", list_entries).access(Full, Some(Read)),
+        Route::post("/v1/entries", add_entry).access(Full, Some(Write)),
+        Route::get("/v1/entries/{site}/{id}", get_entry).access(Full, Some(Read)),
+        Route::put("/v1/entries/{site}/{id}", replace_entry).access(Full, Some(Write)),
+        Route::delete("/v1/entries/{site}/{id}", delete_entry).access(Full, Some(Write)),
+        Route::post("/v1/entries/{site}/{id}/code", next_code).access(Full, Some(Read)),
+        Route::post("/v1/entries/{site}/{id}/derive", derive_key).access(Full, Some(Read)),
+        Route::post("/v1/generate", generate).access(Full, Some(Read)),
+        Route::get("/v1/service-keys", list_service_keys),
+        Route::post("/v1/service-keys", add_service_key),
+        Route::delete("/v1/service-keys/{id}", remove_service_key),
+        Route::post("/v1/ctap", ctap).access(Sign, None),
+    ]
+}
+
+/// One row of the route table: a method, a path, its handler, and what its requests need.
+struct Route {
+    method: Method,
+    path: &'static str,
+    handler: MethodRouter<Server>,
+    needs: Needs,
+}
+
+impl Route {
+    fn get<H: Handler<T, Server>, T: 'static>(path: &'static str, handler: H) -> Self {
+        Self::new(Method::GET, path, get(handler))
+    }
+
+    fn post<H: Handler<T, Server>, T: 'static>(path: &'static str, handler: H) -> Self {
+        Self::new(Method::POST, path, post(handler))
+    }
+
+    fn put<H: Handler<T, Server>, T: 'static>(path: &'static str, handler: H) -> Self {
+        Self::new(Method::PUT, path, put(handler))
+    }
+
+    fn delete<H: Handler<T, Server>, T: 'static>(path: &'static str, handler: H) -> Self {
+        Self::new(Method::DELETE, path, delete(handler))
+    }
+
+    /// A route for a client with the access `full` and for no service key, until its row names
+    /// another access.
+    fn new(method: Method, path: &'static str, handler: MethodRouter<Server>) -> Self {
+        Self {
+            method,
+            path,
+            handler,
+            needs: Needs::FULL,
+        }
+    }
+
+    /// Names the access that a paired client needs for the route, and the access that a service
+    /// key needs, or `None` when no service key is good for it.
+    fn access(self, client: ClientAccess, service_key: Option<Access>) -> Self {
+        let needs = Needs::Token {
+            client,
+            service_key,
+        };
+
+        Self { needs, ..self }
+    }
+
+    /// Lets every request of the route through with no token, because a new client has none.
+    fn no_token(self) -> Self {
+        Self {
+            needs: Needs::NoToken,
+            ..self
+        }
+    }
+}
+
+/// What a request of a route needs from its bearer.
+#[derive(Clone, Copy)]
+enum Needs {
+    /// No token: the check reads none.
+    NoToken,
+    /// The client token of a paired client with the access `client`, or a service key with the
+    /// access `service_key`.
+    Token {
+        client: ClientAccess,
+        service_key: Option<Access>,
+    },
+}
+
+impl Needs {
+    /// What a route needs when its row names no access, and what a request that no route takes
+    /// needs. So only a client with the access `full` learns that a route or a method is not
+    /// there.
+    const FULL: Needs = Needs::Token {
+        client: ClientAccess::Full,
+        service_key: None,
     };
 
-    Some(access)
+    /// True when `bearer` is good for a request with these needs. A client with the access
+    /// `full` is good for every request.
+    fn allow(self, bearer: &Bearer) -> bool {
+        let Needs::Token {
+            client,
+            service_key,
+        } = self
+        else {
+            return true;
+        };
+
+        match bearer {
+            Bearer::Client(ClientAccess::Full) => true,
+            Bearer::Client(ClientAccess::Sign) => client == ClientAccess::Sign,
+            Bearer::ServiceKey { access, .. } => {
+                service_key.is_some_and(|needed| access.includes(needed))
+            }
+        }
+    }
+}
+
+/// The state of the check of the token: the server, and the method, the path, and the needs of
+/// each row of the route table.
+#[derive(Clone)]
+struct TokenCheck {
+    server: Server,
+    routes: Arc<[(Method, &'static str, Needs)]>,
+}
+
+impl TokenCheck {
+    /// What a request needs: what the row of its route names, or `Needs::FULL` when no route
+    /// takes it.
+    fn needs(&self, method: &Method, path: &str) -> Needs {
+        self.routes
+            .iter()
+            .find(|(route_method, route_path, _)| route_method == method && fits(route_path, path))
+            .map_or(Needs::FULL, |(_, _, needs)| *needs)
+    }
+}
+
+/// True when the path of a request fits the path of a route. A segment `{name}` of the route
+/// fits any one segment of the request.
+fn fits(route_path: &str, path: &str) -> bool {
+    let (route_segments, segments) = (route_path.split('/'), path.split('/'));
+
+    route_segments.clone().count() == segments.clone().count()
+        && route_segments
+            .zip(segments)
+            .all(|(route_segment, segment)| {
+                route_segment == segment || route_segment.starts_with('{')
+            })
 }
 
 /// An error of the API: a status, and the JSON `{"error": "<code>", "message": "<text>"}`.
@@ -180,31 +315,23 @@ struct NewServiceKey {
     pin: Option<String>,
 }
 
+/// The router of the route table. Two rows with one path and two methods share one route of
+/// `axum`.
 pub(crate) fn router(server: Server, via: Via) -> Router {
-    let token = middleware::from_fn_with_state(server.clone(), require_token);
+    let mut router = Router::new();
+    let mut needs = Vec::new();
+    for route in routes() {
+        needs.push((route.method, route.path, route.needs));
+        router = router.route(route.path, route.handler);
+    }
+    let check = TokenCheck {
+        server: server.clone(),
+        routes: needs.into(),
+    };
+    let token = middleware::from_fn_with_state(check, require_token);
     let idle_lock = middleware::from_fn_with_state(server.clone(), lock_if_idle);
 
-    Router::new()
-        .route(STATUS_ROUTE, get(status))
-        .route("/v1/lock", post(lock))
-        .route("/v1/unlock", post(unlock))
-        .route(PAIR_ROUTE, post(pair))
-        .route("/v1/clients", get(list_clients).post(add_client))
-        .route("/v1/clients/{id}", delete(remove_client))
-        .route("/v1/entries", get(list_entries).post(add_entry))
-        .route(
-            "/v1/entries/{site}/{id}",
-            get(get_entry).put(replace_entry).delete(delete_entry),
-        )
-        .route("/v1/entries/{site}/{id}/code", post(next_code))
-        .route("/v1/entries/{site}/{id}/derive", post(derive_key))
-        .route("/v1/generate", post(generate))
-        .route(
-            "/v1/service-keys",
-            get(list_service_keys).post(add_service_key),
-        )
-        .route("/v1/service-keys/{id}", delete(remove_service_key))
-        .route(CTAP_ROUTE, post(ctap))
+    router
         .fallback(no_such_route)
         .method_not_allowed_fallback(no_such_method)
         .layer(token)
@@ -223,15 +350,18 @@ async fn lock_if_idle(State(server): State<Server>, request: Request, next: Next
 }
 
 // @lat: [[server#The bearer of a request]]
-/// Lets a request through when it sent a client token or a service key that is good for it: a
-/// client with the access `full` for every request, a client with the access `sign` for the
-/// requests in `SIGN_REQUESTS`, and a service key for the requests that `service_key_access`
-/// gives to its access. A new client has no client token yet, so the request that sends a pairing
-/// code needs none.
+/// Lets a request through when it sent a client token or a service key that is good for its
+/// route, as the route table names it. The route of the pairing reads no token, because a new
+/// client has none yet.
 ///
 /// The handler gets what the request sent as a `Bearer`.
-async fn require_token(State(server): State<Server>, mut request: Request, next: Next) -> Response {
-    if (request.method(), request.uri().path()) == (&Method::POST, PAIR_ROUTE) {
+async fn require_token(
+    State(check): State<TokenCheck>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let needs = check.needs(request.method(), request.uri().path());
+    if let Needs::NoToken = needs {
         return next.run(request).await;
     }
 
@@ -242,7 +372,7 @@ async fn require_token(State(server): State<Server>, mut request: Request, next:
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::to_owned);
     let bearer = match sent {
-        Some(sent) => server.bearer(&sent).await,
+        Some(sent) => check.server.bearer(&sent).await,
         None => Ok(None),
     };
     let bearer = match bearer {
@@ -258,17 +388,7 @@ async fn require_token(State(server): State<Server>, mut request: Request, next:
         }
     };
 
-    let (asked_method, asked_path) = (request.method(), request.uri().path());
-    let allowed = match &bearer {
-        Some(Bearer::Client(ClientAccess::Full)) => true,
-        Some(Bearer::Client(ClientAccess::Sign)) => SIGN_REQUESTS
-            .iter()
-            .any(|(method, path)| method == asked_method && *path == asked_path),
-        Some(Bearer::ServiceKey { access, .. }) => service_key_access(asked_method, asked_path)
-            .is_some_and(|needed| access.includes(needed)),
-        None => false,
-    };
-    let Some(bearer) = bearer.filter(|_| allowed) else {
+    let Some(bearer) = bearer.filter(|bearer| needs.allow(bearer)) else {
         return ApiError::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
