@@ -9,11 +9,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::vault::{Access, Entry, Secret, ServiceKey};
-
-// The vault keeps the files of the paired clients, so it owns their types, and the routes of the
-// clients send them as they are.
-pub use crate::vault::{Client, ClientAccess, Paired, PairingCode};
+use crate::vault::{Access, ClientAccess, Entry, Secret, ServiceKey};
 
 /// The body of `POST /v1/unlock`. A request with no body unlocks a vault with no PIN.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

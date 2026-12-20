@@ -14,10 +14,9 @@ use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
-use kessl_core::api::ClientAccess;
 use kessl_core::client::Address;
 use kessl_core::settings::{Program, Setting};
-use kessl_core::vault::KeyPair;
+use kessl_core::vault::{ClientAccess, KeyPair};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ureq::RequestBuilder;

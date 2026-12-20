@@ -53,9 +53,7 @@ The storage holds one file for each service key, with the server key in it, beca
 
 The module `vault` owns `clients/` as it owns `vault/` and `service-keys/`, so the layout of a vault has one owner. See [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client#The paired clients]].
 
-- A file of a client is plain JSON with the version of the other files, and the vault reads and writes it with their code.
-- A pairing writes its file only while the storage still holds the file that it read, as [[storage#Two writers]] says. So one pairing code pairs one client, and a client that `kessl server clients` removed at the same moment stays removed.
-- The clients need no server key, so a locked server and `kessl server clients` use them. The server only asks [[crates/kessl-core/src/vault/clients.rs#Clients#access_of]] for the access of a client token.
+A pairing writes its file only while the storage still holds the file that it read, as [[storage#Two writers]] says. So one pairing code pairs one client, and a client that `kessl server clients` removed at the same moment stays removed.
 
 ## A new server key
 

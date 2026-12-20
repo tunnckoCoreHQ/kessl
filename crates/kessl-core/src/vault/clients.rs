@@ -1,7 +1,9 @@
-//! The paired clients of a vault: the list in the storage, the pairing codes, and the tokens.
+//! The paired clients of a vault: the list in the storage, the pairing codes, and the client
+//! tokens.
 //!
 //! Each client is one plain JSON file beside the vault, so a locked server knows its clients, and
-//! every host keeps the same list. A file holds the token or the pairing code only as a hash.
+//! every host keeps the same list. A file holds the client token or the pairing code only as a
+//! hash.
 
 // @lat: [[storage#The files of the clients]]
 
@@ -23,7 +25,7 @@ const FILE_ENDING: &str = ".json";
 /// The seconds that a pairing code works.
 const CODE_LASTS: u64 = 10 * 60;
 
-/// The hex characters of the id of a client. A token and a pairing code start with the id.
+/// The hex characters of the id of a client. A client token and a pairing code start with the id.
 const ID_LENGTH: usize = 2 * ID_BYTES;
 const ID_BYTES: usize = 8;
 const CODE_BYTES: usize = 16;
@@ -52,7 +54,7 @@ impl fmt::Display for ClientAccess {
     }
 }
 
-/// A client as the server lists it: without its token and without its pairing code.
+/// A client as the server lists it: without its client token and without its pairing code.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Client {
     pub id: String,
@@ -73,7 +75,7 @@ pub struct PairingCode {
     pub code: String,
 }
 
-/// A new client and its token, which the storage does not keep.
+/// A new client and its client token, which the storage does not keep.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paired {
     #[serde(flatten)]
@@ -178,8 +180,8 @@ impl Clients {
         })
     }
 
-    /// Pairs the client that sends a pairing code, and gives its token. A code that is wrong, that
-    /// a client used, or that ended gives [`Error::WrongCode`].
+    /// Pairs the client that sends a pairing code, and gives its client token. A code that is
+    /// wrong, that a client used, or that ended gives [`Error::WrongCode`].
     pub async fn pair(&self, code: &str, now: u64) -> Result<Paired, Error> {
         let (record, read) = self.holder_of(code).await?.ok_or(Error::WrongCode)?;
         let State::Waiting { code_hash, .. } = &record.state else {
@@ -255,8 +257,8 @@ impl Clients {
         Ok(clients)
     }
 
-    /// Removes a client, or the pairing code of a client that did not pair yet. The token of a
-    /// removed client stops working at once.
+    /// Removes a client, or the pairing code of a client that did not pair yet. The client token
+    /// of a removed client stops working at once.
     pub async fn remove(&self, id: &str) -> Result<(), Error> {
         let path = path_of(id).ok_or(Error::NoClient)?;
 
@@ -271,7 +273,8 @@ impl Clients {
         Ok(())
     }
 
-    /// The access of the paired client that has this token, or `None` for a token of no client.
+    /// The access of the paired client that has this client token, or `None` for a client token
+    /// of no client.
     ///
     /// It reads the storage on every call, so a removed client stops working at once, also when
     /// another process removed it.
@@ -289,7 +292,7 @@ impl Clients {
         Ok(Some(record.access))
     }
 
-    /// The client whose id a token or a pairing code starts with.
+    /// The client whose id a client token or a pairing code starts with.
     async fn holder_of(&self, secret: &str) -> Result<Option<(Record, UpdateVersion)>, Error> {
         match secret.get(..ID_LENGTH) {
             Some(id) => self.read(id).await,
@@ -385,8 +388,8 @@ fn check_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The lowercase hex of the SHA-256 of a token or of a pairing code. Both hold random bytes that
-/// nobody can guess, so a plain hash keeps them.
+/// The lowercase hex of the SHA-256 of a client token or of a pairing code. Both hold random bytes
+/// that nobody can guess, so a plain hash keeps them.
 fn hash(secret: &str) -> String {
     hex::encode(Sha256::digest(secret.as_bytes()))
 }

@@ -12,11 +12,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::{Json, Router};
 use kessl_core::api::{
-    Client, ClientAccess, Derivation, DerivedKey, ErrorBody, ErrorCode, Generated, ListedEntry,
-    MadeServiceKey, NewClient, NewEntry, NewServiceKey, NextCode, Pair, Paired, PairingCode,
-    Replacement, ShownEntry, Status, Unlock,
+    Derivation, DerivedKey, ErrorBody, ErrorCode, Generated, ListedEntry, MadeServiceKey,
+    NewClient, NewEntry, NewServiceKey, NextCode, Pair, Replacement, ShownEntry, Status, Unlock,
 };
-use kessl_core::vault::{Access, Error as VaultError, Recipe, ServiceKey};
+use kessl_core::vault::{
+    Access, Client, ClientAccess, Error as VaultError, Paired, PairingCode, Recipe, ServiceKey,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;

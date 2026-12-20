@@ -11,9 +11,10 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::Value;
 use ureq::{Agent, RequestBuilder};
 
-use crate::api::{ClientAccess, ErrorBody};
+use crate::api::ErrorBody;
 use crate::client::{Address, Error, Pairing, pair_here, pairing_file};
 use crate::settings::{Machine, Program, Setting, Source};
+use crate::vault::ClientAccess;
 
 const TOKEN_VARIABLE: &str = "KESSL_TOKEN";
 const SERVICE_KEY_VARIABLE: &str = "KESSL_SERVICE_KEY";
