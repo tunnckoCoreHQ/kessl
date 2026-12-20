@@ -9,6 +9,7 @@ kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` an
 - The glossary `GLOSSARY.md` owns the terms. Use them as written.
 - The page `docs/index.md` lists the pages of the docs. Read `docs/overview.md`, then the page that covers your change. `docs/architecture.md` gives the contracts between the crates, and `docs/api.md` gives the HTTP API.
 - The folder `docs/adr/` holds the decisions. Read the ADR before you change what it decided.
+- The page `docs/hosts.md` says what the server library takes from its host. Read it before a change to `crates/kessl-server/src/` or to `crates/kessl-vault/` that uses the clock, a timer, a file, or a process.
 
 ## Checks
 

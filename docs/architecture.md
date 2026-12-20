@@ -31,7 +31,7 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the address file, the client token file, and the device on `/dev/uhid` |
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
 
-The server library takes its storage and its key protection as values. It starts no process, opens no socket, and reads no file, so the same router can run on another host later with a different startup. The vault crate takes the current time from its caller.
+The server library takes its storage and its key protection as values. It starts no process, opens no socket, and reads no file, so the same router can run on another host later with a different startup. The vault crate takes the current time from its caller. The server library still reads the system clock itself. The page [hosts.md](hosts.md) lists what a host gives and what still assumes a Linux machine.
 
 ## Storage
 
@@ -232,6 +232,7 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - **The license is AGPL**. See [ADR-0005](adr/0005-the-license-is-agpl.md).
 - **The passphrase and the machine open the server key**. See [ADR-0006](adr/0006-the-passphrase-and-the-machine-open-the-server-key.md).
 - **A security key that nobody touched says nothing**. See [ADR-0007](adr/0007-a-security-key-that-nobody-touched-says-nothing.md).
+- **The server library takes the time from its host**. See [ADR-0008](adr/0008-the-server-library-takes-the-time-from-its-host.md).
 
 ## Changes Log
 
@@ -242,3 +243,4 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: Added the passphrase: `init` encrypts the server key with it before the seal, and `run` starts locked for a vault that has one.
 - 2026-12-20: A login that asks for user presence and finds no passkey, and the touch request of Chromium, get no answer: the server answers `202`, and the bridge sends keepalive packets until the browser cancels.
 - 2026-12-20: The bridge and the client use no HTTP proxy, and the default storage is its folder also with a `#`, a `?`, or a `%` in the name.
+- 2026-12-20: Linked `hosts.md` and ADR-0008, and said that the server library reads the system clock itself.

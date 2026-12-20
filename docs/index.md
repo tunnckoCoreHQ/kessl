@@ -26,6 +26,7 @@ This folder holds the documentation of kessl for agents and people. Start with `
 | [development.md](development.md) | The checks, and the tests that need a real machine |
 | [nix.md](nix.md) | The flake with its two packages, and the NixOS module |
 | [webassembly.md](webassembly.md) | What compiles for WebAssembly today, and what does not yet |
+| [hosts.md](hosts.md) | What the server library needs from its host, what assumes a Linux machine, the limits of Cloudflare Workers, and the order of the changes that get the server there |
 | [adr/](adr/) | The decisions, one file each |
 | [GLOSSARY.md](../GLOSSARY.md) | The terms |
 
@@ -34,3 +35,4 @@ This folder holds the documentation of kessl for agents and people. Start with `
 - 2026-12-20: First version.
 - 2026-12-20: Added `cli.md`.
 - 2026-12-20: Added `webassembly.md`.
+- 2026-12-20: Added `hosts.md`.

@@ -68,6 +68,10 @@ _Avoid_: Password, master password, PIN
 **Server**:
 The part that holds the vault, opens entries with its server key, and answers requests.
 
+**Host**:
+What a server runs on, such as a Linux machine or Cloudflare Workers. A host gives the server what differs between them, such as the storage and the key protection.
+_Avoid_: Platform, target, runtime, environment
+
 **Client**:
 A part that asks a server. A client holds no slot and opens no entry.
 
