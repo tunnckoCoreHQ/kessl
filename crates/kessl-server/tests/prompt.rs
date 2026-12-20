@@ -1,52 +1,26 @@
 //! The prompt of the server, for the PIN of a locked server and for each new service key, driven
 //! through the router in process with a prompt of the test.
 
-use std::future::Future;
-use std::io;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+mod common;
 
-use axum::Router;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[cfg(feature = "passkey")]
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Answer, ClientAccess, Clock, KeyProtection, Prompt, Reason, Server, Via};
+use axum::http::{Method, StatusCode};
+#[cfg(feature = "passkey")]
+use common::GET_INFO;
+use common::{Client, NOW, PIN, TestClock, TestHost};
+use kessl_server::{Answer, ClientAccess, Prompt, Reason, Via};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
-use tower::ServiceExt;
 use zeroize::Zeroizing;
 
-const PIN: &str = "1234";
 const WRONG_PIN: &str = "4321";
-#[cfg(feature = "passkey")]
-const GET_INFO: u8 = 0x04;
-
-/// The time of the clock when a test sets no other, in seconds since the Unix epoch.
-const NOW: u64 = 1_766_188_800;
-
-/// A protection that seals nothing, for a machine with no TPM.
-struct Plain;
-
-impl KeyProtection for Plain {
-    fn seal(&self, server_key: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(server_key.to_vec())
-    }
-
-    fn unseal(&self, sealed: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(sealed.to_vec())
-    }
-}
-
-/// The clock of a test: the time that the test set, in seconds since the Unix epoch.
-struct TestClock(AtomicU64);
-
-impl Clock for TestClock {
-    fn now(&self) -> Duration {
-        Duration::from_secs(self.0.load(Ordering::Relaxed))
-    }
-}
 
 /// The prompt of a test. It gives the answers of the test in their order, and it shows until the
 /// test gives the next one.
@@ -133,44 +107,7 @@ impl Prompt for TestPrompt {
     }
 }
 
-#[derive(Clone)]
-struct Client {
-    router: Router,
-    token: String,
-}
-
 impl Client {
-    async fn send(&self, method: Method, path: &str, body: Body) -> (StatusCode, Vec<u8>) {
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
-            .body(body)
-            .unwrap();
-
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-
-        (status, bytes.to_vec())
-    }
-
-    async fn json(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let body = match body {
-            Some(value) => Body::from(value.to_string()),
-            None => Body::empty(),
-        };
-        let (status, bytes) = self.send(method, path, body).await;
-        let value = match bytes.is_empty() {
-            true => Value::Null,
-            false => serde_json::from_slice(&bytes).unwrap(),
-        };
-
-        (status, value)
-    }
-
     async fn entries(&self) -> (StatusCode, Value) {
         self.json(Method::GET, "/v1/entries", None).await
     }
@@ -187,14 +124,6 @@ impl Client {
         let client = self.clone();
 
         tokio::spawn(async move { client.entries().await })
-    }
-
-    /// The same server, asked with another token or with a service key.
-    fn with(&self, token: &str) -> Self {
-        Self {
-            router: self.router.clone(),
-            token: token.to_owned(),
-        }
     }
 
     async fn unlock(&self) {
@@ -225,14 +154,6 @@ impl Client {
     }
 }
 
-/// Pairs a new client with this access, and gives its client token.
-async fn paired(server: &Server, access: ClientAccess) -> String {
-    let clients = server.clients();
-    let pairing_code = clients.pairing_code("test", access).await.unwrap();
-
-    clients.pair(&pairing_code.code).await.unwrap().token
-}
-
 /// One machine with a locked server.
 struct Machine {
     prompt: Arc<TestPrompt>,
@@ -244,33 +165,21 @@ struct Machine {
 impl Machine {
     /// A locked server on a new vault, with the prompt and the clock of the test.
     async fn with_a_vault(pin: Option<&str>) -> Self {
-        let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
-        let made = kessl_server::init(storage.clone(), &Plain, pin)
-            .await
-            .unwrap();
+        let host = TestHost::init(pin).await;
         let prompt = Arc::new(TestPrompt::new());
-        let clock = Arc::new(TestClock(AtomicU64::new(NOW)));
-
-        let server = Server::new(
-            storage,
-            Arc::new(Plain),
-            clock.clone(),
-            Some(prompt.clone()),
-            made.sealed_server_key,
-            None,
-        );
+        let server = host.server(Some(prompt.clone()), None);
 
         Self {
             prompt,
-            clock,
             client: Client {
                 router: server.router(Via::Socket),
-                token: paired(&server, ClientAccess::Full).await,
+                token: Some(host.pair(ClientAccess::Full).await),
             },
             bridge: Client {
                 router: server.router(Via::Socket),
-                token: paired(&server, ClientAccess::Sign).await,
+                token: Some(host.pair(ClientAccess::Sign).await),
             },
+            clock: host.clock,
         }
     }
 
@@ -327,7 +236,12 @@ async fn a_ctap_request_of_a_client_with_the_access_sign_makes_a_locked_server_a
     let get_info = Body::from(vec![GET_INFO]);
     let (status, answer) = machine
         .bridge
-        .send(Method::POST, "/v1/ctap", get_info)
+        .send(
+            Method::POST,
+            "/v1/ctap",
+            "application/octet-stream",
+            get_info,
+        )
         .await;
 
     assert_eq!((status, answer[0]), (StatusCode::OK, 0x00));
@@ -364,7 +278,7 @@ async fn a_wrong_pin_shows_the_prompt_again_and_the_third_wrong_pin_ends_as_a_ca
     assert_eq!(status, StatusCode::LOCKED);
     assert_eq!(machine.prompt.shown().len(), 3, "no prompt for 30 seconds");
 
-    machine.clock.0.store(NOW + 30, Ordering::Relaxed);
+    machine.clock.set(NOW + 30);
     machine.prompt.gives_the_pin(WRONG_PIN);
     machine.prompt.gives_the_pin(PIN);
     let entries = machine.client.entries().await;
@@ -384,13 +298,13 @@ async fn after_a_cancel_the_requests_get_423_and_the_server_asks_again_only_afte
     assert_eq!(machine.prompt.shown(), [false]);
 
     for seconds in [0, 29] {
-        machine.clock.0.store(NOW + seconds, Ordering::Relaxed);
+        machine.clock.set(NOW + seconds);
         let (status, _) = machine.client.entries().await;
         assert_eq!(status, StatusCode::LOCKED, "after {seconds} seconds");
         assert_eq!(machine.prompt.shown().len(), 1, "after {seconds} seconds");
     }
 
-    machine.clock.0.store(NOW + 30, Ordering::Relaxed);
+    machine.clock.set(NOW + 30);
     machine.prompt.gives_the_pin(PIN);
     let entries = machine.client.entries().await;
 
@@ -486,10 +400,7 @@ async fn an_unlock_while_the_prompt_shows_lets_the_waiting_request_go_on() {
 #[tokio::test]
 async fn a_request_that_needs_no_entry_or_has_no_good_token_causes_no_prompt() {
     let machine = Machine::locked().await;
-    let stranger = Client {
-        router: machine.client.router.clone(),
-        token: "not-a-token".to_owned(),
-    };
+    let stranger = machine.client.with("not-a-token");
     let recipe = json!({"recipe": "uuid"});
     let wrong_code = json!({"code": "0011223344556677"});
 
@@ -617,7 +528,7 @@ async fn a_wrong_pin_shows_the_confirmation_again_and_the_third_wrong_pin_makes_
     );
     assert_eq!(machine.prompt.shown().len(), 3, "no prompt for 30 seconds");
 
-    machine.clock.0.store(NOW + 30, Ordering::Relaxed);
+    machine.clock.set(NOW + 30);
     machine.prompt.gives_the_pin(WRONG_PIN);
     machine.prompt.gives_the_pin(PIN);
     let (status, _) = machine.client.new_service_key("agent", "read").await;
@@ -642,12 +553,12 @@ async fn a_cancel_makes_no_key_and_the_server_asks_again_only_after_30_seconds()
         );
         assert_eq!(machine.client.is_locked().await, !unlocked);
 
-        machine.clock.0.store(NOW + 29, Ordering::Relaxed);
+        machine.clock.set(NOW + 29);
         let (status, _) = machine.client.new_service_key("agent", "read").await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(machine.prompt.shown(), [false], "no prompt for 30 seconds");
 
-        machine.clock.0.store(NOW + 30, Ordering::Relaxed);
+        machine.clock.set(NOW + 30);
         machine.prompt.gives_the_pin(PIN);
         let (status, _) = machine.client.new_service_key("agent", "read").await;
         assert_eq!(status, StatusCode::CREATED);

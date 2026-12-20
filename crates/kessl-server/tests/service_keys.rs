@@ -1,58 +1,28 @@
 //! The service keys, through the router in process: what the user does with the client token,
 //! and what an agent gets with a service key while the server is locked.
 
+mod common;
+
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use axum::Router;
+#[cfg(feature = "passkey")]
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
-use kessl_core::vault::{KeyPair, Storage};
-use kessl_server::{
-    Answer, ClientAccess, Clients, Clock, KeyProtection, Prompt, Reason, Server, Via,
-};
+use axum::http::{Method, StatusCode};
+#[cfg(feature = "passkey")]
+use common::GET_INFO;
+use common::{Client, TestHost};
+use kessl_core::vault::KeyPair;
+use kessl_server::{Answer, ClientAccess, KeyProtection, Prompt, Reason, Server, Via};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tower::ServiceExt;
 
 /// The key of the test values of RFC 4226, in base32.
 const RFC_4226_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-
-/// The CTAP request `getInfo`.
-#[cfg(feature = "passkey")]
-const GET_INFO: u8 = 0x04;
-
-/// A protection that seals nothing, for a machine with no TPM.
-struct Plain;
-
-impl KeyProtection for Plain {
-    fn seal(&self, server_key: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(server_key.to_vec())
-    }
-
-    fn unseal(&self, sealed: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(sealed.to_vec())
-    }
-}
-
-/// The clock of a test, in seconds since the Unix epoch: the time that the test set.
-struct TestClock(AtomicU64);
-
-impl TestClock {
-    fn pass(&self, seconds: u64) {
-        self.0.fetch_add(seconds, Ordering::Relaxed);
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> Duration {
-        Duration::from_secs(self.0.load(Ordering::Relaxed))
-    }
-}
 
 /// A protection that never gives the server key, so its server never unlocks.
 struct NeverUnseals;
@@ -67,15 +37,13 @@ impl KeyProtection for NeverUnseals {
     }
 }
 
-/// One machine: a storage, and what `init` leaves for the server.
+/// One machine: the test host, and the client tokens of its user and its bridge.
 struct Machine {
-    storage: Storage,
-    sealed_server_key: Vec<u8>,
+    host: TestHost,
     /// The client token of a paired client with the access `full`: the user.
     client_token: String,
     /// The client token of a paired client with the access `sign`: the bridge.
     bridge_token: String,
-    recovery_key: String,
 }
 
 impl Machine {
@@ -85,109 +53,48 @@ impl Machine {
     }
 
     async fn init_in(storage_url: &str) -> Self {
-        let storage = kessl_core::vault::storage_from_url(storage_url, []).unwrap();
-        let made = kessl_server::init(storage.clone(), &Plain, None)
-            .await
-            .unwrap();
-        let clock = Arc::new(TestClock(AtomicU64::new(1_766_188_800)));
-        let clients = Clients::new(storage.clone(), clock);
+        let host = TestHost::init_in(storage_url, None).await;
 
         Self {
-            storage,
-            sealed_server_key: made.sealed_server_key,
-            client_token: paired(&clients, ClientAccess::Full).await,
-            bridge_token: paired(&clients, ClientAccess::Sign).await,
-            recovery_key: made.recovery_key,
+            client_token: host.pair(ClientAccess::Full).await,
+            bridge_token: host.pair(ClientAccess::Sign).await,
+            host,
         }
-    }
-
-    fn server(&self, protection: Arc<dyn KeyProtection>) -> Server {
-        Server::new(
-            self.storage.clone(),
-            protection,
-            Arc::new(TestClock(AtomicU64::new(1_766_188_800))),
-            None,
-            self.sealed_server_key.clone(),
-            None,
-        )
     }
 
     /// An unlocked server, and the client of its user.
     async fn unlocked(&self) -> Client {
-        let server = self.server(Arc::new(Plain));
+        let server = self.host.server(None, None);
         server.unlock(None).await.unwrap();
 
         Client {
             router: server.router(Via::Socket),
-            bearer: self.client_token.clone(),
+            token: Some(self.client_token.clone()),
         }
     }
 
     /// A server on the same storage that is locked and cannot unlock, and the client of its
     /// user. It never holds the server key.
     async fn locked_for_good(&self) -> Client {
-        let server = self.server(Arc::new(NeverUnseals));
+        let server = Server::new(
+            self.host.storage.clone(),
+            Arc::new(NeverUnseals),
+            self.host.clock.clone(),
+            None,
+            self.host.sealed_server_key.clone(),
+            None,
+        );
         assert!(server.unlock(None).await.is_err());
         assert!(server.is_locked().await);
 
         Client {
             router: server.router(Via::Socket),
-            bearer: self.client_token.clone(),
+            token: Some(self.client_token.clone()),
         }
     }
-}
-
-/// One client of a server: what it sends as its token or its service key.
-struct Client {
-    router: Router,
-    bearer: String,
 }
 
 impl Client {
-    /// The same server, asked with another token or with a service key.
-    fn with(&self, bearer: &str) -> Self {
-        Self {
-            router: self.router.clone(),
-            bearer: bearer.to_owned(),
-        }
-    }
-
-    async fn send(&self, method: Method, path: &str, body: Body) -> (StatusCode, Value) {
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::AUTHORIZATION, format!("Bearer {}", self.bearer))
-            .body(body)
-            .unwrap();
-
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-
-        (status, value)
-    }
-
-    async fn get(&self, path: &str) -> (StatusCode, Value) {
-        self.send(Method::GET, path, Body::empty()).await
-    }
-
-    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        self.send(Method::POST, path, Body::from(body.to_string()))
-            .await
-    }
-
-    async fn put(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        self.send(Method::PUT, path, Body::from(body.to_string()))
-            .await
-    }
-
-    async fn delete(&self, path: &str) -> (StatusCode, Value) {
-        self.send(Method::DELETE, path, Body::empty()).await
-    }
-
     /// Adds an entry of the site `example.com` and gives its path.
     async fn add_entry(&self, name: &str, secret: Value) -> String {
         let new = json!({"site": "example.com", "name": name, "secret": secret});
@@ -397,7 +304,12 @@ async fn a_service_key_reads_while_the_server_is_locked_and_the_server_stays_loc
     {
         let bridge = user.with(&machine.bridge_token);
         let (status, _) = bridge
-            .send(Method::POST, "/v1/ctap", Body::from(vec![GET_INFO]))
+            .send(
+                Method::POST,
+                "/v1/ctap",
+                "application/octet-stream",
+                Body::from(vec![GET_INFO]),
+            )
             .await;
         assert_eq!(status, StatusCode::LOCKED);
     }
@@ -470,7 +382,7 @@ async fn a_service_key_never_gives_lock_unlock_the_service_keys_or_a_ctap_reques
         for key in [&read_key, &write_key] {
             let agent = server.with(key);
             for (method, path) in requests_for_the_user(&id) {
-                let (status, body) = agent.send(method.clone(), &path, Body::empty()).await;
+                let (status, body) = agent.json(method.clone(), &path, None).await;
                 assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
                 assert_eq!(body["error"], "unauthorized", "{method} {path}");
             }
@@ -528,10 +440,10 @@ async fn a_key_pair_that_is_no_service_key_of_the_vault_gets_401() {
     user.add_service_key("ci", "write").await;
     let locked = machine.locked_for_good().await;
 
-    let server_key = String::from_utf8(machine.sealed_server_key.clone()).unwrap();
+    let server_key = String::from_utf8(machine.host.sealed_server_key.clone()).unwrap();
     let other_key = KeyPair::generate().to_text();
     for server in [&user, &locked] {
-        for key in [&other_key, &server_key, &machine.recovery_key] {
+        for key in [&other_key, &server_key, &machine.host.recovery_key] {
             let (status, body) = server.with(key).get(&of_note).await;
             assert_eq!(
                 (status, &body["error"]),
@@ -563,23 +475,13 @@ async fn a_service_key_is_good_only_while_the_storage_holds_its_file() {
 #[tokio::test]
 async fn a_use_with_a_service_key_does_not_start_the_idle_time_again() {
     // Only a vault with a PIN has an idle lock.
-    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
-    let made = kessl_server::init(storage.clone(), &Plain, Some("1234"))
-        .await
-        .unwrap();
-    let clock = Arc::new(TestClock(AtomicU64::new(1_766_188_800)));
-    let server = Server::new(
-        storage,
-        Arc::new(Plain),
-        clock.clone(),
-        None,
-        made.sealed_server_key,
-        Some(Duration::from_secs(60)),
-    );
+    let host = TestHost::init(Some("1234")).await;
+    let clock = &host.clock;
+    let server = host.server(None, Some(Duration::from_secs(60)));
     server.unlock(Some("1234")).await.unwrap();
     let user = Client {
         router: server.router(Via::Socket),
-        bearer: paired(server.clients(), ClientAccess::Full).await,
+        token: Some(host.pair(ClientAccess::Full).await),
     };
     let of_note = user.add_entry("todo", note("a note")).await;
     // This host gives no prompt, so the request for the key gives the PIN.
@@ -627,23 +529,13 @@ impl Prompt for CountingPrompt {
 
 #[tokio::test]
 async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server() {
-    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
-    let made = kessl_server::init(storage.clone(), &Plain, Some("1234"))
-        .await
-        .unwrap();
+    let host = TestHost::init(Some("1234")).await;
     let prompt = Arc::new(CountingPrompt(AtomicU32::new(0)));
-    let server = Server::new(
-        storage,
-        Arc::new(Plain),
-        Arc::new(TestClock(AtomicU64::new(1_766_188_800))),
-        Some(prompt.clone()),
-        made.sealed_server_key,
-        None,
-    );
+    let server = host.server(Some(prompt.clone()), None);
     server.unlock(Some("1234")).await.unwrap();
     let user = Client {
         router: server.router(Via::Socket),
-        bearer: paired(server.clients(), ClientAccess::Full).await,
+        token: Some(host.pair(ClientAccess::Full).await),
     };
     let of_note = user.add_entry("todo", note("a note")).await;
     let (read_key, _) = user.add_service_key("reader", "read").await;
@@ -668,7 +560,7 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
     let (status, _) = writer.delete(&of_note).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     for (method, path) in requests_for_the_user("00") {
-        let (status, _) = reader.send(method.clone(), &path, Body::empty()).await;
+        let (status, _) = reader.json(method.clone(), &path, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
     }
 
@@ -684,30 +576,13 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
     assert_eq!(prompt.0.load(Ordering::Relaxed), 3);
 }
 
-/// Pairs a new client with this access, and gives its client token.
-async fn paired(clients: &Clients, access: ClientAccess) -> String {
-    let made = clients.pairing_code("test", access).await.unwrap();
-
-    clients.pair(&made.code).await.unwrap().token
-}
-
 #[tokio::test]
 async fn a_server_with_no_prompt_takes_the_pin_in_the_request_for_a_new_service_key() {
-    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
-    let made = kessl_server::init(storage.clone(), &Plain, Some("1234"))
-        .await
-        .unwrap();
-    let server = Server::new(
-        storage,
-        Arc::new(Plain),
-        Arc::new(TestClock(AtomicU64::new(1_766_188_800))),
-        None,
-        made.sealed_server_key,
-        None,
-    );
+    let host = TestHost::init(Some("1234")).await;
+    let server = host.server(None, None);
     let user = Client {
         router: server.router(Via::Socket),
-        bearer: paired(server.clients(), ClientAccess::Full).await,
+        token: Some(host.pair(ClientAccess::Full).await),
     };
 
     for unlocked in [false, true] {

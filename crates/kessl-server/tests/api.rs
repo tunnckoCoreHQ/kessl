@@ -1,72 +1,23 @@
 //! The HTTP API of the server, driven through the router in process.
 
+mod common;
+
 use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
-use kessl_core::vault::{KeyPair, Storage, UnsealedServerKey, Vault};
-use kessl_server::{ClientAccess, Clients, Clock, Error, KeyProtection, Opener, Server, Via};
+use axum::http::{Method, StatusCode};
+use common::{Client, PIN, Plain, TestHost, is_hex};
+use kessl_core::vault::{KeyPair, UnsealedServerKey, Vault};
+use kessl_server::{ClientAccess, Error, KeyProtection, Opener, Server, Via};
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
-const PIN: &str = "1234";
 const HALF_AN_HOUR: u64 = 30 * 60;
 
-/// A protection that seals nothing, for a machine with no TPM.
-struct Plain;
-
-impl KeyProtection for Plain {
-    fn seal(&self, server_key: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(server_key.to_vec())
-    }
-
-    fn unseal(&self, sealed: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(sealed.to_vec())
-    }
-}
-
-/// The time of the clock of a machine when a test sets no other, in seconds since the Unix epoch.
-const NOW: u64 = 1_766_188_800;
-
-/// The clock of a test, in milliseconds: the time that the test set.
-struct TestClock(AtomicU64);
-
-impl TestClock {
-    fn set(&self, now: u64) {
-        self.0.store(now * 1000, Ordering::Relaxed);
-    }
-
-    fn pass(&self, seconds: u64) {
-        self.pass_millis(seconds * 1000);
-    }
-
-    fn pass_millis(&self, milliseconds: u64) {
-        self.0.fetch_add(milliseconds, Ordering::Relaxed);
-    }
-
-    /// The whole seconds since the Unix epoch.
-    fn seconds(&self) -> u64 {
-        self.now().as_secs()
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> Duration {
-        Duration::from_millis(self.0.load(Ordering::Relaxed))
-    }
-}
-
-/// One machine: a storage, a clock, what `init` leaves for the server, and the client token of a
-/// client with the access `full`.
+/// One machine: the test host, and the client token of a client with the access `full`.
 struct Machine {
-    storage: Storage,
-    sealed_server_key: Vec<u8>,
+    host: TestHost,
     token: String,
-    clock: Arc<TestClock>,
 }
 
 impl Machine {
@@ -76,37 +27,27 @@ impl Machine {
     }
 
     async fn init_with(pin: Option<&str>) -> Self {
-        let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
-        let made = kessl_server::init(storage.clone(), &Plain, pin)
-            .await
-            .unwrap();
-        let clock = Arc::new(TestClock(AtomicU64::new(NOW * 1000)));
+        let host = TestHost::init(pin).await;
+        let token = host.pair(ClientAccess::Full).await;
 
-        let clients = Clients::new(storage.clone(), clock.clone());
-        let pairing_code = clients
-            .pairing_code("test", ClientAccess::Full)
-            .await
-            .unwrap();
-        let token = clients.pair(&pairing_code.code).await.unwrap().token;
+        Self { host, token }
+    }
 
+    /// The same storage and client with another sealed server key: a second server, or the
+    /// server after a recovery. The paired clients stay, because the storage keeps them.
+    fn with_server_key(&self, sealed_server_key: Vec<u8>) -> Self {
         Self {
-            storage,
-            sealed_server_key: made.sealed_server_key,
-            token,
-            clock,
+            host: TestHost {
+                sealed_server_key,
+                ..self.host.clone()
+            },
+            token: self.token.clone(),
         }
     }
 
     /// A locked server on this machine with this idle time, and its client.
     fn server(&self, idle_time: Option<Duration>) -> (Server, Client) {
-        let server = Server::new(
-            self.storage.clone(),
-            Arc::new(Plain),
-            self.clock.clone(),
-            None,
-            self.sealed_server_key.clone(),
-            idle_time,
-        );
+        let server = self.host.server(None, idle_time);
         let client = Client {
             router: server.router(Via::Socket),
             token: Some(self.token.clone()),
@@ -126,71 +67,13 @@ impl Machine {
     /// The secret of an entry as the storage holds it. The API gives no credential of a passkey.
     #[cfg(feature = "passkey")]
     async fn stored_secret(&self, site: &str, id: &str) -> Value {
-        let server_key = std::str::from_utf8(&self.sealed_server_key).unwrap();
+        let server_key = std::str::from_utf8(&self.host.sealed_server_key).unwrap();
         let server_key = KeyPair::from_text(server_key).unwrap();
-        let vault: Vault = Vault::open(self.storage.clone(), &server_key)
+        let vault: Vault = Vault::open(self.host.storage.clone(), &server_key)
             .await
             .unwrap();
 
         json!(vault.get(site, id).await.unwrap().secret)
-    }
-}
-
-struct Client {
-    router: Router,
-    token: Option<String>,
-}
-
-impl Client {
-    async fn send(
-        &self,
-        method: Method,
-        path: &str,
-        content_type: &str,
-        body: Body,
-    ) -> (StatusCode, Vec<u8>) {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::CONTENT_TYPE, content_type);
-        if let Some(token) = &self.token {
-            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
-        }
-
-        let response = self
-            .router
-            .clone()
-            .oneshot(request.body(body).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-
-        (status, bytes.to_vec())
-    }
-
-    async fn json(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let body = match body {
-            Some(value) => Body::from(value.to_string()),
-            None => Body::empty(),
-        };
-        let (status, bytes) = self.send(method, path, "application/json", body).await;
-        let value = match bytes.is_empty() {
-            true => Value::Null,
-            false => serde_json::from_slice(&bytes).unwrap(),
-        };
-
-        (status, value)
-    }
-
-    async fn get(&self, path: &str) -> (StatusCode, Value) {
-        self.json(Method::GET, path, None).await
-    }
-
-    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        self.json(Method::POST, path, Some(body)).await
     }
 }
 
@@ -232,12 +115,7 @@ async fn a_request_without_the_client_token_gets_401() {
 async fn each_route_lets_through_only_the_bearers_that_it_names() {
     let machine = Machine::init().await;
     let user = machine.run().await;
-    let clients = Clients::new(machine.storage.clone(), machine.clock.clone());
-    let pairing_code = clients
-        .pairing_code("bridge", ClientAccess::Sign)
-        .await
-        .unwrap();
-    let bridge_token = clients.pair(&pairing_code.code).await.unwrap().token;
+    let bridge_token = machine.host.pair(ClientAccess::Sign).await;
 
     let mut bearers = vec![
         ("none", None),
@@ -777,10 +655,6 @@ fn secrets() -> Vec<(Value, Value)> {
     ]
 }
 
-fn is_hex(text: &str, length: usize) -> bool {
-    text.len() == length && text.bytes().all(|byte| b"0123456789abcdef".contains(&byte))
-}
-
 #[tokio::test]
 async fn every_kind_goes_through_every_route_for_an_entry() {
     let machine = Machine::init().await;
@@ -900,7 +774,7 @@ async fn an_entry_and_a_code_take_the_time_from_the_clock_of_the_host() {
     let client = machine.run().await;
     let secret = json!({"kind": "totp", "key": RFC_4226_KEY, "digits": 6, "period": 30, "algorithm": "sha1"});
 
-    machine.clock.set(59);
+    machine.host.clock.set(59);
     let body = json!({"site": "example.com", "name": "alice", "secret": secret});
     let (_, made) = client.post("/v1/entries", body).await;
     let path = format!("/v1/entries/example.com/{}", made["id"].as_str().unwrap());
@@ -913,7 +787,7 @@ async fn an_entry_and_a_code_take_the_time_from_the_clock_of_the_host() {
     );
     assert_eq!(code, json!({"code": RFC_4226_CODES[1]}));
 
-    machine.clock.set(60);
+    machine.host.clock.set(60);
     let body = json!({"name": "bob", "secret": secret});
     let (_, replaced) = client.json(Method::PUT, &path, Some(body)).await;
     let (_, code) = client
@@ -1031,7 +905,7 @@ async fn the_generator_makes_a_value_from_every_recipe_and_stores_nothing() {
 #[tokio::test]
 async fn a_vault_with_a_pin_unlocks_only_with_the_pin() {
     let machine = Machine::init_with(Some(PIN)).await;
-    let unsealed = UnsealedServerKey::unseal(&Plain, &machine.sealed_server_key).unwrap();
+    let unsealed = UnsealedServerKey::unseal(&Plain, &machine.host.sealed_server_key).unwrap();
     assert!(unsealed.has_pin());
     let (_, client) = machine.server(None);
 
@@ -1091,17 +965,14 @@ impl Client {
 
     /// The same client with a client token that the server does not know.
     fn with_a_wrong_token(&self) -> Client {
-        Client {
-            router: self.router.clone(),
-            token: Some("not-the-client-token".to_owned()),
-        }
+        self.with("not-the-client-token")
     }
 }
 
 #[tokio::test]
 async fn a_server_locks_itself_after_its_idle_time_with_no_use_of_an_entry() {
     let (machine, _server, client) = unlocked_with_an_idle_lock().await;
-    let clock = &machine.clock;
+    let clock = &machine.host.clock;
     let unlocked_at = clock.seconds();
     assert_eq!(
         client.get("/v1/status").await,
@@ -1148,7 +1019,7 @@ async fn a_server_locks_itself_after_its_idle_time_with_no_use_of_an_entry() {
 #[tokio::test]
 async fn only_a_request_that_uses_an_entry_starts_the_idle_time_again() {
     let (machine, _server, client) = unlocked_with_an_idle_lock().await;
-    let clock = &machine.clock;
+    let clock = &machine.host.clock;
     let locks_at = clock.seconds() + HALF_AN_HOUR;
     let body = json!({"context": "ssh-key", "length": 32});
     let not_an_entry = json!({"site": "example.com"});
@@ -1289,7 +1160,7 @@ async fn only_a_request_that_uses_an_entry_starts_the_idle_time_again() {
 #[tokio::test]
 async fn an_idle_server_locks_at_the_next_request_or_when_its_host_looks() {
     let (machine, server, client) = unlocked_with_an_idle_lock().await;
-    let clock = &machine.clock;
+    let clock = &machine.host.clock;
 
     clock.pass(HALF_AN_HOUR - 1);
     assert!(!server.lock_if_idle().await);
@@ -1328,7 +1199,7 @@ async fn a_server_with_no_idle_time_and_a_vault_with_no_pin_have_no_idle_lock() 
         let unlocked = (StatusCode::OK, json!({"locked": false}));
         assert_eq!(client.get("/v1/status").await, unlocked);
 
-        machine.clock.pass(365 * 24 * 60 * 60);
+        machine.host.clock.pass(365 * 24 * 60 * 60);
         assert!(!server.lock_if_idle().await);
         assert_eq!(client.get("/v1/status").await, unlocked);
         assert_eq!(client.get("/v1/entries").await, (StatusCode::OK, json!([])));
@@ -1339,7 +1210,7 @@ async fn a_server_with_no_idle_time_and_a_vault_with_no_pin_have_no_idle_lock() 
 async fn a_server_stays_unlocked_until_its_whole_idle_time_is_over() {
     let machine = Machine::init_with(Some(PIN)).await;
     let (server, _client) = machine.server(Some(Duration::from_secs(1)));
-    let clock = &machine.clock;
+    let clock = &machine.host.clock;
 
     clock.pass_millis(900);
     server.unlock(Some(PIN)).await.unwrap();
@@ -1361,8 +1232,8 @@ fn note(name: &str) -> Value {
 
 /// What the command `add-server` does on the machine of a server that holds the vault.
 async fn add_server(machine: &Machine, recipient: &str) {
-    let server_key = kessl_server::open_server_key(&Plain, &machine.sealed_server_key, None);
-    let vault: Vault = Vault::open(machine.storage.clone(), &server_key.unwrap())
+    let server_key = kessl_server::open_server_key(&Plain, &machine.host.sealed_server_key, None);
+    let vault: Vault = Vault::open(machine.host.storage.clone(), &server_key.unwrap())
         .await
         .unwrap();
 
@@ -1376,12 +1247,7 @@ async fn a_second_server_serves_the_vault_after_the_first_gives_its_server_key_a
     let (_, before) = first_client.post("/v1/entries", note("before")).await;
 
     let joined = kessl_server::join(&Plain, None).unwrap();
-    let second = Machine {
-        storage: first.storage.clone(),
-        sealed_server_key: joined.sealed_server_key,
-        token: first.token.clone(),
-        clock: first.clock.clone(),
-    };
+    let second = first.with_server_key(joined.sealed_server_key);
     let (no_slot, _) = second.server(None);
     let unlocked = no_slot.unlock(None).await;
     assert!(matches!(
@@ -1430,7 +1296,8 @@ async fn a_second_server_has_a_server_key_of_its_own() {
     assert_eq!(server_key.recipient(), joined.recipient);
     assert!(joined.recipient.starts_with("age1pq1"));
 
-    let first_key = kessl_server::open_server_key(&Plain, &first.sealed_server_key, None).unwrap();
+    let first_key =
+        kessl_server::open_server_key(&Plain, &first.host.sealed_server_key, None).unwrap();
     assert_ne!(server_key.to_text(), first_key.to_text());
 }
 
@@ -1457,51 +1324,31 @@ fn recovery(text: &str) -> Opener {
 
 #[tokio::test]
 async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_nothing() {
-    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
-    let made = kessl_server::init(storage.clone(), &Plain, None)
-        .await
-        .unwrap();
-    let clock = Arc::new(TestClock(AtomicU64::new(NOW * 1000)));
-    let clients = Clients::new(storage.clone(), clock.clone());
-    let pairing_code = clients
-        .pairing_code("test", ClientAccess::Full)
-        .await
-        .unwrap();
-    let token = clients.pair(&pairing_code.code).await.unwrap().token;
-    let old = Machine {
-        storage: storage.clone(),
-        sealed_server_key: made.sealed_server_key,
-        token,
-        clock,
-    };
+    let old = Machine::init().await;
+    let storage = old.host.storage.clone();
+    let recovery_key = old.host.recovery_key.clone();
     let note = json!({"site": "example.com", "name": "todo", "secret": {"kind": "note", "text": "a note"}});
     let (_, entry) = old.run().await.post("/v1/entries", note).await;
 
     let new_key = KeyPair::generate();
-    let opener = recovery(&made.recovery_key);
+    let opener = recovery(&recovery_key);
     let not_sealed =
         kessl_server::replace_server_key(storage.clone(), &NoSeal, opener, &new_key, None).await;
     assert!(matches!(not_sealed, Err(Error::Protection(_))));
-    let opener = recovery(&made.recovery_key);
+    let opener = recovery(&recovery_key);
     let short_pin =
         kessl_server::replace_server_key(storage.clone(), &Plain, opener, &new_key, Some("123"))
             .await;
     assert!(matches!(short_pin, Err(Error::ShortPin)));
     assert_eq!(old.run().await.get("/v1/entries").await.1, json!([entry]));
 
-    let opener = recovery(&made.recovery_key);
+    let opener = recovery(&recovery_key);
     let recovered =
         kessl_server::replace_server_key(storage.clone(), &Plain, opener, &new_key, Some(PIN))
             .await
             .unwrap();
 
-    let recovered = Machine {
-        storage: storage.clone(),
-        sealed_server_key: recovered.sealed_server_key,
-        // The paired clients stay, because the storage keeps them.
-        token: old.token.clone(),
-        clock: old.clock.clone(),
-    };
+    let recovered = old.with_server_key(recovered.sealed_server_key);
     let (server, client) = recovered.server(None);
     assert!(matches!(server.unlock(None).await, Err(Error::PinNeeded)));
     server.unlock(Some(PIN)).await.unwrap();
@@ -1517,12 +1364,7 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
     let rotated = kessl_server::replace_server_key(storage, &Plain, opener, &rotated_key, None)
         .await
         .unwrap();
-    let rotated = Machine {
-        storage: recovered.storage.clone(),
-        sealed_server_key: rotated.sealed_server_key,
-        token: old.token.clone(),
-        clock: recovered.clock.clone(),
-    };
+    let rotated = recovered.with_server_key(rotated.sealed_server_key);
     assert_eq!(
         rotated.run().await.get("/v1/entries").await.1,
         json!([entry])
@@ -1541,7 +1383,7 @@ async fn a_text_that_is_no_recovery_key_of_the_vault_recovers_nothing() {
     let new_key = KeyPair::generate();
 
     let wrong_key = kessl_server::replace_server_key(
-        machine.storage.clone(),
+        machine.host.storage.clone(),
         &Plain,
         recovery(&other_key),
         &new_key,

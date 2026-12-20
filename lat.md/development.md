@@ -8,6 +8,8 @@ The commands `cargo test` and `cargo test --all-features` pass on a machine with
 
 Such a part is a storage in memory, a key protection that seals nothing, a clock, a prompt, or a fake server.
 
+The tests of the server take these parts from one test host, [[crates/kessl-server/tests/common/mod.rs#TestHost]], so a change to what a host gives a server changes one file.
+
 Every cargo feature is off by default, so the plain checks cover the build with no AGPL code, and the checks with `--all-features` cover the build of a release. A test file that needs a feature names it in `required-features`, so the plain `cargo test` skips it. See [[0026-only-the-code-on-soft-fido2-is-under-the-agpl]].
 
 The tests of the CLI run the real server through `kessl server`, with a `systemd-creds` of the test, and a pinentry program of the test that answers each prompt. No test runs a terminal, so the questions for a PIN and for the recovery key in a terminal have no test.
