@@ -13,7 +13,7 @@
 //! The module takes the current time from its caller. It has no HTTP and no
 //! process calls.
 
-// @lat: [[architecture#Storage]]
+// @lat: [[storage#The layout]]
 
 mod error;
 mod generator;

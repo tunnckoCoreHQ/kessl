@@ -184,7 +184,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         })
     }
 
-    // @lat: [[architecture#Storage#Two writers]]
+    // @lat: [[storage#Two writers]]
     /// Writes the file of an entry, only when the storage still holds what the entry was read
     /// from: [`Error::Exists`] for a new entry, [`Error::Changed`] for a changed one.
     pub async fn put(&self, entry: &Entry<S>) -> Result<(), Error> {
@@ -285,7 +285,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         }
     }
 
-    // @lat: [[architecture#Storage#The recipients]]
+    // @lat: [[storage#The recipients]]
     /// Gives a recipient a slot in every file of the vault. A recipient is the text that
     /// [`KeyPair::recipient`] gives, such as the one of the server key of a second server.
     pub async fn add_recipient(&self, recipient: &str) -> Result<(), Error> {
@@ -428,7 +428,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
     }
 }
 
-// @lat: [[architecture#Several servers#A new server key]]
+// @lat: [[storage#A new server key]]
 /// Gives one server a new server key: the new server key takes the slot of the old one in every
 /// file. The slots of the recovery key and of the other servers stay.
 ///

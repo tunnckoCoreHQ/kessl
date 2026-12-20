@@ -12,7 +12,7 @@ use crate::vault::Error;
 /// a tag or a version for each file.
 pub type Storage = Arc<dyn ObjectStore>;
 
-// @lat: [[architecture#Storage]]
+// @lat: [[storage#The layout]]
 /// Makes a storage from a URL: `file:///folder` is a local folder, `memory:///` is the memory
 /// of the process, and `s3://bucket/folder` is a storage with the S3 API, which needs the cargo
 /// feature `s3`.
@@ -55,7 +55,7 @@ mod folder {
         PutResult, Result,
     };
 
-    // @lat: [[architecture#Storage#Two writers]]
+    // @lat: [[storage#Two writers]]
     /// A local folder that writes a file only when it is still the one that the writer read.
     #[derive(Debug)]
     pub(super) struct Folder {

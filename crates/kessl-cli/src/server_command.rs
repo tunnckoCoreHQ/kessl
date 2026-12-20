@@ -473,7 +473,7 @@ fn access(text: &str) -> Result<ClientAccess, &'static str> {
     }
 }
 
-// @lat: [[architecture#The server on a machine#Making a vault]]
+// @lat: [[server#On a Linux machine]]
 /// Makes the vault of `init`, and of a `run` that finds none: it writes the sealed server key, and
 /// prints the recovery key once. It gives the PIN of the new vault.
 ///
@@ -642,7 +642,7 @@ fn open_server_key(dir: &Path) -> Result<KeyPair, Box<dyn Error>> {
     )?)
 }
 
-// @lat: [[architecture#The server on a machine#Running]]
+// @lat: [[server#The idle lock]]
 /// Locks the server when its idle time is over, also when no request comes. The server looks
 /// only when a request arrives, so this timer makes it look in between. Then the server key
 /// leaves the memory one second after the idle time at the latest.

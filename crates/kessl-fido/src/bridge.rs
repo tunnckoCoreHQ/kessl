@@ -41,7 +41,7 @@ const KEEPALIVE_UP_NEEDED: u8 = 0x02;
 /// security key that writes no packet for 20 seconds.
 const KEEPALIVE_EVERY: Duration = Duration::from_millis(100);
 
-// @lat: [[architecture#Key abstractions#The device of the bridge]]
+// @lat: [[passkeys#The bridge and the server]]
 /// The HID device that the computer sees as a security key.
 pub trait Device {
     /// Reads the next packet of the browser, or `None` when there is none now.
@@ -79,7 +79,7 @@ pub fn make_device(vault: &str) -> Result<UhidDevice> {
     UhidDevice::create_fido_device_with_ids(Some(&device_name(vault)), None, None, None)
 }
 
-// @lat: [[architecture#Contracts#The bridge and the server]]
+// @lat: [[passkeys#The bridge and the server]]
 /// The server as the bridge holds it: its address and the client token.
 pub struct Server {
     address: Address,
@@ -187,7 +187,7 @@ struct Waiting {
     next_keepalive: Instant,
 }
 
-// @lat: [[architecture#Contracts#The bridge and the server]]
+// @lat: [[passkeys#The bridge and the server]]
 /// Runs the bridge on a device. It returns only when the device fails.
 pub fn run(mut device: impl Device, server: Server) -> Result<Infallible> {
     let calls = Calls {

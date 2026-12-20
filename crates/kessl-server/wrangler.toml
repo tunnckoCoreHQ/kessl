@@ -3,9 +3,10 @@ main = "build/index.js"
 compatibility_date = "2026-05-01"
 
 [build]
-# The Worker answers the bridge, so it has the passkey logic, and it is under the AGPL 3.0 as a
-# whole. See ADR-0026.
-command = "worker-build --release -- --features passkey"
+# No passkeys by default: the user who deploys picks what the Worker supports. The command
+# `worker-build --release -- --features passkey` adds them, and that build is under the AGPL 3.0
+# as a whole. See ADR-0026.
+command = "worker-build --release"
 
 [[r2_buckets]]
 binding = "VAULT"

@@ -118,7 +118,7 @@ impl Record {
     }
 }
 
-// @lat: [[architecture#Key abstractions#The paired clients]]
+// @lat: [[clients#Pairing]]
 /// The paired clients of a server, in the storage beside the vault.
 ///
 /// It needs no server key, so it works on a locked server, and the host can use it with no

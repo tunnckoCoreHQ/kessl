@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 use crate::{Answer, Prompt, Reason};
 
-// @lat: [[architecture#Key abstractions#The prompt]]
+// @lat: [[server#The prompt]]
 /// A pinentry program, and the vault whose PIN it asks for.
 pub struct Pinentry {
     program: PathBuf,

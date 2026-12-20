@@ -92,7 +92,7 @@ pub struct Replaced {
     pub sealed_server_key: Vec<u8>,
 }
 
-// @lat: [[architecture#Key abstractions#The bearer of a request]]
+// @lat: [[server#The bearer of a request]]
 /// What a request sent to say who asks: the client token of a paired client, or a service key.
 #[derive(Clone)]
 pub(crate) enum Bearer {
@@ -160,7 +160,7 @@ impl Deref for OpenVault<'_> {
     }
 }
 
-// @lat: [[architecture#Key abstractions#The locked and unlocked state]]
+// @lat: [[server#Locked and unlocked]]
 /// What an unlocked server holds in memory. A lock drops all of it.
 pub(crate) struct Unlocked {
     pub(crate) vault: Vault,
@@ -204,7 +204,7 @@ pub fn check_pin(pin: &str) -> Result<(), Error> {
     Ok(())
 }
 
-// @lat: [[architecture#The server on a machine#Making a vault]]
+// @lat: [[server#The host gives the machine#The key protection]]
 /// Makes a vault in the storage: the server key and the recovery key. A new vault has no client,
 /// and [`Clients::pairing_code`] gives the pairing code of its first one. The host decides if the
 /// vault has a PIN.
@@ -263,7 +263,7 @@ pub enum Opener {
     },
 }
 
-// @lat: [[architecture#Several servers#A new server key]]
+// @lat: [[storage#A new server key]]
 /// Gives this server a new server key, in the slot of the old one in every file. The paired
 /// clients stay, because the storage keeps them.
 pub async fn replace_server_key(
@@ -378,7 +378,7 @@ impl Server {
         Ok(())
     }
 
-    // @lat: [[architecture#Key abstractions#The prompt]]
+    // @lat: [[server#The prompt]]
     /// Asks the user for the PIN and unlocks the server with it, for a request that needs an
     /// entry while the server is locked.
     ///
@@ -436,7 +436,7 @@ impl Server {
         last_refusal.is_some_and(|refused| self.now().abs_diff(refused) < ASK_AGAIN_AFTER)
     }
 
-    // @lat: [[architecture#Key abstractions#The prompt]]
+    // @lat: [[server#The prompt]]
     /// The vault for a new service key, for this one request, after the user confirmed the key
     /// with the PIN. The server stays as it is, locked or unlocked.
     ///
@@ -521,7 +521,7 @@ impl Server {
         *self.inner.unlocked.lock().await = None;
     }
 
-    // @lat: [[architecture#Key abstractions#The idle lock]]
+    // @lat: [[server#The idle lock]]
     /// Locks the server when its idle time is over, and says if it did.
     ///
     /// The library starts no timer. The router calls this before it answers each request. A host

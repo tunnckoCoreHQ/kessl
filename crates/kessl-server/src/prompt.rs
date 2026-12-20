@@ -28,7 +28,7 @@ pub enum Reason<'a> {
     NewServiceKey { name: &'a str, access: Access },
 }
 
-// @lat: [[architecture#Key abstractions#The prompt]]
+// @lat: [[server#The prompt]]
 /// The prompt of a host.
 ///
 /// The server asks its user through it when a request needs an entry and the server is locked,

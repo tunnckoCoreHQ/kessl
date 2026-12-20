@@ -39,7 +39,7 @@ struct Content {
 }
 
 impl<S: Serialize + DeserializeOwned> Vault<S> {
-    // @lat: [[architecture#Several servers#The copy between two storages]]
+    // @lat: [[storage#The copy]]
     /// Copies the files of the vault both ways between its storage and another storage, so the
     /// two hold the same files. Of two files at one path, the later one wins.
     pub async fn copy_with(&self, other: &Storage) -> Result<Copied, Error> {

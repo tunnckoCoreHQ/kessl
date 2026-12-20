@@ -1,16 +1,52 @@
-# Documentation Index
+---
+description: A post-quantum vault for passkeys and secrets that you host yourself.
+sidebar:
+  label: Introduction
+---
 
-This folder holds the documents for people who run kessl and for their agents. How kessl is built, and why, is in the knowledge base in [lat.md](../lat.md/lat.md).
+# kessl
 
-| Document | Description |
-|----------|-------------|
-| [cli.md](cli.md) | The client `kessl`: the commands, the exit codes, and which vault, server, and client token it uses |
-| [settings.md](settings.md) | Every setting of the server, the bridge, and the client: its names, the four places that give its value, the config file, and the command `kessl settings` |
-| [api.md](api.md) | The HTTP API of the server: the routes, the answers, the recipes, and the error codes |
-| [nix.md](nix.md) | The flake with its two packages, and the NixOS module |
-| [linux-server.md](linux-server.md) | The server and the client on Linux with no Nix: what the machine needs, the packages of each distribution, the release binary, the commands, and the files |
-| [linux-bridge.md](linux-bridge.md) | The bridge on Linux with no Nix: the access that its security key needs, and its commands |
-| [linux-services.md](linux-services.md) | The server and the bridge as systemd user services, with the units of `contrib/systemd/` |
-| [workers.md](workers.md) | How someone deploys the server and its vault to their own Cloudflare account |
-| [skills/kessl/SKILL.md](skills/kessl/SKILL.md) | The skill for an agent that uses kessl |
-| [GLOSSARY.md](../GLOSSARY.md) | The terms |
+kessl is a post-quantum vault for passkeys and secrets, in the line of [pass](https://www.passwordstore.org) and [passless](https://github.com/pando85/passless). You host it yourself. Each entry is one [age](https://age-encryption.org) file with post-quantum encryption, in a tree of plain folders and files, on a disk or in a storage with the S3 API.
+
+An entry is a note, an API key, a password, a TOTP or HOTP key, a passkey, or a seed for derived keys. The [kinds](reference/kinds.md) page gives what the server does with each one.
+
+## The parts
+
+You use kessl through the CLI, the command `kessl`. The CLI is a client of a server that holds the vault, and it has no use without one. The server is remote, such as a Worker on Cloudflare, or local, run by the CLI itself on a Linux machine.
+
+| Part | What it does | Do you need it |
+| --- | --- | --- |
+| The CLI | Stores and reads entries through a server. Every command works in a pipe. | Yes |
+| A server | Holds one vault and answers requests. It runs on a Linux machine through the CLI, or on Cloudflare Workers. | One for each vault, on any machine that your CLI can reach |
+| The bridge | Shows the computer a security key, so that a browser can log in with the passkeys of the vault. It runs through the CLI on Linux. | Only to log in to websites with passkeys |
+
+The local server and the bridge are optional parts of the CLI, and the binary of a release has both. A CLI that uses a remote server needs neither of them.
+
+## Where to go next
+
+| You want to | Read |
+| --- | --- |
+| Install the CLI | [Install](guide/install.md) |
+| Keep a vault on your Linux machine | [Run a server on Linux](guide/server-linux.md) |
+| Keep a vault on Cloudflare Workers | [Run a server on Cloudflare Workers](guide/server-workers.md) |
+| Store and read secrets | [Store and read secrets](guide/entries.md) |
+| Unlock the server, and know when it locks | [Lock and unlock](guide/lock.md) |
+| Use the vault from another machine | [Pair a client](guide/pairing.md) |
+| Let an agent read secrets with no person there | [Service keys](guide/service-keys.md) |
+| Log in to websites with the passkeys of the vault | [The bridge](guide/bridge.md) |
+| Keep more than one vault | [Vaults](guide/vaults.md) |
+| Keep one vault on two servers | [Two servers](guide/servers.md) |
+| Replace the server key or the PIN | [A new server key](guide/new-key.md) |
+| Start the server with the session of the user | [systemd](guide/systemd.md) or [NixOS](guide/nixos.md) |
+| Know what each key and each token gives | [Security](reference/security.md) |
+| Look up a command, a setting, a route, or a term | [Commands](reference/commands.md), [Exit codes](reference/exit-codes.md), [Settings](reference/settings.md), [HTTP API](reference/api.md), [Glossary](reference/glossary.md) |
+
+## Limits
+
+- The server runs on Linux or on Cloudflare Workers. The bridge runs on Linux only, because it needs `/dev/uhid`.
+- An unlocked server asks for no touch and no security key PIN on a login. The unlock with the PIN is the one consent.
+- A server listens on a TCP address only when you ask for one, and TCP has no TLS yet. Every secret crosses that network in plain text.
+- The list of paired clients is plain JSON in the storage. Whoever can write to the storage can add a client.
+- The use counter of a passkey is always zero.
+- A copy of the storage from before a new server key still opens with the old server key.
+- No test runs a real browser, a real `/dev/uhid`, a real pinentry program, or a prompt in a terminal.

@@ -1,15 +1,14 @@
 # Agents
 
-This repo is part of the tunnckoCoreHQ T3 Code project, the `~/github/tunnckoCoreHQ` folder. Agents launch from that folder, which loads the org skills from the `skills` repo and the root `AGENTS.md`. This repo has no skills folder of its own.
+This repo is part of the tunnckoCoreHQ T3 Code project, the `~/github/tunnckoCoreHQ` folder. Agents launch from that folder, which loads the org skills from the `skills` repo and the root `AGENTS.md`. The folder `skills` of this repo is a link to `docs/skills`, the skill of the product for agents that use kessl.
 
-kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` and passless: each entry is one `age` file with post-quantum encryption, in a tree of plain folders and files. People host it themselves, with a server that holds the vault and answers requests, a bridge that shows the computer a security key, and a client for the shell.
+kessl is a post-quantum vault for passkeys and secrets that people host themselves. Each entry is one `age` file with post-quantum encryption, in a tree of plain folders and files. The CLI is a client of a server that holds the vault, and it has no use without one. The server is remote, such as a Worker on Cloudflare, or local, run by the CLI itself on a Linux machine with its cargo feature `server`. The optional bridge shows the computer a security key.
 
 ## Read first
 
-- The page `lat.md/lat.md` is the index of the knowledge base: how kessl is built, and why. Read it first, then `lat.md/overview.md`, then the page that covers your change. `lat.md/architecture.md` gives the contracts between the parts.
-- The glossary `GLOSSARY.md` owns the terms. Use them as written.
+- The page `lat.md/lat.md` lists the pages of the knowledge base. Read `lat.md/overview.md`, then the page that covers your change.
+- The glossary `GLOSSARY.md` owns the terms. Use them as written. It is a link to `docs/reference/glossary.md`.
 - The folder `lat.md/adr/` holds the decisions. Read the ADR before you change what it decided.
-- The folder `docs/` holds the documents for users of kessl: the client, the settings, the HTTP API, Nix, the deploy to Workers, the Linux pages, and the skills in `docs/skills`.
 
 ## Checks
 
@@ -32,7 +31,8 @@ The command `pnpm lat` runs `lat-core check` on `lat.md/`. It needs Node and pnp
 - Wrap existing crates. kessl has no cryptography of its own.
 - Every kind of entry is equal. A new kind adds a variant and its use, and it changes no storage code and no other kind.
 - `cargo test` passes on a machine with no `/dev/uhid` and no TPM. A test that needs one of them has `#[ignore]` and says what it needs.
-- A change to behavior, architecture, a term, or a decision updates `lat.md/`, `docs/`, and `GLOSSARY.md` in the same commit. The section "Conventions" of `lat.md/development.md` gives the format of `lat.md/`.
+- The folder `docs` holds the documents for users and their agents: the guide in `docs/guide`, the reference in `docs/reference`, and the skill in `docs/skills`. A change to a command, a flag, a setting, a route, or an output line updates them in the same commit.
+- The folder `lat.md` is the knowledge base of this repo, in the format of lat.md. A change to the behavior, the architecture, or a decision updates it in the same commit. The section "Conventions" of `lat.md/development.md` gives the format of `lat.md/` and of `docs/`.
 - The long reason behind code lives in a section of `lat.md/`, and the code links to it with a one-line comment `// @lat: [[page#Section]]`.
 - The pages of `lat.md/` and `docs/` carry no date and no change log: the Git history is the log. Many pull requests are open at once, and a line that every pull request adds makes every other one conflict.
 - A pull request that changes what a user gets adds a changeset: one file in `.sampo/changesets/` that names every crate. The section "Release" of `lat.md/development.md` gives the format and says how a release happens.

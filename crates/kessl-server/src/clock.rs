@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-// @lat: [[architecture#Key abstractions#The clock]]
+// @lat: [[server#The host gives the machine#The clock]]
 /// The clock of a host.
 ///
 /// The server reads no clock of its own and starts no timer, so the same server runs on a host

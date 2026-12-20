@@ -4,7 +4,7 @@
 //! and a slot for every recipient of the vault. So the service key alone opens the vault, and an
 //! open vault lists the service keys without them.
 
-// @lat: [[architecture#Storage#The file of a service key]]
+// @lat: [[storage#The file of a service key]]
 
 use age::secrecy::ExposeSecret;
 use futures_util::TryStreamExt;
