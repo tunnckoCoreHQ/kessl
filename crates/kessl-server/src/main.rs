@@ -447,7 +447,7 @@ async fn add_client(
         eprintln!("{}", qr_code.render::<Dense1x2>().build());
     }
     eprintln!(
-        "This pairing URL works once, for ten minutes: `kessl pair <URL>`, or `kessl-bridge pair <URL>`."
+        "This pairing URL works once, for ten minutes: `kessl pair <URL>`, or `kessl bridge pair <URL>`."
     );
 
     Ok(())

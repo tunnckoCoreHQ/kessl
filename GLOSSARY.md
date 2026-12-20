@@ -112,7 +112,7 @@ The address of a server, then `#` and a pairing code, in one text. A terminal sh
 _Avoid_: Invite link
 
 **Bridge**:
-The client that the computer sees as a security key. It passes each request of a browser to a server and returns the answer, or stays silent when the server gives none.
+The client that the computer sees as a security key. It passes each request of a browser to a server and returns the answer, or stays silent when the server gives none. The command `kessl bridge` runs it, and it pairs apart from the client `kessl`.
 _Avoid_: Authenticator, virtual key, proxy
 
 **Socket**:

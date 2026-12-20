@@ -69,23 +69,23 @@ The generator makes a new secret from a recipe and stores nothing. The recipes a
 
 ## Install
 
-kessl runs on a Linux machine with a TPM and `systemd-creds`. A release has the binaries `kessl-server`, `kessl-bridge`, and the client `kessl`, for Linux x86_64 and Linux arm64. These commands put the three binaries of the latest release in `~/.local/bin`:
+kessl runs on a Linux machine with a TPM and `systemd-creds`. A release has the binaries `kessl-server` and the client `kessl`, for Linux x86_64 and Linux arm64. The client runs the bridge as `kessl bridge`. These commands put the two binaries of the latest release in `~/.local/bin`:
 
 ```sh
 mkdir -p ~/.local/bin
 curl -fsSL "https://github.com/tunnckoCoreHQ/kessl/releases/latest/download/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \
-  | tar -xz -C ~/.local/bin kessl kessl-server kessl-bridge
+  | tar -xz -C ~/.local/bin kessl kessl-server
 ```
 
 The binaries need glibc 2.39 or newer, and the server of a release has the storage with the S3 API. The page of the [releases](https://github.com/tunnckoCoreHQ/kessl/releases) has the notes of each version.
 
 A merge to `master` that changes what users get builds a nightly, a version such as `0.2.0-nightly.20261220.40`. The prerelease [Nightly](https://github.com/tunnckoCoreHQ/kessl/releases/tag/nightly) always holds the last one, and its notes give the commands.
 
-On NixOS, the flake of this repo gives the three binaries and a module that opens `/dev/uhid` and runs the server and the bridge as user services: see [docs/nix.md](docs/nix.md).
+On NixOS, the flake of this repo gives the two binaries and a module that opens `/dev/uhid` and runs the server and the bridge as user services: see [docs/nix.md](docs/nix.md).
 
 On Linux with no Nix, such as Debian, Ubuntu, Fedora, or Arch: [docs/linux-server.md](docs/linux-server.md) runs the server and the client, [docs/linux-bridge.md](docs/linux-bridge.md) runs the bridge, and [docs/linux-services.md](docs/linux-services.md) runs the two as systemd user services.
 
-To build kessl from this repo, run `cargo build --release`. The file `rust-toolchain.toml` picks the stable toolchain. The binaries are `target/release/kessl-server`, `target/release/kessl-bridge`, and the client `target/release/kessl`. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
+To build kessl from this repo, run `cargo build --release`. The file `rust-toolchain.toml` picks the stable toolchain. The binaries are `target/release/kessl-server` and the client `target/release/kessl`. On Linux, the client has the command `kessl bridge` through the cargo feature `bridge`, which is on by default: `cargo build --release -p kessl-cli --no-default-features` builds a client with no bridge. A storage with the S3 API needs the cargo feature `s3`: `cargo build --release -p kessl-server --features s3`.
 
 ## Run it
 
@@ -114,7 +114,7 @@ The client `kessl` and the bridge pair themselves over that socket on their firs
 Then start the bridge in a second terminal. It makes the security key `kessl`. It opens `/dev/uhid`, so the user that runs it needs read and write access to `/dev/uhid`.
 
 ```sh
-kessl-bridge
+kessl bridge
 ```
 
 ### Every later start
@@ -170,9 +170,9 @@ Every setting comes from one of four places, in this order: its flag, its variab
 | `--listen` | `KESSL_LISTEN` | `kessl-server` | A TCP address to listen on too, for a client on another machine. TCP has no TLS yet. | None: only the socket `$XDG_RUNTIME_DIR/kessl/<name>.sock` |
 | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server run` | The idle time: the server locks itself after this long with no use of an entry, such as `30m` or `8h`. The value `never` turns the idle lock off. | `10m` |
 | `--pinentry` | `KESSL_PINENTRY` | `kessl-server run` | The pinentry program that asks for the PIN of a locked server | `pinentry` |
-| `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The TCP address of the server, as a URL. TCP has no TLS yet. | The address of the pairing, else the socket of the vault |
+| `--server` | `KESSL_SERVER` | `kessl bridge`, `kessl` | The TCP address of the server, as a URL. TCP has no TLS yet. | The address of the pairing, else the socket of the vault |
 | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | A file that holds the client token, in place of the pairing | None: the pairing |
-| `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl-bridge` | A file that holds the client token of the bridge, in place of the pairing | None: the pairing |
+| `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl bridge` | A file that holds the client token of the bridge, in place of the pairing | None: the pairing |
 
 An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/kessl/<name>` and `$HOME/.local/share/kessl/<name>`. The URL of a storage is `file:///folder` for a local folder, or `s3://bucket/folder` for a storage with the S3 API, which takes its settings from the `AWS_*` variables of the environment. The config file cannot give `vault` and `dir`, because they find the file.
 
@@ -182,7 +182,7 @@ Every vault has a name, and one server serves one vault. A second vault needs it
 
 ```sh
 kessl-server run --vault work
-kessl-bridge --vault work
+kessl bridge --vault work
 ```
 
 Each server listens on the socket of its vault, `$XDG_RUNTIME_DIR/kessl/<name>.sock`, so the bridge and the client need only the name of the vault. A second server of the same name stops with an error. Each vault has its own folders, server key, recovery key, PIN, and clients. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
@@ -240,7 +240,7 @@ The command `kessl-server pin` asks for the PIN and for a new PIN twice, and it 
 
 ### The client
 
-The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` may prompt: it takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo. Every command takes `--json`.
+The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` may prompt: it takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo. Every command but `kessl bridge` takes `--json`.
 
 ```sh
 kessl status                                    # unlocked  locks in 9m 58s

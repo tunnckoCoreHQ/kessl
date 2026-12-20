@@ -4,7 +4,11 @@
 //! A secret comes in on the standard input, a value goes out on the standard output alone, and an
 //! error goes to the standard error with its own exit code. Only `unlock` may prompt: for the
 //! PIN, when it has no other source.
+//!
+//! The command `kessl bridge` runs the bridge, a client of its own, in `bridge_command`.
 
+#[cfg(all(feature = "bridge", target_os = "linux"))]
+mod bridge_command;
 mod failure;
 mod server;
 mod settings;
@@ -110,6 +114,9 @@ enum Commands {
         #[command(subcommand)]
         command: Option<ClientsCommand>,
     },
+    /// Run the bridge: the client that the computer sees as a security key
+    #[cfg(all(feature = "bridge", target_os = "linux"))]
+    Bridge(bridge_command::Flags),
 }
 
 #[derive(Subcommand)]
@@ -244,6 +251,12 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return refuse_arguments(error),
     };
+
+    #[cfg(all(feature = "bridge", target_os = "linux"))]
+    if let Commands::Bridge(flags) = cli.command {
+        return bridge_command::main(flags);
+    }
+
     let as_json = cli.json;
 
     match run(cli) {
@@ -351,6 +364,8 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
         Commands::Vault | Commands::Settings | Commands::Pair { .. } => {
             unreachable!("the command asks no server with a client token")
         }
+        #[cfg(all(feature = "bridge", target_os = "linux"))]
+        Commands::Bridge(_) => unreachable!("`main` runs the bridge"),
     }
 }
 

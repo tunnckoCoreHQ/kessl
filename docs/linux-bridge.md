@@ -1,6 +1,6 @@
 # The bridge on Linux
 
-The bridge `kessl-bridge` shows the computer the passkeys of the vault as a security key, so a browser can log in with them. It makes the device on `/dev/uhid`, so it needs the kernel module `uhid` and read and write access to `/dev/uhid`. The binary comes with the server and the client: see [linux-server.md](linux-server.md#install).
+The bridge shows the computer the passkeys of the vault as a security key, so a browser can log in with them. The client `kessl` runs it as the command `kessl bridge`. It makes the device on `/dev/uhid`, so it needs the kernel module `uhid` and read and write access to `/dev/uhid`. The binary `kessl` comes with the server: see [linux-server.md](linux-server.md#install).
 
 ## Access to `/dev/uhid`
 
@@ -33,8 +33,8 @@ id -nG                                   # lists fido
 
 | Command | What it does |
 |---------|--------------|
-| `kessl-bridge` | Makes the security key `kessl` for the vault `default`. On its first start, it pairs itself over the socket of the server of this machine, with the access `sign`. |
-| `kessl-bridge --vault work` | Makes the security key `kessl (work)` for the vault `work` |
-| `kessl-bridge pair <url>` | Pairs the bridge with a server on another machine, which runs with `--listen`. On that machine, `kessl clients add <name> --access sign --address <url of the server>` prints the pairing URL. |
+| `kessl bridge` | Makes the security key `kessl` for the vault `default`. On its first start, it pairs itself over the socket of the server of this machine, with the access `sign`. |
+| `kessl bridge --vault work` | Makes the security key `kessl (work)` for the vault `work` |
+| `kessl bridge pair <url>` | Pairs the bridge with a server on another machine, which runs with `--listen`. On that machine, `kessl clients add <name> --access sign --address <url of the server>` prints the pairing URL. |
 
 The first start needs the server running, for the pairing. The bridge keeps its pairing in `$XDG_CONFIG_HOME/kessl-client/<vault>/kessl-bridge.json`, and `~/.config` stands for `$XDG_CONFIG_HOME` when it is not set. The bridge as a systemd user service: see [linux-services.md](linux-services.md).

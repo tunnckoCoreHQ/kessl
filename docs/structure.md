@@ -56,18 +56,16 @@ kessl/
 │   │   │   ├── pinentry.rs     # Pinentry: the prompt of the binary, with a pinentry program
 │   │   │   └── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer, the listeners
 │   │   └── tests/              # api, clients, passkey, prompt, service_keys, chain, and machine (needs a TPM)
-│   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
-│   │   ├── src/
-│   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
-│   │   │   └── main.rs         # The settings, the command pair, the pairing, the address of the server, the device
-│   │   └── tests/              # bridge, and proxy
-│   └── kessl-cli/              # The client: the binary kessl
+│   └── kessl-cli/              # The client: the binary kessl, which runs the bridge as kessl bridge, and the library of the bridge
 │       ├── src/
+│       │   ├── lib.rs          # The library: the module bridge, with the cargo feature bridge
+│       │   ├── bridge.rs       # Device, Server, run: the loop over the CTAPHID packets
 │       │   ├── main.rs         # The commands, the name of an entry and of a client, the answers
+│       │   ├── bridge_command.rs # The command kessl bridge: the settings, the command pair, the pairing, the address of the server, the device
 │       │   ├── settings.rs     # The client token, its pairing over the socket, and the service key
 │       │   ├── server.rs       # The calls to the HTTP API
 │       │   └── failure.rs      # Failure and the exit codes
-│       └── tests/              # cli: the binary kessl against a real kessl-server
+│       └── tests/              # cli: the binary kessl against a real kessl-server. bridge and bridge_proxy: the bridge
 ├── docs/                       # This documentation, the ADRs in adr/, and the skill in skills/kessl/
 ├── skills -> docs/skills       # The link to the skills for agents
 ├── GLOSSARY.md                 # The terms
@@ -92,7 +90,7 @@ kessl/
 | `crates/kessl-server/src/session.rs` | The link between the passkey logic and the vault |
 | `crates/kessl-server/src/main.rs` | The startup on a Linux machine |
 | `crates/kessl-core/src/client.rs` | Where a client finds a server, and how it reaches it |
-| `crates/kessl-bridge/src/lib.rs` | The bridge |
+| `crates/kessl-cli/src/bridge.rs` | The bridge |
 | `crates/kessl-cli/src/main.rs` | The client |
 
 ## Module Boundaries
@@ -101,9 +99,9 @@ kessl/
 - The module `vault` of `kessl-core` → no other module of the crate. It has no HTTP, starts no process, and takes the current time from its caller.
 - `kessl-server` → `kessl-core`. Its library uses only the module `vault`. It opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN and the keys to the library as values.
 - The binary of `kessl-server` → the module `settings` of `kessl-core`, for its settings. The library does not use that module.
-- The tests of `kessl-server` → `kessl-bridge` and the module `client` of `kessl-core`. The test of the whole chain in `tests/chain.rs` runs the loop of the bridge, and the tests reach the binary over the socket of its vault. No code in `src/` uses the bridge or the module `client`.
+- The tests of `kessl-server` → the library of `kessl-cli`, with its cargo feature `bridge`, and the module `client` of `kessl-core`. The test of the whole chain in `tests/chain.rs` runs the loop of the bridge, and the tests reach the binary over the socket of its vault. No code in `src/` uses the bridge or the module `client`.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.
 - The module `settings` of `kessl-core` → no other module of the crate. Its names and its order read no file and no variable of a process. Only its file `machine.rs` does that, and it builds only for Unix.
 - The module `client` of `kessl-core` → the module `settings`, for the address of the server. It builds only for Unix. It has the `ureq` agent for that address, and it knows one route of the HTTP API: `POST /v1/pair`. It reads and writes only the pairing file of a client.
-- `kessl-bridge` → `kessl-core`: the module `settings` for its settings, and the module `client` for the address of the server. It talks to the server only over `POST /v1/pair` and `POST /v1/ctap`.
-- `kessl-cli` → `kessl-core`: the module `settings` for its settings, and the module `client` for the address of the server. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
+- `kessl-cli` → `kessl-core`: the module `settings` for its settings, and the module `client` for the address of the server. The client talks to the server only over the HTTP API, and the bridge only over `POST /v1/pair` and `POST /v1/ctap`. The tests of the client run the binary `kessl-server`.
+- The cargo feature `bridge` of `kessl-cli` is on by default. On Linux, it gives the module `bridge` of the library, the module `bridge_command` of the binary, and the command `kessl bridge`, with `soft-fido2-transport`. A build with `--no-default-features`, or for another system, has none of them.

@@ -4,10 +4,10 @@ This page says how to build kessl with Nix and how to run it on NixOS.
 
 ## The flake
 
-The file `flake.nix` gives three packages for `x86_64-linux` and `aarch64-linux`: `kessl`, `kessl-server`, and `kessl-bridge`. Each package holds one binary.
+The file `flake.nix` gives two packages for `x86_64-linux` and `aarch64-linux`: `kessl` and `kessl-server`. Each package holds one binary. The binary `kessl` runs the bridge as `kessl bridge`.
 
 ```sh
-nix build .#kessl .#kessl-server .#kessl-bridge
+nix build .#kessl .#kessl-server
 nix run .#kessl-server -- --help
 ```
 
@@ -44,8 +44,8 @@ The output `nixosModules.default` is the file `nix/module.nix`. Add the flake as
 | The udev rule `KERNEL=="uhid", GROUP="fido", MODE="0660"` | The bridge needs read and write access to `/dev/uhid` |
 | The kernel module `uhid` | It makes `/dev/uhid` |
 | The systemd user service `kessl-server` | It runs `kessl-server run`, with the `systemd-creds` of the system on its path. Its path holds no pinentry program, so this server shows no prompt for the PIN. |
-| The systemd user service `kessl-bridge` | It runs `kessl-bridge`, after the server. With no flags, the bridge pairs itself over the socket of the vault on its first start, with the access `sign`, so it holds no client token of the access `full`. |
-| The three binaries on the path of every user of `programs.kessl.users` | For `kessl-server init`, and for the client `kessl` |
+| The systemd user service `kessl-bridge` | It runs `kessl bridge`, after the server. With no flags, the bridge pairs itself over the socket of the vault on its first start, with the access `sign`, so it holds no client token of the access `full`. |
+| The two binaries on the path of every user of `programs.kessl.users` | For `kessl-server init`, and for the client `kessl` |
 
 The module makes no vault. After the first switch to the new configuration:
 

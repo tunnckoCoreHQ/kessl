@@ -7,7 +7,7 @@ The two units of `contrib/systemd/` start the server and the bridge with the ses
 | File | Where it goes | What it runs |
 |------|---------------|--------------|
 | `contrib/systemd/kessl-server.service` | `~/.config/systemd/user/kessl-server.service` | `%h/.local/bin/kessl-server run` |
-| `contrib/systemd/kessl-bridge.service` | `~/.config/systemd/user/kessl-bridge.service` | `%h/.local/bin/kessl-bridge`, after the server |
+| `contrib/systemd/kessl-bridge.service` | `~/.config/systemd/user/kessl-bridge.service` | `%h/.local/bin/kessl bridge`, after the server |
 
 Both units have `Restart=on-failure`, `RestartSec=5s`, and `WantedBy=default.target`.
 

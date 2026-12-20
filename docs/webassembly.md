@@ -40,4 +40,4 @@ A storage of a server on this target must take a put with `PutMode::Create` and 
 ## What does not work yet
 
 - **Signed requests to the S3 API.** `object_store` signs each request with a `CryptoProvider`. The two that it has are `aws-lc-rs` and `ring`, and neither is on for this target. Without one, `object_store` gives the error `NotSupported` when it signs. A server on this target must give a `CryptoProvider` to the S3 builder of `object_store`, and `storage_from_url` has no argument for it.
-- **The crates `kessl-bridge` and `kessl-cli`, and the module `client` of `kessl-core`.** They run on the machine of a person. The module `client` builds only for Unix, so `kessl-core` leaves it out on this target, and nothing checks the two crates on this target.
+- **The crate `kessl-cli`, and the module `client` of `kessl-core`.** They run on the machine of a person. The module `client` builds only for Unix, so `kessl-core` leaves it out on this target, and nothing checks `kessl-cli` on this target.

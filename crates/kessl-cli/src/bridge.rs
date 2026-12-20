@@ -267,7 +267,7 @@ fn answer_ended_calls(
                 continue;
             }
             Ok(Err(error)) => {
-                eprintln!("kessl-bridge: no CTAP response from the server: {error}");
+                eprintln!("kessl bridge: no CTAP response from the server: {error}");
                 vec![CTAP1_ERR_OTHER]
             }
             Err(TryRecvError::Disconnected) => vec![CTAP1_ERR_OTHER],

@@ -61,7 +61,7 @@ in
       after = [ "kessl-server.service" ];
       wantedBy = [ "default.target" ];
       serviceConfig = {
-        ExecStart = lib.getExe packages.kessl-bridge;
+        ExecStart = "${lib.getExe packages.kessl} bridge";
         Restart = "on-failure";
         RestartSec = "5s";
       };
@@ -72,7 +72,6 @@ in
       packages = [
         packages.kessl
         packages.kessl-server
-        packages.kessl-bridge
       ];
     });
   };

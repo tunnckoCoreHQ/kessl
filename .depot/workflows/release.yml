@@ -8,8 +8,8 @@ name: Release
 #   plan      finds what the push publishes: the stable release when the
 #             version of the workspace has a changelog and no tag, else a
 #             nightly when the push adds a changeset, else nothing.
-#   binaries  only when the push publishes: `kessl`, `kessl-server`, and
-#             `kessl-bridge` for Linux x86_64 and Linux arm64, each built on
+#   binaries  only when the push publishes: `kessl`, which runs the bridge,
+#             and `kessl-server` for Linux x86_64 and Linux arm64, each built on
 #             its own architecture.
 #   release   for a stable release, Sampo tags `v<version>` and creates the
 #             GitHub release with the binaries. While a changeset waits,
@@ -92,9 +92,9 @@ jobs:
       - if: needs.plan.outputs.channel == 'nightly'
         uses: ./.depot/actions/nightly-version
       # The server of a release has the storage with the S3 API.
-      - run: cargo build --release -p kessl-cli -p kessl-server -p kessl-bridge --features kessl-server/s3
+      - run: cargo build --release -p kessl-cli -p kessl-server --features kessl-server/s3
       - name: Pack the binaries
-        run: tar -czf "kessl-${{ matrix.target }}.tar.gz" LICENSE -C target/release kessl kessl-server kessl-bridge
+        run: tar -czf "kessl-${{ matrix.target }}.tar.gz" LICENSE -C target/release kessl kessl-server
       - uses: actions/upload-artifact@v7
         with:
           name: kessl-${{ matrix.target }}
@@ -199,7 +199,7 @@ jobs:
           download="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/nightly"
           {
             printf 'Version `%s`, from the commit [`%s`](%s).\n\n' "$VERSION" "${GITHUB_SHA::7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
-            printf 'Put the three binaries in `~/.local/bin`:\n\n```sh\ncurl -fsSL "%s/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \\\n  | tar -xz -C ~/.local/bin kessl kessl-server kessl-bridge\n```\n\n' "$download"
+            printf 'Put the two binaries in `~/.local/bin`:\n\n```sh\ncurl -fsSL "%s/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \\\n  | tar -xz -C ~/.local/bin kessl kessl-server\n```\n\n' "$download"
             printf '## Changes\n\n'
             awk '/^## /{n++; next} n==1 && (seen || NF) {seen = 1; print}' crates/kessl-cli/CHANGELOG.md
           } > "$notes"
