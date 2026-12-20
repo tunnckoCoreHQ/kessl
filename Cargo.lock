@@ -1615,6 +1615,7 @@ name = "kessl-bridge"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "kessl-client",
  "kessl-settings",
  "soft-fido2-transport",
  "tiny_http",
@@ -1627,11 +1628,22 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "humantime",
+ "kessl-client",
  "kessl-settings",
  "percent-encoding",
  "rpassword",
  "serde_json",
  "tempfile",
+ "ureq",
+]
+
+[[package]]
+name = "kessl-client"
+version = "0.0.0"
+dependencies = [
+ "kessl-settings",
+ "tempfile",
+ "tiny_http",
  "ureq",
 ]
 
@@ -1646,6 +1658,7 @@ dependencies = [
  "hex",
  "humantime",
  "kessl-bridge",
+ "kessl-client",
  "kessl-settings",
  "kessl-vault",
  "percent-encoding",

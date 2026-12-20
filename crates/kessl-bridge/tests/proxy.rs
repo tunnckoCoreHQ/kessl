@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use kessl_bridge::{Device, Server};
+use kessl_client::Address;
 use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
 
 /// A device in memory: the test gives it the packets of the browser, and it gives the test the
@@ -47,7 +48,7 @@ fn a_proxy_of_the_environment_gets_no_request_of_the_bridge() {
     }
 
     let fake_server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", fake_server.server_addr());
+    let address = Address::Url(format!("http://{}", fake_server.server_addr()));
     thread::spawn(move || {
         for request in fake_server.incoming_requests() {
             let response = tiny_http::Response::from_data([0x00]);

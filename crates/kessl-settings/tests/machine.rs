@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kessl_settings::{Environment, Error, Machine, Program, Setting, Source};
+use kessl_settings::{Environment, Error, Machine, Program, Setting, Source, Value};
 use tempfile::TempDir;
 
 /// The folders of one test: an XDG config home, an XDG data home, and a current folder.
@@ -30,13 +30,15 @@ impl Home {
         dir
     }
 
-    /// The two XDG variables of this home, and more variables.
+    /// The two XDG variables and the runtime folder of this home, and more variables.
     fn environment(&self, variables: &[(&str, &str)]) -> Environment {
         let config = self.path("config");
         let data = self.path("data");
+        let runtime = self.path("runtime");
         let xdg = [
             ("XDG_CONFIG_HOME", config.to_str().unwrap()),
             ("XDG_DATA_HOME", data.to_str().unwrap()),
+            ("XDG_RUNTIME_DIR", runtime.to_str().unwrap()),
         ];
 
         environment(&[&xdg, variables].concat(), Some(&self.path("current")))
@@ -67,7 +69,11 @@ fn with_nothing_given_every_setting_has_its_default_under_the_xdg_folders() {
     let machine = home.load(Program::Server, &[]);
     let dir = home.path("config/kessl/default");
 
-    let every = Setting::ALL.map(|setting| machine.get(setting).unwrap());
+    let every: Vec<Value> = Setting::ALL
+        .into_iter()
+        .filter(|setting| *setting != Setting::Listen)
+        .map(|setting| machine.get(setting).unwrap())
+        .collect();
 
     let texts: Vec<(&str, &str)> = every
         .iter()
@@ -76,21 +82,23 @@ fn with_nothing_given_every_setting_has_its_default_under_the_xdg_folders() {
     let store = format!("file://{}", home.path("data/kessl/default").display());
     let client_token_file = dir.join("client.token");
     let bridge_token_file = dir.join("bridge.token");
+    let socket = home.path("runtime/kessl/default.sock");
     assert_eq!(
         texts,
         [
             ("vault", "default"),
             ("dir", dir.to_str().unwrap()),
             ("store", store.as_str()),
-            ("listen", "127.0.0.1:7377"),
             ("lock-after", "10m"),
             ("pinentry", "pinentry"),
-            ("server", "http://127.0.0.1:7377"),
+            ("server", socket.to_str().unwrap()),
             ("client-token-file", client_token_file.to_str().unwrap()),
             ("bridge-token-file", bridge_token_file.to_str().unwrap()),
         ]
     );
     assert!(every.iter().all(|value| value.source == Source::Default));
+    let listen = machine.get(Setting::Listen).unwrap_err();
+    assert!(matches!(listen, Error::OnlySocket), "{listen}");
 }
 
 #[test]
@@ -134,29 +142,26 @@ fn a_setting_comes_from_its_flag_then_its_variable_then_the_config_file_then_its
     let listen = |flag: Option<&str>, variables: &[(&str, &str)]| {
         let flags = [(Setting::Listen, flag.map(str::to_owned))];
         let machine = Machine::load(Program::Server, flags, home.environment(variables)).unwrap();
-        let value = machine.get(Setting::Listen).unwrap();
+        let value = machine.get(Setting::Listen).ok()?;
 
-        (value.text, value.source)
+        Some((value.text, value.source))
     };
     let variable = [("KESSL_LISTEN", "127.0.0.1:2")];
 
-    assert_eq!(
-        listen(None, &[]),
-        ("127.0.0.1:7377".to_owned(), Source::Default)
-    );
+    assert_eq!(listen(None, &[]), None);
 
     fs::write(&config_file, "listen = \"127.0.0.1:3\"\n").unwrap();
     assert_eq!(
         listen(None, &[]),
-        ("127.0.0.1:3".to_owned(), Source::File(config_file))
+        Some(("127.0.0.1:3".to_owned(), Source::File(config_file)))
     );
     assert_eq!(
         listen(None, &variable),
-        ("127.0.0.1:2".to_owned(), Source::Variable)
+        Some(("127.0.0.1:2".to_owned(), Source::Variable))
     );
     assert_eq!(
         listen(Some("127.0.0.1:1"), &variable),
-        ("127.0.0.1:1".to_owned(), Source::Flag)
+        Some(("127.0.0.1:1".to_owned(), Source::Flag))
     );
 }
 
@@ -278,17 +283,21 @@ fn a_bad_vault_name_is_refused_with_its_place_before_a_folder_is_read() {
 }
 
 #[test]
-fn the_address_that_a_server_wrote_is_the_default_of_server() {
+fn the_socket_of_the_vault_is_the_default_of_server_and_a_url_wins_over_it() {
     let home = Home::new();
-    let address_file = home.dir("default").join("server.address");
-    fs::write(&address_file, "http://127.0.0.1:7400\n").unwrap();
+    fs::write(
+        home.dir("work").join("server.address"),
+        "http://127.0.0.1:7400\n",
+    )
+    .unwrap();
 
-    let written = home
-        .load(Program::Bridge, &[])
+    let socket = home
+        .load(Program::Bridge, &[("KESSL_VAULT", "work")])
         .get(Setting::Server)
         .unwrap();
-    assert_eq!(written.text, "http://127.0.0.1:7400");
-    assert_eq!(written.source, Source::File(address_file));
+    let expected = home.path("runtime/kessl/work.sock");
+    assert_eq!(socket.text, expected.to_str().unwrap());
+    assert_eq!(socket.source, Source::Default);
 
     fs::write(
         home.dir("default").join("config.toml"),
@@ -300,13 +309,31 @@ fn the_address_that_a_server_wrote_is_the_default_of_server() {
 }
 
 #[test]
+fn a_machine_with_no_runtime_folder_gives_no_default_server() {
+    for runtime in [None, Some("")] {
+        let variables: Vec<(&str, &str)> = runtime
+            .map(|folder| ("XDG_RUNTIME_DIR", folder))
+            .into_iter()
+            .collect();
+        let machine = Machine::load(Program::Client, [], environment(&variables, None)).unwrap();
+
+        let refused = machine.get(Setting::Server).unwrap_err();
+        assert!(matches!(refused, Error::NoRuntimeDir), "{refused}");
+        assert!(matches!(machine.socket(), Err(Error::NoRuntimeDir)));
+    }
+}
+
+#[test]
 fn a_machine_with_no_home_gives_the_settings_that_need_no_folder() {
     let variables = [("KESSL_SERVER", "http://127.0.0.1:7400")];
     let machine = Machine::load(Program::Client, [], environment(&variables, None)).unwrap();
 
     assert_eq!(text_of(&machine, Setting::Vault), "default");
     assert_eq!(text_of(&machine, Setting::Server), "http://127.0.0.1:7400");
-    assert_eq!(text_of(&machine, Setting::Listen), "127.0.0.1:7377");
+    assert!(matches!(
+        machine.get(Setting::Listen),
+        Err(Error::OnlySocket)
+    ));
     for setting in [Setting::Dir, Setting::Store, Setting::ClientTokenFile] {
         let refused = machine.get(setting).unwrap_err();
         assert!(matches!(refused, Error::NoHome), "{refused}");
@@ -378,7 +405,8 @@ fn a_program_lists_only_its_own_settings_and_takes_no_flag_of_another_program() 
     ];
     let server = Machine::load(Program::Server, flags, home.environment(&[])).unwrap();
     assert_eq!(text_of(&server, Setting::Vault), "work");
-    assert_eq!(text_of(&server, Setting::Server), "http://127.0.0.1:7377");
+    let socket = home.path("runtime/kessl/work.sock");
+    assert_eq!(text_of(&server, Setting::Server), socket.to_str().unwrap());
 }
 
 #[test]
@@ -397,5 +425,5 @@ fn a_setting_with_no_value_is_listed_with_the_reason() {
         .iter()
         .find(|(setting, _)| *setting == Setting::Listen)
         .unwrap();
-    assert_eq!(listen.1.as_ref().unwrap().text, "127.0.0.1:7377");
+    assert!(matches!(listen.1, Err(Error::OnlySocket)));
 }

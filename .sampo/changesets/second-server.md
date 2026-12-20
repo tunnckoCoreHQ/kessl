@@ -1,5 +1,6 @@
 ---
 cargo/kessl-bridge: minor
+cargo/kessl-client: minor
 cargo/kessl-cli: minor
 cargo/kessl-server: minor
 cargo/kessl-settings: minor

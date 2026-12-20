@@ -16,10 +16,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use kessl_client::Address;
 use kessl_settings::{Environment, Machine, Program, Setting, Source};
 use serde_json::{Value, json};
 
-use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, USAGE};
+use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, NOT_REACHABLE, USAGE};
 use crate::server::{Send, Server, encoded};
 
 const PIN_VARIABLE: &str = "KESSL_PIN";
@@ -40,7 +41,7 @@ struct Cli {
     #[arg(long, global = true)]
     dir: Option<String>,
 
-    /// The address of the server [default: the file server.address of the vault, then http://127.0.0.1:7377]
+    /// The TCP address of the server, as a URL. TCP has no TLS yet [default: the socket $XDG_RUNTIME_DIR/kessl/<VAULT>.sock]
     #[arg(long, global = true)]
     server: Option<String>,
 
@@ -271,7 +272,9 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
         return Ok(which_vault(settings.vault()));
     }
 
-    let address = settings.get(Setting::Server)?.text;
+    // Without a runtime folder, the default socket has no place, and no server answers.
+    let address = Address::of(&settings)
+        .map_err(|error| Failure::new(NOT_REACHABLE, "not_reachable", error.to_string()))?;
     let token = match settings::service_key() {
         Some(service_key) => service_key,
         None => settings::client_token(&settings)?,

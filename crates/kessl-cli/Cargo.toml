@@ -12,6 +12,8 @@ name = "kessl"
 path = "src/main.rs"
 
 [dependencies]
+kessl-client = { path = "../kessl-client" }
+
 clap = { version = "4", features = ["derive"] }
 humantime = "2"
 kessl-settings = { path = "../kessl-settings" }

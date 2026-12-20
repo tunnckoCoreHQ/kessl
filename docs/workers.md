@@ -6,7 +6,7 @@ updated: 2026-12-20
 
 > Last updated: 2026-12-20
 
-This page says how someone runs a server and its vault in his own Cloudflare account. The crate `kessl-worker` is the server for this host: the router of `kessl-server` behind the fetch handler of `workers-rs`. Its configuration fits the Free plan and the Paid plan of Workers: the Durable Object class has the SQLite backend, which is the one that the Free plan has.
+This page says how someone runs a server and its vault in his own Cloudflare account. The crate `kessl-worker` is the server for this host: the router of `kessl-server` behind the fetch handler of `workers-rs`. Every request comes over the network, so the crate gives the router `Via::Network`. Its configuration fits the Free plan and the Paid plan of Workers: the Durable Object class has the SQLite backend, which is the one that the Free plan has.
 
 ## What the Worker holds
 
@@ -116,3 +116,4 @@ Nothing in the repo deploys to Cloudflare, and nobody has measured the Worker th
 
 - 2026-12-20: First version.
 - 2026-12-20: The clients take the address and the token file from their settings.
+- 2026-12-20: The router takes `Via::Network`.

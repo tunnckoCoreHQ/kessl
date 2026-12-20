@@ -43,6 +43,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 [dev-dependencies]
 aws-lc-rs = "1.20"
 kessl-bridge = { path = "../kessl-bridge" }
+kessl-client = { path = "../kessl-client" }
 soft-fido2-crypto = "0.21"
 soft-fido2-transport = "0.21"
 tempfile = "3"

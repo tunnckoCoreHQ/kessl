@@ -8,6 +8,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+kessl-client = { path = "../kessl-client" }
+
 clap = { version = "4", features = ["derive"] }
 kessl-settings = { path = "../kessl-settings" }
 soft-fido2-transport = "0.21"

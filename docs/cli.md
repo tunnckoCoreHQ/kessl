@@ -31,7 +31,7 @@ The constants are in `crates/kessl-cli/src/failure.rs`.
 | `4` | `more_than_one` | More than one entry of the site has the name. The error lists their ids, and `--json` has them in `ids`. |
 | `5` | `locked` | The server is locked, and no prompt of the server unlocked it |
 | `6` | `unauthorized`, or `no_token` | The server refuses the client token or the service key for this request, or the client finds no client token |
-| `7` | `not_reachable` | No server answers at the address |
+| `7` | `not_reachable` | No server answers at the address, or the client has no runtime folder for the socket and no URL |
 
 ## The name of an entry
 
@@ -120,11 +120,13 @@ The client takes four settings: `vault`, `dir`, `server`, and `client-token-file
 | What | Order |
 |------|-------|
 | The vault name | `--vault`, then the variable `KESSL_VAULT`, then the nearest file `.kessl` from the current folder upward, then `default` |
-| The address of the server | `--server`, then `KESSL_SERVER`, then the key `server` of the config file, then the file `server.address` in the folder of the vault, then `http://127.0.0.1:7377` |
+| The address of the server | The URL of `--server`, then the URL in `KESSL_SERVER`, then the URL of the key `server` of the config file, then the socket of the vault: `$XDG_RUNTIME_DIR/kessl/<name>.sock` |
 | The client token | The file of `--client-token-file`, then `KESSL_TOKEN`, which holds the token itself, then the file that the setting `client-token-file` names, which is `client.token` in the folder of the vault by default. The function `client_token` in `crates/kessl-cli/src/settings.rs` reads it. |
 | The service key | The variable `KESSL_SERVICE_KEY`, which holds the key itself. It is a secret and so no setting, and it wins over every source of the client token. The function `service_key` in `crates/kessl-cli/src/settings.rs` reads it. |
 
-The file `.kessl` holds the vault name on its first line. The folder of the vault is the setting `dir`, and `$XDG_CONFIG_HOME/kessl/<name>` or `$HOME/.config/kessl/<name>` by default: the default folder of the own files of the server. The command `kessl-server run` writes its address to `server.address` there, so a vault name alone finds the server and the client token. A server with its own `--dir` needs the same `--dir` or `KESSL_DIR` for the client. A client on a machine with no server needs no file of a server: its folder holds its own `config.toml`, and the key `server` gives the address.
+The file `.kessl` holds the vault name on its first line. The folder of the vault is the setting `dir`, and `$XDG_CONFIG_HOME/kessl/<name>` or `$HOME/.config/kessl/<name>` by default: the default folder of the own files of the server. The command `kessl-server init` writes `client.token` there, and the command `kessl-server run` listens on the socket of the vault, so a vault name alone finds the server and the client token. A server with its own `--dir` needs the same `--dir` or `KESSL_DIR` for the client. A client on a machine with no server needs no file of a server: its folder holds its own `config.toml`, and the key `server` gives the address.
+
+The client and the server are on one machine and run as one user by default, because no other user can open the socket. A URL in the setting `server` is the TCP address of a server that runs with `--listen`, such as `http://192.0.2.7:7377`, for a server on another machine. TCP has no TLS yet, so the client token, the PIN, and every secret cross the network in plain text. Without `XDG_RUNTIME_DIR` and without a URL, a command fails with the exit code `7`. The crate `kessl-client` owns the address, and the page [architecture.md](architecture.md) gives its contract.
 
 The client uses no HTTP proxy. The function `Server::new` in `crates/kessl-cli/src/server.rs` turns off the proxy of `ureq`. So the client ignores the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms, because an HTTP proxy would get the client token, the PIN, and every secret in plain text.
 
@@ -145,3 +147,4 @@ The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the clie
 - 2026-12-20: A command waits two minutes for the server, because a locked server can ask its owner for the PIN first.
 - 2026-12-20: The client takes its settings from a flag, a variable, the config file, or a default. Added `kessl settings` and `--dir`, and `--token-file` is now `--client-token-file`.
 - 2026-12-20: Added the commands `service-key add`, `ls`, and `rm`, and the variable `KESSL_SERVICE_KEY`.
+- 2026-12-20: The client uses the socket of its vault. `--server` and `KESSL_SERVER` give a TCP address, and the file `server.address` is gone.

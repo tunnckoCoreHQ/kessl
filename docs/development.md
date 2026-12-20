@@ -36,7 +36,7 @@ cargo check -p kessl-settings --target wasm32-unknown-unknown
 
 ## Testing
 
-The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Every test is in the `tests/` folder of its crate and uses the public names of the crate.
+The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Every test is in the `tests/` folder of its crate and uses the public names of the crate. A test that runs a server gives it a runtime folder of its own in `XDG_RUNTIME_DIR`. That folder is in a temp folder with a short path, because the path of a Unix socket must be shorter than 108 bytes.
 
 | Tests | What they use in place of the machine |
 |-------|---------------------------------------|
@@ -44,9 +44,10 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 | `crates/kessl-settings/tests/` | An `Environment` of the test in the place of the variables of the process, and local temp folders |
 | `crates/kessl-server/tests/api.rs`, `passkey.rs`, `service_keys.rs` | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does. The tests of the service keys also use a key protection that never unseals, so their locked server never holds the server key. |
 | `crates/kessl-server/tests/prompt.rs` | A key protection, a clock, and a prompt of the test, which gives the answers that the test sends it |
-| `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing. The tests of the prompt give `--pinentry` a script of the test, which answers `GETPIN` with the lines of a file. |
+| `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing. The tests reach the server over the socket of its vault. One test reads `/proc` to see that the server listens on a TCP address only with `--listen`. The tests of the prompt give `--pinentry` a script of the test, which answers `GETPIN` with the lines of a file. |
 | `crates/kessl-server/tests/chain.rs` | The binary `kessl-server` on a temp folder with the same `systemd-creds` of the test, the loop of the bridge on a `Device` in memory, and CTAPHID packets that the test builds as Chromium 159.0.8154.107 sends them. Its tests are the only ones that run the server and the bridge together. |
-| `crates/kessl-bridge/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http`. The tests of the flags run the binary `kessl-bridge` with no bridge token file, so it stops before it makes a device. |
+| `crates/kessl-bridge/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http`, over TCP. The tests of the flags run the binary `kessl-bridge` with no bridge token file, so it stops before it makes a device. |
+| `crates/kessl-client/tests/socket.rs` | A fake server on `tiny_http` that listens on a Unix socket in a temp folder, a listener that accepts nothing for the timeout, and a listener that sees when a shutdown of the agent closes its connection |
 | `crates/kessl-bridge/tests/proxy.rs` | A fake server and a listener in the place of an HTTP proxy. The test sets the proxy variables of its own process, so it has a file of its own. |
 | `crates/kessl-cli/tests/cli.rs` | The binary `kessl` against the binary `kessl-server` on a temp folder, with a `systemd-creds` of the test that seals nothing. The server binary is the one beside `kessl` in the target folder: `cargo test` of the workspace builds it, and a test run of this crate alone builds it with `cargo build`. |
 
@@ -74,7 +75,7 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 
 [Sampo](https://github.com/bruits/sampo) versions kessl from changesets, and CI makes each release. A release is a GitHub release with the binaries `kessl`, `kessl-server`, and `kessl-bridge` for Linux x86_64 and Linux arm64. No crate goes to crates.io: every crate has `publish = false`, so `cargo publish` refuses it.
 
-The six crates take one version from `[workspace.package]` in `Cargo.toml`. The file `.sampo/config.toml` holds them as one fixed group, so Sampo gives them the same version. A release has one tag, `v<version>`.
+The seven crates take one version from `[workspace.package]` in `Cargo.toml`. The file `.sampo/config.toml` holds them as one fixed group, so Sampo gives them the same version. A release has one tag, `v<version>`.
 
 ### Add a changeset
 
@@ -83,6 +84,7 @@ A changeset is one Markdown file in `.sampo/changesets/`. It names the crates wi
 ```md
 ---
 cargo/kessl-bridge: patch
+cargo/kessl-client: patch
 cargo/kessl-cli: patch
 cargo/kessl-server: patch
 cargo/kessl-settings: patch
@@ -140,3 +142,4 @@ The tag tells that a stable release is done. So a stable release that fails befo
 - 2026-12-20: Added the tests of `kessl-settings`, and its check for WebAssembly.
 - 2026-12-20: Added the tests of the service keys.
 - 2026-12-20: The release jobs moved to their own workflow, `.depot/workflows/release.yml`, which runs on a push to `master` only and calls `ci.yml` first.
+- 2026-12-20: The tests reach the server over the socket of its vault, and the crate `kessl-client` has the tests of the transport over a Unix socket.

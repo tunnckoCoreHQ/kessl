@@ -54,7 +54,7 @@ When the variable `KESSL_SERVICE_KEY` is set, `kessl` sends that service key and
 | `4` | More than one entry of the site has the name | The error lists the ids. Use `<site>/<id>`. |
 | `5` | The server is locked, it showed no prompt or its owner gave the prompt no PIN, and you have no service key. It locks itself after its idle time with no use of an entry, so this code can come in the middle of a task. | Stop and ask the user. Do not run `kessl unlock` unless the user asked for it. |
 | `6` | The client token is wrong or missing. With a service key: the owner removed it, or its access does not give the command. | Stop and ask the user |
-| `7` | No server answers | Stop and ask the user to start `kessl-server run` |
+| `7` | No server answers, or the client has no runtime folder for the socket | Stop and ask the user to start `kessl-server run` |
 
 ## Which vault
 

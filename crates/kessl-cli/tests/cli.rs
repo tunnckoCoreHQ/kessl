@@ -2,8 +2,9 @@
 
 use std::fs::{self, Permissions};
 use std::io::Write;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::LazyLock;
@@ -119,6 +120,14 @@ impl Home {
         self.folder.path().join("config")
     }
 
+    fn runtime(&self) -> PathBuf {
+        self.folder.path().join("runtime")
+    }
+
+    fn socket(&self, vault: &str) -> PathBuf {
+        self.runtime().join("kessl").join(format!("{vault}.sock"))
+    }
+
     fn vault_file(&self, vault: &str, file: &str) -> PathBuf {
         self.config().join("kessl").join(vault).join(file)
     }
@@ -142,6 +151,7 @@ impl Home {
             .args([name, "--vault", vault])
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.folder.path().join("data"))
+            .env("XDG_RUNTIME_DIR", self.runtime())
             .env("PATH", env::join_paths(folders).unwrap())
             .env("KESSL_PIN", PIN)
             .env("KESSL_LOCK_AFTER", "never")
@@ -152,27 +162,47 @@ impl Home {
 
     /// Makes the vault, and runs its server unlocked.
     fn serve(&mut self, vault: &str) {
-        let init = self.server_command("init", vault).output().unwrap();
-        assert!(init.status.success(), "init of {vault}");
+        self.init(vault);
 
         let server = self.server_command("run", vault);
         self.run_server(vault, server);
     }
 
-    /// Runs the server of a vault on a free port, and waits for its address file.
-    fn run_server(&mut self, vault: &str, mut server: Command) {
-        let server = server.args(["--listen", "127.0.0.1:0"]).spawn().unwrap();
-        self.servers.push(server);
+    /// Makes the vault, and runs its server unlocked with a TCP address too. Returns
+    /// that address as a URL.
+    fn serve_with_a_tcp_address(&mut self, vault: &str) -> String {
+        self.init(vault);
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let tcp_address = format!("127.0.0.1:{port}");
 
-        let address_file = self.vault_file(vault, "server.address");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !fs::read_to_string(&address_file).is_ok_and(|address| address.ends_with('\n')) {
-            assert!(Instant::now() < deadline, "the server writes no address");
-            sleep(Duration::from_millis(20));
-        }
+        let mut server = self.server_command("run", vault);
+        server.args(["--listen", &tcp_address]);
+        self.run_server(vault, server);
+        wait_for_the_server(|| TcpStream::connect(&tcp_address).is_ok());
+
+        format!("http://{tcp_address}")
     }
 
-    /// `kessl` with only the XDG folders of this home: no flag and no variable of kessl.
+    fn init(&self, vault: &str) {
+        let init = self.server_command("init", vault).output().unwrap();
+
+        assert!(init.status.success(), "init of {vault}");
+    }
+
+    /// Runs the server of a vault, and waits until it listens on the socket of the vault.
+    fn run_server(&mut self, vault: &str, mut server: Command) {
+        self.servers.push(server.spawn().unwrap());
+
+        let socket = self.socket(vault);
+        wait_for_the_server(|| UnixStream::connect(&socket).is_ok());
+    }
+
+    /// `kessl` with only the XDG folders and the runtime folder of this home: no flag and no
+    /// variable of kessl.
     fn kessl(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(KESSL);
         command
@@ -180,6 +210,7 @@ impl Home {
             .current_dir(self.folder.path())
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.folder.path().join("data"))
+            .env("XDG_RUNTIME_DIR", self.runtime())
             .env_remove("KESSL_TOKEN")
             .env_remove("KESSL_SERVICE_KEY")
             .env_remove("KESSL_PIN");
@@ -213,6 +244,15 @@ impl Home {
 fn without_the_variables_of_the_settings(command: &mut Command) {
     for setting in Setting::ALL {
         command.env_remove(setting.variable());
+    }
+}
+
+/// Waits until a server listens, as `connects` sees it.
+fn wait_for_the_server(connects: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !connects() {
+        assert!(Instant::now() < deadline, "the server does not listen");
+        sleep(Duration::from_millis(20));
     }
 }
 
@@ -466,6 +506,7 @@ fn gen_piped_into_add_stores_the_value_that_show_prints() {
         .args(["-c", pipe])
         .current_dir(home.folder.path())
         .env("XDG_CONFIG_HOME", home.config())
+        .env("XDG_RUNTIME_DIR", home.runtime())
         .env("KESSL", KESSL)
         .env("COPY", &copy)
         .output()
@@ -574,6 +615,30 @@ fn each_kind_of_failure_has_its_own_exit_code() {
     let not_reachable = home.run(&["status", "--server", "http://127.0.0.1:1", "--json"]);
     assert_eq!(not_reachable.exit, 7, "{not_reachable:?}");
     assert_eq!(not_reachable.error()["error"], "not_reachable");
+    let no_server_of_the_vault = run(
+        home.kessl(&["status", "--vault", "work", "--json"])
+            .env("KESSL_TOKEN", "any"),
+        "",
+    );
+    assert_eq!(no_server_of_the_vault.exit, 7, "{no_server_of_the_vault:?}");
+    let socket_of_work = home.socket("work");
+    assert!(
+        no_server_of_the_vault
+            .err
+            .contains(socket_of_work.to_str().unwrap()),
+        "{no_server_of_the_vault:?}"
+    );
+    let no_runtime_folder = run(
+        home.kessl(&["status", "--json"])
+            .env_remove("XDG_RUNTIME_DIR"),
+        "",
+    );
+    assert_eq!(no_runtime_folder.exit, 7, "{no_runtime_folder:?}");
+    assert_eq!(no_runtime_folder.error()["error"], "not_reachable");
+    assert!(
+        no_runtime_folder.err.contains("XDG_RUNTIME_DIR"),
+        "{no_runtime_folder:?}"
+    );
 }
 
 #[test]
@@ -621,12 +686,6 @@ fn the_vault_comes_from_the_flag_then_the_variable_then_the_file_then_the_defaul
 #[test]
 fn a_vault_name_alone_finds_the_server_and_the_client_token_of_that_vault() {
     let home = Home::serving(&["default", "work"]);
-    let work_address = home.read("work", "server.address");
-    assert!(
-        work_address.starts_with("http://127.0.0.1:"),
-        "{work_address}"
-    );
-    assert_ne!(work_address, home.read("default", "server.address"));
 
     home.value_with(&["add", "example.com/alice", "--vault", "work"], "of work");
     assert_eq!(home.value(&["ls"]), "");
@@ -788,11 +847,10 @@ fn a_service_key_in_the_variable_works_on_a_locked_server_and_wins_over_the_clie
     }
     assert_eq!(home.value(&["status"]), "locked\n");
 
-    // An agent has no file of the server: the address and the service key are enough.
+    // An agent has no file of the server: the socket of the vault and the service key are enough.
     let mut no_files = home.kessl(&["show", "example.com/alice"]);
     no_files
         .env("XDG_CONFIG_HOME", "/no-config-home")
-        .env("KESSL_SERVER", home.read("default", "server.address"))
         .env("KESSL_SERVICE_KEY", read_key.trim());
     assert_eq!(run(&mut no_files, "").out, "hunter2\n");
 
@@ -812,9 +870,10 @@ fn a_service_key_in_the_variable_works_on_a_locked_server_and_wins_over_the_clie
 }
 
 #[test]
-fn the_flags_win_over_the_variables_and_the_variables_over_the_files_of_the_vault() {
-    let home = Home::serving(&["default", "work"]);
-    let address = home.read("default", "server.address");
+fn the_flags_win_over_the_variables_and_the_variables_over_the_socket_and_the_file_of_the_vault() {
+    let mut home = Home::new();
+    let address = home.serve_with_a_tcp_address("default");
+    home.serve("work");
     let token = home.read("default", "client.token");
     let nowhere = "http://127.0.0.1:1";
 
@@ -996,7 +1055,10 @@ fn settings_prints_every_setting_of_each_program_with_its_value_and_the_place_it
         ),
         format!("kessl\tvault\twork\tthe file {}", vault_file.display()),
         format!("kessl\tdir\t{}\tthe default", work.display()),
-        "kessl\tserver\thttp://127.0.0.1:7377\tthe default".to_owned(),
+        format!(
+            "kessl\tserver\t{}\tthe default",
+            home.socket("work").display()
+        ),
         "kessl\tclient-token-file\t/own/client.token\tthe flag --client-token-file".to_owned(),
     ];
     assert_eq!((ran.exit, ran.err.as_str()), (0, ""), "{ran:?}");
@@ -1035,21 +1097,21 @@ fn settings_prints_a_setting_with_no_value_and_the_reason() {
             .contains("kessl-server\tstore\t\tno value: HOME is not set\n"),
         "{ran:?}"
     );
-    assert!(
-        ran.out
-            .contains("kessl\tserver\thttp://127.0.0.1:7377\tthe default\n")
-    );
+    let socket = home.socket("default");
+    let server = format!("kessl\tserver\t{}\tthe default\n", socket.display());
+    assert!(ran.out.contains(&server), "{ran:?}");
 }
 
 #[test]
 fn the_config_file_in_the_folder_of_the_vault_finds_the_server_and_the_client_token() {
-    let home = Home::serving(&["default"]);
+    let mut home = Home::new();
+    let address = home.serve_with_a_tcp_address("default");
     let token = home.read("default", "client.token");
     let own = home.folder.path().join("own");
     fs::create_dir(&own).unwrap();
     let config = format!(
         "server = \"{}\"\nclient-token-file = \"{}\"\n",
-        home.read("default", "server.address"),
+        address,
         home.vault_file("default", "client.token").display()
     );
     fs::write(own.join("config.toml"), config).unwrap();

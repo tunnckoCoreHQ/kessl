@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Clock, Error, KeyProtection, Server, Tokens};
+use kessl_server::{Clock, Error, KeyProtection, Server, Tokens, Via};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -100,7 +100,7 @@ impl Machine {
             idle_time,
         );
         let client = Client {
-            router: server.router(),
+            router: server.router(Via::Socket),
             token: Some(self.tokens.client.clone()),
         };
 

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use kessl_client::Address;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
@@ -22,12 +23,12 @@ pub enum Send<'a> {
 /// A server, as the client reaches it: its address, and the client token or the service key.
 pub struct Server {
     agent: ureq::Agent,
-    address: String,
+    address: Address,
     authorization: String,
 }
 
 impl Server {
-    pub fn new(address: String, token: &str) -> Self {
+    pub fn new(address: Address, token: &str) -> Self {
         // Without `proxy(None)`, `ureq` takes a proxy from the environment, and that proxy gets
         // the client token, the PIN, and every secret in plain text.
         let config = ureq::Agent::config_builder()
@@ -37,7 +38,7 @@ impl Server {
             .build();
 
         Self {
-            agent: ureq::Agent::new_with_config(config),
+            agent: address.agent(config),
             address,
             authorization: format!("Bearer {token}"),
         }
@@ -45,7 +46,7 @@ impl Server {
 
     /// Sends one request and gives the JSON of the answer, or `Null` for an answer with no body.
     pub fn request(&self, send: Send, path: &str) -> Result<Value, Failure> {
-        let url = format!("{}{path}", self.address);
+        let url = self.address.url(path);
         let json = |body: &Value| body.to_string();
 
         let answer = match send {

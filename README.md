@@ -92,7 +92,7 @@ To build kessl from this repo, run `cargo build --release`. The file `rust-toolc
 kessl-server run
 ```
 
-The first start makes the vault. The command asks for a new PIN twice, prints the recovery key, and then listens on `127.0.0.1:7377`, unlocked. It stops on Ctrl-C.
+The first start makes the vault. The command asks for a new PIN twice, prints the recovery key, and then listens on the socket of the vault, unlocked. Only its user can open that socket, and the bridge and the client connect to it. It stops on Ctrl-C.
 
 ```text
 $ kessl-server run
@@ -100,7 +100,7 @@ New PIN:
 New PIN again:
 AGE-SECRET-KEY-PQ-1...
 This is the recovery key. Keep it offline: kessl does not show it again.
-kessl-server: listening on 127.0.0.1:7377
+kessl-server: listening on /run/user/1000/kessl/default.sock
 ```
 
 - **The PIN** is any text of 4 characters or more. You give it each time you unlock the server.
@@ -119,7 +119,7 @@ A server with a vault starts locked.
 ```text
 $ kessl-server run
 kessl-server: the server starts locked, and it asks for the PIN when a request needs an entry
-kessl-server: listening on 127.0.0.1:7377
+kessl-server: listening on /run/user/1000/kessl/default.sock
 ```
 
 When a login in a browser or a command of the client needs an entry, the server shows a prompt for the PIN. It runs the program `pinentry` of the machine, or the program of the setting `pinentry`. With the right PIN it unlocks and answers the request. You have three tries. After a cancel, the server answers `locked` for 30 seconds and shows no prompt in that time.
@@ -159,13 +159,13 @@ Every setting comes from one of four places, in this order: its flag, its variab
 
 | Flag | Variable | Command | What it sets | Default |
 | --- | --- | --- | --- | --- |
-| `--vault` | `KESSL_VAULT` | all three | The name of the vault, which picks the default folders | `default` |
+| `--vault` | `KESSL_VAULT` | all three | The name of the vault, which picks the default folders and the socket | `default` |
 | `--dir` | `KESSL_DIR` | all three | The folder of the vault: `config.toml` and the own files of the program | `$XDG_CONFIG_HOME/kessl/<name>` |
 | `--store` | `KESSL_STORE` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
-| `--listen` | `KESSL_LISTEN` | `kessl-server` | The address to listen on | `127.0.0.1:7377` |
+| `--listen` | `KESSL_LISTEN` | `kessl-server` | A TCP address to listen on too, for a client on another machine. TCP has no TLS yet. | None: only the socket `$XDG_RUNTIME_DIR/kessl/<name>.sock` |
 | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server run` | The idle time: the server locks itself after this long with no use of an entry, such as `30m` or `8h`. The value `never` turns the idle lock off. | `10m` |
 | `--pinentry` | `KESSL_PINENTRY` | `kessl-server run` | The pinentry program that asks for the PIN of a locked server | `pinentry` |
-| `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The address of the server | The address in the file `server.address` that the server of the vault wrote, then `http://127.0.0.1:7377` |
+| `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The TCP address of the server, as a URL. TCP has no TLS yet. | The socket of the vault |
 | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | The file that holds the client token | `client.token` in the folder of the vault |
 | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl-bridge` | The file that holds the bridge token | `bridge.token` in the folder of the vault |
 
@@ -173,14 +173,14 @@ An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/k
 
 ### More than one vault
 
-Every vault has a name, and one server serves one vault. A second vault needs its own name and its own address:
+Every vault has a name, and one server serves one vault. A second vault needs its own name:
 
 ```sh
-kessl-server run --vault work --listen 127.0.0.1:7378
+kessl-server run --vault work
 kessl-bridge --vault work
 ```
 
-The command `kessl-server run` writes its address to the file `server.address` in its own folder, so the bridge and the client need only the name of the vault. Each vault has its own folders, server key, recovery key, PIN, client token, and bridge token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
+Each server listens on the socket of its vault, `$XDG_RUNTIME_DIR/kessl/<name>.sock`, so the bridge and the client need only the name of the vault. A second server of the same name stops with an error. Each vault has its own folders, server key, recovery key, PIN, client token, and bridge token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
 
 ### A second server
 
@@ -231,9 +231,9 @@ An entry is named `<site>/<name>`. When a site has several entries with that nam
 | `4` | More than one entry of the site has the name |
 | `5` | The server is locked |
 | `6` | The server refuses the client token or the service key for this request, or the client finds no client token |
-| `7` | No server answers at the address |
+| `7` | No server answers at the address, or the client has no runtime folder for the socket |
 
-The client picks its vault from `--vault`, then the variable `KESSL_VAULT`, then a file `.kessl` from the current folder upward that holds the name on one line, then `default`. It picks the server from `--server`, then `KESSL_SERVER`, then the key `server` of `config.toml`, then the file `server.address` of the vault, and the client token from `--client-token-file`, then `KESSL_TOKEN`, then the file `client.token` of the vault. The page [docs/cli.md](docs/cli.md) gives every command, every flag, and the JSON of each answer. The file [docs/skills/kessl/SKILL.md](docs/skills/kessl/SKILL.md) is a skill for an agent that uses the client.
+The client picks its vault from `--vault`, then the variable `KESSL_VAULT`, then a file `.kessl` from the current folder upward that holds the name on one line, then `default`. It uses the socket of the vault, unless `--server`, `KESSL_SERVER`, or the key `server` of `config.toml` gives the TCP address of a server as a URL. It picks the client token from `--client-token-file`, then `KESSL_TOKEN`, then the file `client.token` of the vault. The page [docs/cli.md](docs/cli.md) gives every command, every flag, and the JSON of each answer. The file [docs/skills/kessl/SKILL.md](docs/skills/kessl/SKILL.md) is a skill for an agent that uses the client.
 
 ### Service keys for agents
 
@@ -259,12 +259,13 @@ A lock does not stop a service key, and `kessl service-key rm` does. The section
 
 ### Other clients
 
-Every other client asks the server over HTTP. When `XDG_CONFIG_HOME` is not set, these two requests ask for the state of the server and for a new phrase of six words:
+Every other client asks the server over HTTP on the socket of the vault. When `XDG_CONFIG_HOME` is not set, these two requests ask for the state of the server and for a new phrase of six words:
 
 ```sh
 token=$(cat ~/.config/kessl/default/client.token)
-curl -H "Authorization: Bearer $token" http://127.0.0.1:7377/v1/status
-curl -H "Authorization: Bearer $token" -d '{"recipe":"phrase","words":6,"separator":"-"}' http://127.0.0.1:7377/v1/generate
+socket="$XDG_RUNTIME_DIR/kessl/default.sock"
+curl --unix-socket "$socket" -H "Authorization: Bearer $token" http://localhost/v1/status
+curl --unix-socket "$socket" -H "Authorization: Bearer $token" -d '{"recipe":"phrase","words":6,"separator":"-"}' http://localhost/v1/generate
 ```
 
 ## Who can open what
@@ -301,6 +302,9 @@ The server folder has the mode `0700`, and the three files in it have the mode `
 
 **A copy of the storage.** It shows the file `vault/meta.age`, one folder for each site, one file for each entry, and one file for each service key. So it shows how many sites, entries, and service keys the vault has, the id of each entry, and the size of each file. The id of a passkey is its credential id. It shows no site name, no entry name, no kind, and no secret. The key of the site hash is in `meta.age`, which is encrypted as every other file.
 
+**The socket.** The server listens on a Unix socket in the runtime folder of its user, which the login closes to every other user. So no other user of the machine sends a request to the server, and no other user puts a socket of their own in its place to take a token from a client. With `--listen`, the server listens on a TCP address too. Then every process that reaches that address can send a request, and TCP has no TLS yet.
+
+
 ## Status and limits
 
 **What the tests check.** Depot CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`. The tests need no TPM and no `/dev/uhid`.
@@ -327,7 +331,8 @@ Two more tests need a real machine, and `cargo test` skips them too: the command
 - kessl runs on Linux only. The bridge needs `/dev/uhid`, and the server binary seals the server key with `systemd-creds`.
 - An unlocked server asks for no touch and no security key PIN on a login. See [ADR-0003](docs/adr/0003-an-unlocked-server-answers-without-asking.md).
 - An unlocked server locks itself after its idle time, and on a host with no timer the server key stays in memory until the next request. See [ADR-0009](docs/adr/0009-an-unlocked-server-locks-itself-after-idle-time.md).
-- The HTTP of the server has no TLS, and a server has one client token and one bridge token. The server listens on `127.0.0.1` by default.
+- A server listens on a Unix socket that only its user can open. With `--listen`, it listens on a TCP address too, and TCP has no TLS yet: every secret crosses the network in plain text. See [ADR-0014](docs/adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
+- A server has one client token and one bridge token.
 - The server answers the requests for entries and the CTAP requests one at a time.
 - The bridge is the only client in this repo. Every other use of an entry is an HTTP request.
 - The security key refuses the reset command, credential management, and every request for a security key PIN, and the bridge refuses U2F messages. The HTTP API deletes a passkey.

@@ -5,7 +5,8 @@ use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{LazyLock, mpsc};
@@ -13,19 +14,34 @@ use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
+use kessl_client::Address;
 use kessl_settings::{Program, Setting};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use ureq::RequestBuilder;
+use ureq::typestate::{WithBody, WithoutBody};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kessl-server");
 
 /// The PIN of every vault of these tests.
 const PIN: &str = "1234";
 
-/// A running server that stops when the test ends.
+/// A running server that stops when the test ends, and the socket of its vault.
 struct Running {
     process: Child,
-    address: String,
+    socket: PathBuf,
+    address: Address,
+    agent: ureq::Agent,
+}
+
+impl Running {
+    fn get(&self, path: &str) -> RequestBuilder<WithoutBody> {
+        self.agent.get(self.address.url(path))
+    }
+
+    fn post(&self, path: &str) -> RequestBuilder<WithBody> {
+        self.agent.post(self.address.url(path))
+    }
 }
 
 impl Drop for Running {
@@ -45,30 +61,33 @@ fn free_address() -> String {
 
     format!("127.0.0.1:{port}")
 }
-
-/// Starts the server of this command on a free port, and waits until it listens.
-fn serve(mut command: Command) -> Running {
-    let address = free_address();
-    command.args(["--listen", &address]);
-
-    serve_on(command, address)
-}
-
-/// Starts the server of this command, and waits until it listens on the address.
-fn serve_on(mut command: Command, address: String) -> Running {
-    let process = command.spawn().unwrap();
-    let running = Running { process, address };
-
+/// Waits until a server listens, as `connects` sees it.
+fn wait_for_the_server(connects: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while TcpStream::connect(&running.address).is_err() {
+    while !connects() {
         assert!(Instant::now() < deadline, "the server does not listen");
         sleep(Duration::from_millis(50));
     }
+}
+
+/// Starts the server of this command with this runtime folder, and waits until it listens on the
+/// socket of the vault.
+fn serve(mut command: Command, runtime: &Path, vault: &str) -> Running {
+    let socket = runtime.join("kessl").join(format!("{vault}.sock"));
+    let address = Address::Socket(socket.clone());
+    let process = command.env("XDG_RUNTIME_DIR", runtime).spawn().unwrap();
+    let running = Running {
+        process,
+        agent: address.agent(ureq::Agent::config_builder().build()),
+        address,
+        socket,
+    };
+    wait_for_the_server(|| UnixStream::connect(&running.socket).is_ok());
 
     running
 }
 
-fn run(dir: &Path, store: &str) -> Running {
+fn run(folder: &Path, dir: &Path, store: &str) -> Running {
     let mut command = Command::new(BINARY);
     command
         .args(["run", "--dir"])
@@ -77,7 +96,7 @@ fn run(dir: &Path, store: &str) -> Running {
         .env("KESSL_PIN", PIN)
         .env("KESSL_LOCK_AFTER", "never");
 
-    serve(command)
+    serve(command, &folder.join("runtime"), "default")
 }
 
 #[test]
@@ -121,8 +140,9 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
         "a second init keeps the first vault"
     );
 
-    let server = run(&dir, &store);
-    let status = ureq::get(format!("http://{}/v1/status", server.address))
+    let server = run(folder.path(), &dir, &store);
+    let status = server
+        .get("/v1/status")
         .header("Authorization", &authorization)
         .call()
         .unwrap()
@@ -130,11 +150,12 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
         .read_to_string()
         .unwrap();
     assert_eq!(status, r#"{"locked":false}"#);
-    let refused = ureq::get(format!("http://{}/v1/status", server.address)).call();
+    let refused = server.get("/v1/status").call();
     assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
 
     let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
-    let created = ureq::post(format!("http://{}/v1/entries", server.address))
+    let created = server
+        .post("/v1/entries")
         .header("Authorization", &authorization)
         .header("Content-Type", "application/json")
         .send(entry)
@@ -142,17 +163,15 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     assert_eq!(created.status(), 201);
     drop(server);
 
-    let restarted = run(&dir, &store);
-    let entries = ureq::get(format!(
-        "http://{}/v1/entries?site=example.com",
-        restarted.address
-    ))
-    .header("Authorization", &authorization)
-    .call()
-    .unwrap()
-    .body_mut()
-    .read_to_string()
-    .unwrap();
+    let restarted = run(folder.path(), &dir, &store);
+    let entries = restarted
+        .get("/v1/entries?site=example.com")
+        .header("Authorization", &authorization)
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap();
     assert!(entries.contains(r#""name":"alice""#), "{entries}");
 }
 
@@ -195,8 +214,13 @@ impl Home {
         self.folder.path().join("data")
     }
 
-    /// One command of the binary, with the XDG folders of this home, no key protection, the PIN in
-    /// the variable, no idle lock, and no other variable of a setting from the test run.
+    fn runtime(&self) -> PathBuf {
+        self.folder.path().join("runtime")
+    }
+
+    /// One command of the binary, with the XDG folders and the runtime folder of this home, no key
+    /// protection, the PIN in the variable, no idle lock, and no other variable of a setting from
+    /// the test run.
     fn command(&self, name: &str) -> Command {
         let path = env::var_os("PATH").unwrap();
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
@@ -206,6 +230,7 @@ impl Home {
             .arg(name)
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.data())
+            .env("XDG_RUNTIME_DIR", self.runtime())
             .env("PATH", env::join_paths(folders).unwrap());
         for setting in Setting::ALL {
             command.env_remove(setting.variable());
@@ -227,25 +252,24 @@ impl Home {
         );
     }
 
-    fn run(&self, flags: &[&str]) -> Running {
+    /// Runs the server of a vault, and waits until it listens on the socket of the vault.
+    fn run(&self, vault: &str, flags: &[&str]) -> Running {
         let mut command = self.command("run");
-        command.args(flags);
+        command.args(["--vault", vault]).args(flags);
 
-        serve(command)
+        serve(command, &self.runtime(), vault)
     }
 }
 
 fn entries_of_example_com(server: &Running, client_token: &str) -> String {
-    ureq::get(format!(
-        "http://{}/v1/entries?site=example.com",
-        server.address
-    ))
-    .header("Authorization", format!("Bearer {client_token}"))
-    .call()
-    .unwrap()
-    .body_mut()
-    .read_to_string()
-    .unwrap()
+    server
+        .get("/v1/entries?site=example.com")
+        .header("Authorization", format!("Bearer {client_token}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap()
 }
 
 #[test]
@@ -268,10 +292,11 @@ fn two_vault_names_get_separate_folders_keys_tokens_and_entries() {
     let work_token = fs::read_to_string(work_dir.join("client.token")).unwrap();
     assert_ne!(default_token, work_token);
 
-    let default = home.run(&[]);
-    let work = home.run(&["--vault", "work"]);
+    let default = home.run("default", &[]);
+    let work = home.run("work", &[]);
     let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
-    let created = ureq::post(format!("http://{}/v1/entries", work.address))
+    let created = work
+        .post("/v1/entries")
         .header("Authorization", format!("Bearer {work_token}"))
         .header("Content-Type", "application/json")
         .send(entry)
@@ -282,7 +307,8 @@ fn two_vault_names_get_separate_folders_keys_tokens_and_entries() {
     assert!(of_work.contains(r#""name":"alice""#), "{of_work}");
     let of_default = entries_of_example_com(&default, &default_token);
     assert!(!of_default.contains("alice"), "{of_default}");
-    let refused = ureq::get(format!("http://{}/v1/status", default.address))
+    let refused = default
+        .get("/v1/status")
         .header("Authorization", format!("Bearer {work_token}"))
         .call();
     assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
@@ -302,8 +328,9 @@ fn init_writes_a_bridge_token_that_run_takes_for_the_status_and_for_no_entry() {
     assert_eq!(bridge_token.len(), 64, "{bridge_token}");
     assert_ne!(bridge_token, client_token);
 
-    let server = home.run(&[]);
-    let status = ureq::get(format!("http://{}/v1/status", server.address))
+    let server = home.run("default", &[]);
+    let status = server
+        .get("/v1/status")
         .header("Authorization", format!("Bearer {bridge_token}"))
         .call()
         .unwrap()
@@ -311,7 +338,8 @@ fn init_writes_a_bridge_token_that_run_takes_for_the_status_and_for_no_entry() {
         .read_to_string()
         .unwrap();
     assert_eq!(status, r#"{"locked":false}"#);
-    let refused = ureq::get(format!("http://{}/v1/entries", server.address))
+    let refused = server
+        .get("/v1/entries")
         .header("Authorization", format!("Bearer {bridge_token}"))
         .call();
     assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
@@ -378,42 +406,152 @@ fn the_dir_and_store_flags_win_over_the_vault_name() {
     assert!(!home.data().join("kessl/play").exists());
 }
 
-/// The address that a running server wrote to a file, read when the write is complete.
-fn written_address(file: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        match fs::read_to_string(file) {
-            Ok(address) if address.ends_with('\n') => return address,
-            _ => assert!(
-                Instant::now() < deadline,
-                "no address in {}",
-                file.display()
-            ),
-        }
-        sleep(Duration::from_millis(20));
-    }
+fn status_of(server: &Running, token: &str) -> String {
+    server
+        .get("/v1/status")
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap()
 }
 
 #[test]
-fn run_writes_its_address_to_the_file_server_address_in_its_own_folder() {
+fn run_listens_on_the_socket_of_its_vault_in_a_folder_that_only_its_user_can_open() {
     let home = Home::new();
     let dir = home.folder.path().join("own");
     home.init(&[]);
     home.init(&["--vault", "work", "--dir", dir.to_str().unwrap()]);
+    // The folder of the sockets was open to other users before a server took it.
+    let folder = home.runtime().join("kessl");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, Permissions::from_mode(0o777)).unwrap();
 
-    let default = home.run(&[]);
-    let address_file = home.config().join("kessl/default/server.address");
-    assert_eq!(
-        written_address(&address_file),
-        format!("http://{}\n", default.address)
-    );
+    let default = home.run("default", &[]);
+    let work = home.run("work", &["--dir", dir.to_str().unwrap()]);
 
-    let work = home.run(&["--vault", "work", "--dir", dir.to_str().unwrap()]);
-    assert_eq!(
-        written_address(&dir.join("server.address")),
-        format!("http://{}\n", work.address)
-    );
-    assert!(!home.config().join("kessl/work").exists());
+    assert_eq!(default.socket, folder.join("default.sock"));
+    assert_eq!(work.socket, folder.join("work.sock"));
+    for socket in [&default.socket, &work.socket] {
+        let file_type = fs::metadata(socket).unwrap().file_type();
+        assert!(file_type.is_socket(), "{}", socket.display());
+    }
+    let mode = fs::metadata(&folder).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+
+    let default_token =
+        fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let work_token = fs::read_to_string(dir.join("client.token")).unwrap();
+    assert_eq!(status_of(&work, &work_token), r#"{"locked":false}"#);
+    assert_eq!(status_of(&default, &default_token), r#"{"locked":false}"#);
+    let refused = default
+        .get("/v1/status")
+        .header("Authorization", format!("Bearer {work_token}"))
+        .call();
+    assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
+}
+
+/// The TCP sockets on which a process listens, as the kernel lists them in `/proc`.
+fn tcp_listeners_of(process: &Child) -> usize {
+    let sockets_of_the_process: Vec<String> = fs::read_dir(format!("/proc/{}/fd", process.id()))
+        .unwrap()
+        .filter_map(|descriptor| fs::read_link(descriptor.unwrap().path()).ok())
+        .filter_map(|target| {
+            let inode = target.to_str()?.strip_prefix("socket:[")?;
+
+            Some(inode.strip_suffix(']')?.to_owned())
+        })
+        .collect();
+
+    // One line for each TCP socket of the machine: field 3 is its state, and `0A` is `LISTEN`.
+    // Field 9 is its inode. A machine with no IPv6 has no table `tcp6`.
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .map(|table| fs::read_to_string(table).unwrap_or_default())
+        .iter()
+        .flat_map(|table| table.lines().skip(1))
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|fields| fields[3] == "0A")
+        .filter(|fields| {
+            sockets_of_the_process
+                .iter()
+                .any(|inode| inode == fields[9])
+        })
+        .count()
+}
+
+#[test]
+fn run_listens_on_a_tcp_address_only_with_the_flag_listen() {
+    let home = Home::new();
+    home.init(&[]);
+    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+
+    let on_the_socket = home.run("default", &[]);
+    assert_eq!(status_of(&on_the_socket, &token), r#"{"locked":false}"#);
+    assert_eq!(tcp_listeners_of(&on_the_socket.process), 0);
+    drop(on_the_socket);
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let tcp_address = format!("127.0.0.1:{port}");
+    let on_both = home.run("default", &["--listen", &tcp_address]);
+    wait_for_the_server(|| TcpStream::connect(&tcp_address).is_ok());
+    assert_eq!(tcp_listeners_of(&on_both.process), 1);
+
+    let over_tcp = ureq::get(format!("http://{tcp_address}/v1/status"))
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap();
+    assert_eq!(over_tcp, r#"{"locked":false}"#);
+    let no_token = ureq::get(format!("http://{tcp_address}/v1/status")).call();
+    assert!(matches!(no_token, Err(ureq::Error::StatusCode(401))));
+    assert_eq!(status_of(&on_both, &token), r#"{"locked":false}"#);
+}
+
+#[test]
+fn a_second_server_of_a_vault_stops_and_a_server_after_a_kill_takes_the_socket() {
+    let home = Home::new();
+    home.init(&[]);
+    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let first = home.run("default", &[]);
+
+    let second = home.command("run").output().unwrap();
+    let reason = String::from_utf8_lossy(&second.stderr);
+    assert!(!second.status.success(), "a second server runs");
+    assert!(reason.contains("another server listens on"), "{reason}");
+    assert_eq!(status_of(&first, &token), r#"{"locked":false}"#);
+
+    let socket = first.socket.clone();
+    drop(first);
+    assert!(socket.exists(), "a killed server leaves its socket");
+    let next = home.run("default", &[]);
+    assert_eq!(status_of(&next, &token), r#"{"locked":false}"#);
+}
+
+#[test]
+fn run_stops_when_its_user_has_no_runtime_folder_and_makes_no_vault() {
+    let home = Home::new();
+
+    for runtime in [None, Some("")] {
+        let mut run = home.command("run");
+        match runtime {
+            Some(folder) => run.env("XDG_RUNTIME_DIR", folder),
+            None => run.env_remove("XDG_RUNTIME_DIR"),
+        };
+        let stopped = run.output().unwrap();
+
+        let reason = String::from_utf8_lossy(&stopped.stderr);
+        assert!(!stopped.status.success(), "{runtime:?}");
+        assert!(reason.contains("XDG_RUNTIME_DIR is not set"), "{reason}");
+    }
+    assert!(!home.config().exists());
+    assert!(!home.data().exists());
 }
 
 #[test]
@@ -432,10 +570,11 @@ fn a_data_home_with_the_marks_of_a_url_in_its_name_holds_each_vault_in_its_own_f
         assert!(data.join("vault/meta.age").is_file(), "{name}");
     }
 
-    let server = home.run(&[]);
+    let server = home.run("default", &[]);
     let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
     let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
-    let created = ureq::post(format!("http://{}/v1/entries", server.address))
+    let created = server
+        .post("/v1/entries")
         .header("Authorization", format!("Bearer {token}"))
         .header("Content-Type", "application/json")
         .send(entry)
@@ -443,16 +582,6 @@ fn a_data_home_with_the_marks_of_a_url_in_its_name_holds_each_vault_in_its_own_f
     assert_eq!(created.status(), 201);
     let entries = entries_of_example_com(&server, &token);
     assert!(entries.contains(r#""name":"alice""#), "{entries}");
-}
-
-fn status_of(server: &Running, client_token: &str) -> String {
-    ureq::get(format!("http://{}/v1/status", server.address))
-        .header("Authorization", format!("Bearer {client_token}"))
-        .call()
-        .unwrap()
-        .body_mut()
-        .read_to_string()
-        .unwrap()
 }
 
 #[test]
@@ -463,7 +592,7 @@ fn run_with_no_vault_makes_one_and_listens_unlocked_and_a_later_run_starts_locke
     let mut later = home.command("run");
     later.env_remove("KESSL_PIN").stdout(Stdio::piped());
 
-    let mut first = serve(first);
+    let mut first = serve(first, &home.runtime(), "default");
     let mut recovery_key = String::new();
     BufReader::new(first.process.stdout.take().unwrap())
         .read_line(&mut recovery_key)
@@ -477,9 +606,10 @@ fn run_with_no_vault_makes_one_and_listens_unlocked_and_a_later_run_starts_locke
     assert_eq!(status_of(&first, &token), r#"{"locked":false}"#);
     drop(first);
 
-    let mut later = serve(later);
+    let mut later = serve(later, &home.runtime(), "default");
     assert_eq!(status_of(&later, &token), r#"{"locked":true}"#);
-    let unlocked = ureq::post(format!("http://{}/v1/unlock", later.address))
+    let unlocked = later
+        .post("/v1/unlock")
         .header("Authorization", format!("Bearer {token}"))
         .header("Content-Type", "application/json")
         .send(format!(r#"{{"pin":"{PIN}"}}"#))
@@ -563,7 +693,7 @@ fn run_takes_the_idle_time_from_the_flag_then_the_variable_then_ten_minutes() {
         if let Some(variable) = variable {
             command.env("KESSL_LOCK_AFTER", variable);
         }
-        let server = serve(command);
+        let server = serve(command, &home.runtime(), "default");
 
         let status: Value = serde_json::from_str(&status_of(&server, &token)).unwrap();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -624,7 +754,7 @@ fn run_locks_an_idle_server_with_its_timer_when_no_request_comes() {
     let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
     let mut command = home.command("run");
     command.args(["--lock-after", "1s"]).stderr(Stdio::piped());
-    let mut server = serve(command);
+    let mut server = serve(command, &home.runtime(), "default");
 
     let notes = BufReader::new(server.process.stderr.take().unwrap());
     let (send, notes_of_server) = mpsc::channel();
@@ -653,7 +783,8 @@ fn add_note(server: &Running, client_token: &str, name: &str) {
     let entry = format!(
         r#"{{"site":"example.com","name":"{name}","secret":{{"kind":"note","text":"a note"}}}}"#
     );
-    let created = ureq::post(format!("http://{}/v1/entries", server.address))
+    let created = server
+        .post("/v1/entries")
         .header("Authorization", format!("Bearer {client_token}"))
         .header("Content-Type", "application/json")
         .send(entry)
@@ -704,7 +835,7 @@ fn a_second_server_serves_the_vault_of_the_first_after_add_server() {
     home.init(&[]);
     let store = format!("file://{}", home.data().join("kessl/default").display());
     let first_token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
-    let first = home.run(&[]);
+    let first = home.run("default", &[]);
     add_note(&first, &first_token, "before");
 
     let join = home
@@ -730,7 +861,7 @@ fn a_second_server_serves_the_vault_of_the_first_after_add_server() {
     );
     add_note(&first, &first_token, "after");
 
-    let second = home.run(&["--vault", "second", "--store", &store]);
+    let second = home.run("second", &["--store", &store]);
     let second_token = fs::read_to_string(home.config().join("kessl/second/client.token")).unwrap();
     let entries = entries_of_example_com(&second, &second_token);
     assert!(entries.contains(r#""name":"before""#), "{entries}");
@@ -865,7 +996,7 @@ fn run_locked(home: &Home, pinentry: &Path) -> Running {
         .arg(pinentry)
         .stderr(log);
 
-    serve(command)
+    serve(command, &home.runtime(), "default")
 }
 
 fn log_of(home: &Home) -> String {
@@ -874,7 +1005,8 @@ fn log_of(home: &Home) -> String {
 
 /// The status and the body of a request for every entry.
 fn every_entry(server: &Running, client_token: &str) -> (u16, String) {
-    let mut answer = ureq::get(format!("http://{}/v1/entries", server.address))
+    let mut answer = server
+        .get("/v1/entries")
         .header("Authorization", format!("Bearer {client_token}"))
         .config()
         .http_status_as_error(false)
@@ -998,7 +1130,8 @@ fn a_client_that_gives_up_takes_the_pinentry_program_away() {
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
 
-    let gave_up = ureq::get(format!("http://{}/v1/entries", server.address))
+    let gave_up = server
+        .get("/v1/entries")
         .header("Authorization", format!("Bearer {token}"))
         .config()
         .timeout_global(Some(Duration::from_millis(500)))
@@ -1031,17 +1164,19 @@ fn the_address_to_listen_on_comes_from_the_flag_then_the_variable_then_the_confi
     let dir = home.config().join("kessl/default");
     let (of_file, of_variable, of_flag) = (free_address(), free_address(), free_address());
     fs::write(dir.join("config.toml"), format!("listen = \"{of_file}\"\n")).unwrap();
+    let serve_on = |command: Command, address: &str| {
+        let running = serve(command, &home.runtime(), "default");
+        wait_for_the_server(|| TcpStream::connect(address).is_ok());
 
-    let by_file = serve_on(home.command("run"), of_file.clone());
-    assert_eq!(
-        written_address(&dir.join("server.address")),
-        format!("http://{of_file}\n")
-    );
+        running
+    };
+
+    let by_file = serve_on(home.command("run"), &of_file);
     drop(by_file);
 
     let mut command = home.command("run");
     command.env("KESSL_LISTEN", &of_variable);
-    let by_variable = serve_on(command, of_variable.clone());
+    let by_variable = serve_on(command, &of_variable);
     assert!(TcpStream::connect(&of_file).is_err());
     drop(by_variable);
 
@@ -1049,7 +1184,7 @@ fn the_address_to_listen_on_comes_from_the_flag_then_the_variable_then_the_confi
     command
         .env("KESSL_LISTEN", &of_variable)
         .args(["--listen", &of_flag]);
-    let _by_flag = serve_on(command, of_flag);
+    let _by_flag = serve_on(command, &of_flag);
     assert!(TcpStream::connect(&of_variable).is_err());
     assert!(TcpStream::connect(&of_file).is_err());
 }
@@ -1080,7 +1215,7 @@ fn init_and_run_take_the_folder_from_the_variable_and_the_storage_from_its_confi
 
     let mut command = home.command("run");
     command.env("KESSL_DIR", &own);
-    let server = serve(command);
+    let server = serve(command, &home.runtime(), "default");
     let client_token = fs::read_to_string(own.join("client.token")).unwrap();
     assert_eq!(status_of(&server, &client_token), r#"{"locked":false}"#);
 }
