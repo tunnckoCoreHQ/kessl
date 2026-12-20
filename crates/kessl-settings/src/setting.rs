@@ -30,7 +30,7 @@ impl Program {
 pub enum Setting {
     /// The vault name, which picks the default folder of the vault.
     Vault,
-    /// The folder of the vault: the config file, the sealed server key, and the token files.
+    /// The folder of the vault: the config file and the sealed server key.
     Dir,
     /// The storage of the vault, as a URL.
     Store,
@@ -42,9 +42,9 @@ pub enum Setting {
     Pinentry,
     /// The address of the server, for a client.
     Server,
-    /// The file that holds the client token.
+    /// The file that holds the client token of the client `kessl`, in place of its pairing.
     ClientTokenFile,
-    /// The file that holds the bridge token.
+    /// The file that holds the client token of the bridge, in place of its pairing.
     BridgeTokenFile,
 }
 

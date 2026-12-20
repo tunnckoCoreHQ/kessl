@@ -1,9 +1,16 @@
-//! What the clients of kessl share: the address of a server, and the HTTP that reaches it.
+//! What the clients of kessl share: the address of a server, the HTTP that reaches it, and the
+//! pairing with the server.
 //!
 //! A server listens on the socket of its vault, for the clients of its own user on the same
 //! machine. It listens on a TCP address only when its owner adds one.
+//!
+//! Every client pairs with a server once, and then it keeps the address of the server and its
+//! client token. A client that reaches the server over the socket pairs itself with no code.
 
+mod pairing;
 mod socket;
+
+pub use pairing::{Error, Pairing, pair, pair_here, pairing_file, pairing_url};
 
 use std::fmt;
 use std::path::PathBuf;
@@ -20,14 +27,19 @@ pub enum Address {
 }
 
 impl Address {
-    /// The address of the server that the settings give: the TCP address of the setting
-    /// `server`, or else the socket of the vault.
-    pub fn of(settings: &Machine) -> Result<Self, kessl_settings::Error> {
-        let server = settings.get(Setting::Server)?;
+    /// The address of the server: the TCP address that a flag, a variable, or the config file
+    /// gives, else the address of the pairing, else the socket of the vault.
+    pub fn of(
+        settings: &Machine,
+        kept: Option<&(Pairing, PathBuf)>,
+    ) -> Result<Self, kessl_settings::Error> {
+        let paired = kept.and_then(|(pairing, _)| pairing.server.clone());
 
-        match server.source {
-            Source::Default => settings.socket().map(Self::Socket),
-            _ => Ok(Self::Url(server.text)),
+        // A machine with no runtime folder has no socket, and a pairing still names its server.
+        match (settings.get(Setting::Server), paired) {
+            (Ok(server), _) if server.source != Source::Default => Ok(Self::Url(server.text)),
+            (_, Some(paired)) => Ok(Self::Url(paired)),
+            (server, None) => server.and_then(|_| settings.socket()).map(Self::Socket),
         }
     }
 

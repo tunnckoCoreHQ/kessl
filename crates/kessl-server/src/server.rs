@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use axum::Router;
 use kessl_vault::{Access, KeyPair, Storage, Vault};
-use subtle::ConstantTimeEq;
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
+use crate::clients::{ClientAccess, Clients};
 use crate::passkey::SecurityKey;
 use crate::{Answer, Clock, KeyProtection, Prompt};
 
@@ -48,6 +48,21 @@ pub enum Error {
     #[error("the PIN is wrong")]
     WrongPin,
 
+    #[error("a client name has from 1 to 64 characters, and no control character")]
+    ClientName,
+
+    #[error("the pairing code is wrong, was used, or ended")]
+    WrongCode,
+
+    #[error("the server has no such client")]
+    NoClient,
+
+    #[error("a file of a client is not valid: {0}")]
+    ClientFile(String),
+
+    #[error("the storage of the clients failed: {0}")]
+    Storage(#[from] object_store::Error),
+
     #[error(transparent)]
     Vault(#[from] kessl_vault::Error),
 }
@@ -55,14 +70,12 @@ pub enum Error {
 /// What `init` makes for the host of the server and for the owner.
 pub struct Init {
     pub sealed_server_key: Vec<u8>,
-    pub tokens: Tokens,
     pub recovery_key: String,
 }
 
 /// What `join` makes for the host of a second server, and for the server that holds the vault.
 pub struct Joined {
     pub sealed_server_key: Vec<u8>,
-    pub tokens: Tokens,
     /// The recipient of the new server key. `Vault::add_recipient` gives it its slots.
     pub recipient: String,
 }
@@ -70,28 +83,15 @@ pub struct Joined {
 /// What `replace_server_key` makes for the host of the server.
 pub struct Replaced {
     pub sealed_server_key: Vec<u8>,
-    pub tokens: Tokens,
 }
 
-/// The two tokens of a server. Each one has a name, so a host cannot give one for the other.
-#[derive(Clone)]
-pub struct Tokens {
-    /// The client token. It is good for every request.
-    pub client: String,
-    /// The bridge token. It is good only for the requests of the bridge, which the HTTP API names.
-    pub bridge: String,
-}
-
-/// What a request sent to say who asks: one of the two tokens, or a service key.
+/// What a request sent to say who asks: the client token of a paired client, or a service key.
 #[derive(Clone)]
 pub(crate) enum Bearer {
-    ClientToken,
-    BridgeToken,
+    /// A paired client, with its access.
+    Client(ClientAccess),
     /// A service key, with what it gives and the vault that it opened for this one request.
-    ServiceKey {
-        access: Access,
-        vault: Arc<Vault>,
-    },
+    ServiceKey { access: Access, vault: Arc<Vault> },
 }
 
 /// The way that a request came to the server. Only the host knows it, from the listener that took
@@ -149,7 +149,7 @@ struct Inner {
     clock: Arc<dyn Clock>,
     prompt: Option<Arc<dyn Prompt>>,
     sealed_server_key: Vec<u8>,
-    tokens: Tokens,
+    clients: Clients,
     idle_time: Option<Duration>,
     /// The time of the last use of an entry, or of the unlock when no request used one since: the
     /// nanoseconds since the Unix epoch.
@@ -170,8 +170,8 @@ pub fn check_pin(pin: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Makes a vault in the storage: the server key, the recovery key, the client token, and the
-/// bridge token.
+/// Makes a vault in the storage: the server key and the recovery key. A new vault has no client,
+/// and [`Clients::pairing_code`] gives the pairing code of its first one.
 ///
 /// The host decides if the vault has a PIN, and the PIN seals the server key as
 /// [`seal_server_key`] says. A PIN is any text of 4 characters or more.
@@ -189,23 +189,19 @@ pub async fn init(
 
     let server_key = KeyPair::generate();
     let recovery_key = KeyPair::generate();
-    let tokens = Tokens {
-        client: new_token()?,
-        bridge: new_token()?,
-    };
 
     let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
     let _: Vault = Vault::create(storage, &server_key, &recovery_key).await?;
 
     Ok(Init {
         sealed_server_key,
-        tokens,
         recovery_key: recovery_key.to_text(),
     })
 }
 
-/// Makes what a second server needs for a vault that another server holds: its own server key,
-/// its client token, and its bridge token. It makes no vault and reads no storage.
+/// Makes what a second server needs for a vault that another server holds: its own server key.
+/// It makes no vault and reads no storage. The second server takes the paired clients of the
+/// storage, so a client that paired with one server works with both.
 ///
 /// The new server key opens no file yet. A server that holds the vault gives the recipient its
 /// slots with `Vault::add_recipient`. The PIN is as for [`init`].
@@ -215,16 +211,11 @@ pub fn join(protection: &dyn KeyProtection, pin: Option<&str>) -> Result<Joined,
     }
 
     let server_key = KeyPair::generate();
-    let tokens = Tokens {
-        client: new_token()?,
-        bridge: new_token()?,
-    };
 
     let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
 
     Ok(Joined {
         sealed_server_key,
-        tokens,
         recipient: server_key.recipient(),
     })
 }
@@ -242,7 +233,7 @@ pub enum Opener {
     },
 }
 
-/// Gives this server a new server key and two new tokens.
+/// Gives this server a new server key. The paired clients stay, because the storage keeps them.
 ///
 /// Every file of the vault is written again with the new server key in the slot of the old one,
 /// so the old server key opens nothing. The slots of the recovery key and of the other servers
@@ -262,10 +253,6 @@ pub async fn replace_server_key(
         check_pin(pin)?;
     }
 
-    let tokens = Tokens {
-        client: new_token()?,
-        bridge: new_token()?,
-    };
     let (opener, old) = match &opener {
         Opener::ServerKey(key) => (key, Some(key.recipient())),
         Opener::RecoveryKey { key, replaces } => (key, replaces.clone()),
@@ -274,10 +261,7 @@ pub async fn replace_server_key(
     let sealed_server_key = seal_server_key(protection, server_key, pin)?;
     kessl_vault::replace_server_key(&storage, opener, old.as_deref(), server_key).await?;
 
-    Ok(Replaced {
-        sealed_server_key,
-        tokens,
-    })
+    Ok(Replaced { sealed_server_key })
 }
 
 /// Seals a server key for the host of the server.
@@ -313,8 +297,8 @@ pub fn open_server_key(
 }
 
 impl Server {
-    /// A locked server on a storage, with the sealed server key and the tokens that `init` or `join` left
-    /// for it.
+    /// A locked server on a storage, with the sealed server key that `init` or `join` left for it.
+    /// The storage holds its paired clients beside the vault.
     ///
     /// With a prompt, a locked server asks its owner for the PIN when a request needs an entry.
     /// With none, it refuses the request. With an idle time, the server locks itself after that
@@ -325,16 +309,15 @@ impl Server {
         clock: Arc<dyn Clock>,
         prompt: Option<Arc<dyn Prompt>>,
         sealed_server_key: Vec<u8>,
-        tokens: Tokens,
         idle_time: Option<Duration>,
     ) -> Self {
         let inner = Inner {
+            clients: Clients::new(storage.clone(), clock.clone()),
             storage,
             protection,
             clock,
             prompt,
             sealed_server_key,
-            tokens,
             idle_time,
             last_use: AtomicU64::new(0),
             unlocked: Mutex::new(None),
@@ -506,17 +489,14 @@ impl Server {
         Some(last_use.saturating_add(idle_time))
     }
 
-    /// What a request sent, when it is one of the two tokens or a service key of the vault.
+    /// What a request sent, when it is the client token of a paired client or a service key of
+    /// the vault.
     ///
     /// A service key opens the vault here, with the server key in its own file, for this one
     /// request. The server stays as it is, locked or unlocked.
-    pub(crate) async fn bearer(&self, sent: &str) -> Result<Option<Bearer>, kessl_vault::Error> {
-        let sent_is = |token: &str| bool::from(sent.as_bytes().ct_eq(token.as_bytes()));
-        if sent_is(&self.inner.tokens.client) {
-            return Ok(Some(Bearer::ClientToken));
-        }
-        if sent_is(&self.inner.tokens.bridge) {
-            return Ok(Some(Bearer::BridgeToken));
+    pub(crate) async fn bearer(&self, sent: &str) -> Result<Option<Bearer>, Error> {
+        if let Some(access) = self.inner.clients.access_of(sent).await? {
+            return Ok(Some(Bearer::Client(access)));
         }
 
         let Ok(service_key) = KeyPair::from_text(sent) else {
@@ -529,8 +509,14 @@ impl Server {
                 vault: Arc::new(vault),
             })),
             Err(kessl_vault::Error::NoServiceKey) => Ok(None),
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
         }
+    }
+
+    /// The paired clients of the server. They need no server key, so they work while the server
+    /// is locked.
+    pub fn clients(&self) -> &Clients {
+        &self.inner.clients
     }
 
     /// The vault for a request for an entry, for one request at a time: the vault that the
@@ -591,12 +577,4 @@ fn server_key_in(unsealed: &[u8], pin: Option<&str>) -> Result<KeyPair, Error> {
         kessl_vault::Error::WrongPin => Error::WrongPin,
         _ => Error::ServerKey,
     })
-}
-
-/// A new token: the lowercase hex of 32 random bytes.
-fn new_token() -> Result<String, getrandom::Error> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)?;
-
-    Ok(hex::encode(bytes))
 }

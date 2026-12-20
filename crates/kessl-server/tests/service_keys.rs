@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Answer, Clock, KeyProtection, Prompt, Server, Tokens, Via};
+use kessl_server::{Answer, ClientAccess, Clients, Clock, KeyProtection, Prompt, Server, Via};
 use kessl_vault::{KeyPair, Storage};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -68,7 +68,10 @@ impl KeyProtection for NeverUnseals {
 struct Machine {
     storage: Storage,
     sealed_server_key: Vec<u8>,
-    tokens: Tokens,
+    /// The client token of a paired client with the access `full`: the owner.
+    client_token: String,
+    /// The client token of a paired client with the access `sign`: the bridge.
+    bridge_token: String,
     recovery_key: String,
 }
 
@@ -83,11 +86,14 @@ impl Machine {
         let made = kessl_server::init(storage.clone(), &Plain, None)
             .await
             .unwrap();
+        let clock = Arc::new(TestClock(AtomicU64::new(1_766_188_800)));
+        let clients = Clients::new(storage.clone(), clock);
 
         Self {
             storage,
             sealed_server_key: made.sealed_server_key,
-            tokens: made.tokens,
+            client_token: paired(&clients, ClientAccess::Full).await,
+            bridge_token: paired(&clients, ClientAccess::Sign).await,
             recovery_key: made.recovery_key,
         }
     }
@@ -99,7 +105,6 @@ impl Machine {
             Arc::new(TestClock(AtomicU64::new(1_766_188_800))),
             None,
             self.sealed_server_key.clone(),
-            self.tokens.clone(),
             None,
         )
     }
@@ -111,7 +116,7 @@ impl Machine {
 
         Client {
             router: server.router(Via::Socket),
-            bearer: self.tokens.client.clone(),
+            bearer: self.client_token.clone(),
         }
     }
 
@@ -124,7 +129,7 @@ impl Machine {
 
         Client {
             router: server.router(Via::Socket),
-            bearer: self.tokens.client.clone(),
+            bearer: self.client_token.clone(),
         }
     }
 }
@@ -303,8 +308,9 @@ async fn the_owner_manages_the_service_keys_only_on_an_unlocked_server() {
         );
     }
 
-    // The bridge token and no token get the same answer as for every other request.
-    let bridge = owner.with(&machine.tokens.bridge);
+    // A client token of the access `sign` and no token get the same answer as for every other
+    // request.
+    let bridge = owner.with(&machine.bridge_token);
     let nobody = owner.with("");
     for client in [&bridge, &nobody] {
         let (status, body) = client.get("/v1/service-keys").await;
@@ -383,7 +389,7 @@ async fn a_service_key_reads_while_the_server_is_locked_and_the_server_stays_loc
             (StatusCode::LOCKED, &json!("locked"))
         );
     }
-    let bridge = owner.with(&machine.tokens.bridge);
+    let bridge = owner.with(&machine.bridge_token);
     let (status, _) = bridge
         .send(Method::POST, "/v1/ctap", Body::from(vec![GET_INFO]))
         .await;
@@ -561,13 +567,12 @@ async fn a_use_with_a_service_key_does_not_start_the_idle_time_again() {
         clock.clone(),
         None,
         made.sealed_server_key,
-        made.tokens.clone(),
         Some(Duration::from_secs(60)),
     );
     server.unlock(Some("1234")).await.unwrap();
     let owner = Client {
         router: server.router(Via::Socket),
-        bearer: made.tokens.client,
+        bearer: paired(server.clients(), ClientAccess::Full).await,
     };
     let of_note = owner.add_entry("todo", note("a note")).await;
     let (key, _) = owner.add_service_key("ci", "read").await;
@@ -619,13 +624,12 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
         Arc::new(TestClock(AtomicU64::new(1_766_188_800))),
         Some(prompt.clone()),
         made.sealed_server_key,
-        made.tokens.clone(),
         None,
     );
     server.unlock(Some("1234")).await.unwrap();
     let owner = Client {
         router: server.router(Via::Socket),
-        bearer: made.tokens.client,
+        bearer: paired(server.clients(), ClientAccess::Full).await,
     };
     let of_note = owner.add_entry("todo", note("a note")).await;
     let (read_key, _) = owner.add_service_key("reader", "read").await;
@@ -659,4 +663,11 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
         (StatusCode::OK, 1)
     );
     assert_eq!(prompt.0.load(Ordering::Relaxed), 1);
+}
+
+/// Pairs a new client with this access, and gives its client token.
+async fn paired(clients: &Clients, access: ClientAccess) -> String {
+    let made = clients.pairing_code("test", access).await.unwrap();
+
+    clients.pair(&made.code).await.unwrap().token
 }

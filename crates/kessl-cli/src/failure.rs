@@ -50,3 +50,28 @@ impl From<kessl_settings::Error> for Failure {
         Self::usage(error.to_string())
     }
 }
+
+/// The exit code for an error answer of the server, by its HTTP status.
+pub fn exit_of(status: u16) -> u8 {
+    match status {
+        401 => WRONG_TOKEN,
+        404 => NOT_FOUND,
+        423 => LOCKED,
+        _ => FAILED,
+    }
+}
+
+impl From<kessl_client::Error> for Failure {
+    fn from(error: kessl_client::Error) -> Self {
+        use kessl_client::Error;
+
+        let message = error.to_string();
+        match error {
+            Error::Url => Self::usage(message),
+            Error::NotReachable { .. } => Self::new(NOT_REACHABLE, "not_reachable", message),
+            Error::Refused { status, code, .. } => Self::new(exit_of(status), &code, message),
+            Error::Answer { .. } => Self::new(FAILED, "failed", message),
+            Error::NoHome | Error::File { .. } => Self::new(WRONG_TOKEN, "no_token", message),
+        }
+    }
+}

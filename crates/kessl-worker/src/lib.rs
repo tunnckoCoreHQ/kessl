@@ -1,8 +1,9 @@
 //! The server of kessl on Cloudflare Workers: the startup of this host.
 //!
 //! The fetch handler passes every request to one Durable Object, which holds the server of the
-//! vault in memory. The vault is in an R2 bucket. The server key and the two tokens are secrets
-//! of the Worker. The page `docs/workers.md` says how someone deploys it.
+//! vault in memory. The vault and its paired clients are in an R2 bucket. The server key and the
+//! token of the route that makes the vault are secrets of the Worker. The page `docs/workers.md`
+//! says how someone deploys it.
 
 mod storage;
 
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use kessl_server::{Clock, KeyProtection, Server, Tokens, Via};
+use kessl_server::{ClientAccess, Clients, Clock, KeyProtection, Server, Via};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::json;
 use subtle::ConstantTimeEq;
@@ -32,11 +33,14 @@ const SERVER_NAME: &str = "vault";
 const VAULT_BINDING: &str = "VAULT";
 
 const SERVER_KEY_SECRET: &str = "KESSL_SERVER_KEY";
-const CLIENT_TOKEN_SECRET: &str = "KESSL_CLIENT_TOKEN";
-const BRIDGE_TOKEN_SECRET: &str = "KESSL_BRIDGE_TOKEN";
+/// The secret that a request to the route that makes the vault sends. No other route takes it.
+const INIT_TOKEN_SECRET: &str = "KESSL_INIT_TOKEN";
 
 /// The route that makes the first vault of a Worker.
 const INIT_PATH: &str = "/v1/init";
+
+/// The name of the first client of a new vault.
+const FIRST_CLIENT: &str = "kessl";
 
 /// The name of a secret or of a binding that the Worker does not have.
 struct Missing(&'static str);
@@ -151,24 +155,28 @@ impl VaultServer {
             // A Worker has no person to ask for a PIN, and its server key has none.
             None,
             server_key.into_bytes(),
-            self.tokens()?,
             // A server with no PIN unlocks again by itself, so an idle lock gives nothing here.
             None,
         ))
     }
 
-    /// Makes the first vault of the Worker, and gives the server key and the recovery key once.
+    /// Makes the first vault of the Worker, and gives the server key, the recovery key, and the
+    /// pairing URL of the first client once.
     ///
     /// The owner puts the server key in the secret `KESSL_SERVER_KEY`, because a Worker cannot
-    /// set its own secrets. The route needs the client token, and it makes a vault only while the
-    /// bucket holds none.
+    /// set its own secrets. The route needs the token in the secret `KESSL_INIT_TOKEN`, because
+    /// the vault has no client yet. It makes a vault only while the bucket holds none.
     async fn init(&self, request: &Request) -> worker::Result<Response> {
-        let tokens = match self.tokens() {
-            Ok(tokens) => tokens,
+        let init_token = match self.secret(INIT_TOKEN_SECRET) {
+            Ok(init_token) => init_token,
             Err(missing) => return not_set_up(missing),
         };
-        if !sent_token(request, &tokens.client) {
-            return error(401, "unauthorized", "the request has no right client token");
+        if !sent_token(request, &init_token) {
+            return error(
+                401,
+                "unauthorized",
+                "the request has no right token of this route",
+            );
         }
         if request.method() != Method::Post {
             let message = "the route does not take this method";
@@ -179,9 +187,21 @@ impl VaultServer {
             Err(missing) => return not_set_up(missing),
         };
 
+        // A new vault has no client, so it gives the pairing code of the first one. The code comes
+        // first, so a storage that fails here leaves no vault whose keys nobody got.
+        let clients = Clients::new(storage.clone(), Arc::new(WorkerClock));
+        let first = match clients.pairing_code(FIRST_CLIENT, ClientAccess::Full).await {
+            Ok(first) => first,
+            Err(failure) => return error(500, "internal", &failure.to_string()),
+        };
+
         let server_key = KeyPair::generate();
         let recovery_key = KeyPair::generate();
         let made: Result<Vault, _> = Vault::create(storage, &server_key, &recovery_key).await;
+        // The token of this route gives no client of a vault that it did not make.
+        if made.is_err() {
+            let _ = clients.remove(&first.client.id).await;
+        }
         match made {
             Ok(_) => {}
             Err(kessl_vault::Error::VaultExists) => {
@@ -190,21 +210,15 @@ impl VaultServer {
             Err(failure) => return error(500, "internal", &failure.to_string()),
         }
 
+        let origin = request.url()?.origin().ascii_serialization();
+
         let keys = json!({
             "server_key": server_key.to_text(),
             "recovery_key": recovery_key.to_text(),
+            "pairing_url": format!("{origin}/#{}", first.code),
         });
 
         Ok(Response::from_json(&keys)?.with_status(201))
-    }
-
-    /// The two tokens of the server. This is the one place that takes them from the secrets of
-    /// the Worker.
-    fn tokens(&self) -> Result<Tokens, Missing> {
-        Ok(Tokens {
-            client: self.secret(CLIENT_TOKEN_SECRET)?,
-            bridge: self.secret(BRIDGE_TOKEN_SECRET)?,
-        })
     }
 
     fn storage(&self) -> Result<Storage, Missing> {

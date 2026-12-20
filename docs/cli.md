@@ -1,6 +1,6 @@
 # Client
 
-The binary `kessl` is the command-line client, in `crates/kessl-cli`. It asks a running server over the [HTTP API](api.md) with the client token, or with the service key of an agent. It opens no entry. It is made for agents first: every command works in a pipe.
+The binary `kessl` is the command-line client, in `crates/kessl-cli`. It pairs with a server once, and then it asks the server over the [HTTP API](api.md) with its client token, or with the service key of an agent. It opens no entry. It is made for agents first: every command works in a pipe.
 
 ## Rules of every command
 
@@ -21,10 +21,10 @@ The constants are in `crates/kessl-cli/src/failure.rs`.
 | `0` | | The command did its work |
 | `1` | The code of the server, such as `wrong_kind`, `invalid_secret`, or `wrong_pin` | Every other failure |
 | `2` | `usage` | The arguments or the standard input are not what the command takes |
-| `3` | `not_found` | The vault holds no such entry |
-| `4` | `more_than_one` | More than one entry of the site has the name. The error lists their ids, and `--json` has them in `ids`. |
+| `3` | `not_found` | The vault holds no such entry, or the server has no such client |
+| `4` | `more_than_one` | More than one entry of the site, or more than one client, has the name. The error lists their ids, and `--json` has them in `ids`. |
 | `5` | `locked` | The server is locked, and no prompt of the server unlocked it |
-| `6` | `unauthorized`, or `no_token` | The server refuses the client token or the service key for this request, or the client finds no client token |
+| `6` | `unauthorized`, or `no_token` | The server refuses the client token or the service key for this request, or a client that reaches the server over the network is not paired |
 | `7` | `not_reachable` | No server answers at the address, or the client has no runtime folder for the socket and no URL |
 
 ## The name of an entry
@@ -51,6 +51,10 @@ An entry is named `<site>/<name>`, split at the first `/`. The function `find_en
 | `kessl service-key rm <name>` | | | The removed service key without the key |
 | `kessl vault` | | The vault name and where it comes from, with a tab between | `{"vault", "source", "file"}` |
 | `kessl settings` | | One line for each setting of each of the three programs: the program, the name, the value, and the place that gave the value, with a tab between | A list of `{"program", "name", "value", "source", "file", "reason", "variable"}` |
+| `kessl pair <url>` | | | `{"id", "name", "access", "server", "file"}`, without the client token |
+| `kessl clients` | | One line for each client: its id, its name, its access, and `paired` or `waiting`, with a tab between | The list of the clients |
+| `kessl clients add <name> --access <full\|sign> [--address <url>]` | | The pairing URL of the new client | The new client with its `code` and its `url` |
+| `kessl clients rm <client>` | | | The removed client |
 
 ### The status of the server
 
@@ -87,17 +91,28 @@ A flag that the kind does not take is a usage failure. With `--json`, `add` and 
 
 `kessl gen | kessl add <entry>` stores a new password, and `add` prints the id. An empty standard input is a usage failure, so a `gen` that fails stores no entry.
 
+## Pairing and the clients
+
+The first command of the client on the machine of its server pairs it over the socket of the vault, with the name `kessl`, the access `full`, and no pairing code, and keeps the pairing. A client on another machine pairs with a pairing URL:
+
+- `kessl pair <url>` sends the pairing code of the URL to its server and keeps the address of the server and the client token under the vault name. It needs no client token. A new pairing of the same vault replaces the one before it. A text that is no pairing URL is a usage failure, and the error quotes no part of it, because the URL holds the pairing code. A code that is wrong, that a client used, or that ended gives the exit code `1` with `wrong_code`.
+- `kessl clients` lists the clients of the server. It needs a client with the access `full`.
+- `kessl clients add <name> --access <full|sign>` asks the server for a pairing code, and prints the pairing URL of the new client. The address of the URL is `--address`, else the TCP address that this client uses. A client that reaches the server over the socket needs `--address`, because a client of the same machine pairs itself and a client of another machine cannot open the socket. On a standard error that is a terminal, a QR code of the URL comes too, for a phone.
+- `kessl clients rm <client>` takes the id or the name of a client, as `find_client` in `crates/kessl-cli/src/main.rs` finds it, and its client token stops working at once.
+
+The page [architecture.md](architecture.md#the-pairing-of-a-client) gives the contract of the pairing.
+
 ## Service keys
 
 A service key lets an agent use the vault with no owner there. The owner makes it, and the agent holds it. The page [api.md](api.md) owns what each access gives.
 
-The owner runs these commands with the client token, on an unlocked server:
+The owner runs these commands with a client of the access `full`, on an unlocked server:
 
 - `kessl service-key add <name>` makes a service key and prints it: a text that starts with `AGE-SECRET-KEY-PQ-1`. The server shows it this one time. `--access` is `read`, the default, or `write`, which includes `read`. A name that a service key already has fails with the exit code `1` and the code `name_taken`.
 - `kessl service-key ls` lists the service keys, the oldest first.
 - `kessl service-key rm <name>` removes the service key with this id, else the one with this name. A name that no service key has fails with the exit code `3`.
 
-The agent has the service key in the variable `KESSL_SERVICE_KEY`. Then the client sends the service key in place of the client token, and it reads no client token: not from `--client-token-file`, not from `KESSL_TOKEN`, and not from the file `client.token`. So an agent needs only the address of the server and the service key.
+The agent has the service key in the variable `KESSL_SERVICE_KEY`. Then the client sends the service key in place of the client token, and it reads no client token: not from `--client-token-file`, not from `KESSL_TOKEN`, and not from its pairing, and it pairs itself with no server. So an agent needs only the address of the server and the service key.
 
 | Command with a service key | Access |
 |----------------------------|--------|
@@ -114,15 +129,15 @@ The client takes four settings: `vault`, `dir`, `server`, and `client-token-file
 | What | Order |
 |------|-------|
 | The vault name | `--vault`, then the variable `KESSL_VAULT`, then the nearest file `.kessl` from the current folder upward, then `default` |
-| The address of the server | The URL of `--server`, then the URL in `KESSL_SERVER`, then the URL of the key `server` of the config file, then the socket of the vault: `$XDG_RUNTIME_DIR/kessl/<name>.sock` |
-| The client token | The file of `--client-token-file`, then `KESSL_TOKEN`, which holds the token itself, then the file that the setting `client-token-file` names, which is `client.token` in the folder of the vault by default. The function `client_token` in `crates/kessl-cli/src/settings.rs` reads it. |
+| The address of the server | The URL of `--server`, then the URL in `KESSL_SERVER`, then the URL of the key `server` of the config file, then the address of the pairing, then the socket of the vault: `$XDG_RUNTIME_DIR/kessl/<name>.sock` |
+| The client token | The file of `--client-token-file`, then `KESSL_TOKEN`, which holds the token itself, then the file that the setting `client-token-file` names, then the client token of the pairing, which goes only to the server of that pairing. With none and the socket as the address, the client pairs itself over the socket with the access `full`. With none and another address, the command fails with the exit code `6`. The function `client_token` in `crates/kessl-cli/src/settings.rs` reads it. |
 | The service key | The variable `KESSL_SERVICE_KEY`, which holds the key itself. It is a secret and so no setting, and it wins over every source of the client token. The function `service_key` in `crates/kessl-cli/src/settings.rs` reads it. |
 
-The file `.kessl` holds the vault name on its first line. The folder of the vault is the setting `dir`, and `$XDG_CONFIG_HOME/kessl/<name>` or `$HOME/.config/kessl/<name>` by default: the default folder of the own files of the server. The command `kessl-server init` writes `client.token` there, and the command `kessl-server run` listens on the socket of the vault, so a vault name alone finds the server and the client token. A server with its own `--dir` needs the same `--dir` or `KESSL_DIR` for the client. A client on a machine with no server needs no file of a server: its folder holds its own `config.toml`, and the key `server` gives the address.
+The file `.kessl` holds the vault name on its first line. The folder of the vault is the setting `dir`, and `$XDG_CONFIG_HOME/kessl/<name>` or `$HOME/.config/kessl/<name>` by default: it holds the config file. The client keeps its pairing under the vault name, in `$XDG_CONFIG_HOME/kessl-client/<name>/kessl.json`, or the same under `$HOME/.config`. The command `kessl-server run` listens on the socket of the vault, and the first command of the client pairs itself there, so a vault name alone finds the server and the client token. A client on another machine needs no file of a server: `kessl pair <url>` keeps the address of the server and the client token, and every later command takes them from the pairing.
 
-The client and the server are on one machine and run as one user by default, because no other user can open the socket. A URL in the setting `server` is the TCP address of a server that runs with `--listen`, such as `http://192.0.2.7:7377`, for a server on another machine. TCP has no TLS yet, so the client token, the PIN, and every secret cross the network in plain text. Without `XDG_RUNTIME_DIR` and without a URL, a command fails with the exit code `7`. The crate `kessl-client` owns the address, and the page [architecture.md](architecture.md) gives its contract.
+The client and the server are on one machine and run as one user by default, because no other user can open the socket. That is also why a client on the machine pairs itself with no code. A URL in the setting `server` is the TCP address of a server that runs with `--listen`, such as `http://192.0.2.7:7377`, for a server on another machine. TCP has no TLS yet, so the pairing code, the client token, the PIN, and every secret cross the network in plain text. Without `XDG_RUNTIME_DIR` and without a URL, a command fails with the exit code `7`. The crate `kessl-client` owns the address, and the page [architecture.md](architecture.md) gives its contract.
 
-The client uses no HTTP proxy. The function `Server::new` in `crates/kessl-cli/src/server.rs` turns off the proxy of `ureq`. So the client ignores the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms, because an HTTP proxy would get the client token, the PIN, and every secret in plain text.
+The client uses no HTTP proxy. The function `Server::new` in `crates/kessl-cli/src/server.rs` turns off the proxy of `ureq`. So the client ignores the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms, because an HTTP proxy would get the pairing code, the client token, the PIN, and every secret in plain text.
 
 `kessl vault` prints the vault name and its source: `the flag --vault`, `the variable KESSL_VAULT`, `the file <path>`, or `the default`. It asks no server.
 

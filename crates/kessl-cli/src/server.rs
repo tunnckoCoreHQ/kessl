@@ -6,11 +6,11 @@ use kessl_client::Address;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
-use crate::failure::{FAILED, Failure, LOCKED, NOT_FOUND, NOT_REACHABLE, WRONG_TOKEN};
+use crate::failure::{Failure, NOT_REACHABLE, exit_of};
 
 /// A locked server asks its owner for the PIN before it answers, so the client waits as long as
 /// the bridge does.
-const TIMEOUT: Duration = Duration::from_secs(120);
+pub const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What a request sends.
 pub enum Send<'a> {
@@ -44,6 +44,10 @@ impl Server {
         }
     }
 
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
     /// Sends one request and gives the JSON of the answer, or `Null` for an answer with no body.
     pub fn request(&self, send: Send, path: &str) -> Result<Value, Failure> {
         let url = self.address.url(path);
@@ -74,19 +78,13 @@ impl Server {
             return Ok(body);
         }
 
-        let exit = match status {
-            401 => WRONG_TOKEN,
-            404 => NOT_FOUND,
-            423 => LOCKED,
-            _ => FAILED,
-        };
         let code = body["error"].as_str().unwrap_or("failed");
         let message = match body["message"].as_str() {
             Some(message) => message.to_owned(),
             None => format!("the server answered with the status {status}"),
         };
 
-        Err(Failure::new(exit, code, message))
+        Err(Failure::new(exit_of(status), code, message))
     }
 
     fn with_token<Body>(&self, request: ureq::RequestBuilder<Body>) -> ureq::RequestBuilder<Body> {

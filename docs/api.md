@@ -1,10 +1,10 @@
 # API
 
-The server has one HTTP API with JSON bodies, under `/v1`. Every client uses it, the bridge uses one route of it, and an agent with a service key uses the routes for entries. The router and every handler are in `crates/kessl-server/src/api.rs`.
+The server has one HTTP API with JSON bodies, under `/v1`. Every client uses it, the bridge uses two routes of it, and an agent with a service key uses the routes for entries. The router and every handler are in `crates/kessl-server/src/api.rs`.
 
 ## Where the server answers
 
-The server binary answers the API with plain HTTP on the Unix socket of its vault, `$XDG_RUNTIME_DIR/kessl/<vault name>.sock`. Only the user of the server can open that socket. With `--listen <address>`, the server answers on that TCP address too, and TCP has no TLS yet. The routes, the tokens, and the answers are the same on both. See [ADR-0014](adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
+The server binary answers the API with plain HTTP on the Unix socket of its vault, `$XDG_RUNTIME_DIR/kessl/<vault name>.sock`. Only the user of the server can open that socket. With `--listen <address>`, the server answers on that TCP address too, and TCP has no TLS yet. The routes, the client tokens, and the answers are the same on both, but for one: a client pairs with no pairing code only over the socket. See [ADR-0014](adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
 
 A request over the socket has a URL with any host, and the server ignores the host:
 
@@ -14,16 +14,18 @@ curl --unix-socket "$XDG_RUNTIME_DIR/kessl/default.sock" -H "Authorization: Bear
 
 ## Authentication
 
-Every request has the header `Authorization: Bearer <token>`. A server has two tokens, and `kessl_server::init` makes both. The server binary keeps them in the files `client.token` and `bridge.token` of its folder. An agent sends a service key in the same header, in place of a token. The owner makes each service key through this API.
+Every request but the one that pairs has the header `Authorization: Bearer <client token>`. Each client pairs with the server once and gets a client token of its own, with an access that says what the client token is good for. The list of paired clients is in the storage beside the vault, and `Clients` in `crates/kessl-server/src/clients.rs` keeps it. An agent sends a service key in the same header, in place of a client token. The owner makes each service key through this API. See [ADR-0020](adr/0020-every-client-pairs-with-its-server.md).
 
-| Token or key | Good for |
-|--------------|----------|
-| The client token | Every request |
-| The bridge token | `POST /v1/ctap` and `GET /v1/status` |
+| Client token or key | Good for |
+|---------------------|----------|
+| A client with the access `full` | Every request |
+| A client with the access `sign` | `POST /v1/ctap` and `GET /v1/status` |
 | A service key with the access `read` | `GET /v1/status`, `GET /v1/entries`, `GET /v1/entries/{site}/{id}`, `POST /v1/entries/{site}/{id}/code`, `POST /v1/entries/{site}/{id}/derive`, and `POST /v1/generate` |
 | A service key with the access `write` | The requests of `read`, and `POST /v1/entries`, `PUT /v1/entries/{site}/{id}`, and `DELETE /v1/entries/{site}/{id}` |
 
-The middleware `require_token` runs before every route, and before the answer for an unknown route. A request with no token, with a wrong token, or with a token or a service key that is not good for it gets `401` with the code `unauthorized`. The constant `BRIDGE_TOKEN_REQUESTS` names the two requests of the bridge token by method and path. So the bridge token gets `401` also for another method on these two paths, and for an unknown route. The server compares each token in constant time. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
+The middleware `require_token` runs before every route, and before the answer for an unknown route. It lets `POST /v1/pair` through with no client token, because a new client has none. For every other request, it reads the file of the client from the storage, so a removed client gets `401` at once, also when another process removed it. A request with no client token, with a client token of no paired client, or with a client token or a service key that is not good for it gets `401` with the code `unauthorized`. The constant `SIGN_REQUESTS` names the two requests of the access `sign` by method and path. So the access `sign` gets `401` also for another method on these two paths, and for an unknown route.
+
+A client token is the id of its client, 16 lowercase hex characters, then the lowercase hex of 32 random bytes. The id tells the server which file to read, and the server compares the SHA-256 of the client token with the hash in that file in constant time. A pairing code has the same form with 16 random bytes.
 
 The function `service_key_access` names the requests of a service key by method and path, with the access that each one needs. So a service key gets `401` for every other request: `POST /v1/lock`, `POST /v1/unlock`, the routes of the service keys, `POST /v1/ctap`, another method on its own paths, and an unknown route. A service key that the owner removed gets `401` for every request, and so does a key pair that is no service key of the vault. The section [Service keys](#service-keys) says how the server answers a request with a service key. See [ADR-0013](adr/0013-a-service-key-opens-the-vault-with-no-owner-there.md).
 
@@ -34,6 +36,10 @@ The function `service_key_access` names the requests of a service key by method 
 | `GET /v1/status` | `status` | `200` with `{"locked": false}`. An unlocked server with an idle lock adds the time of that lock: `{"locked": false, "locks_at": 1766190600}`. |
 | `POST /v1/lock` | `lock` | `204`. The server drops its server key and its security key from memory. |
 | `POST /v1/unlock` | `unlock` | Body `{"pin": "..."}`, or no body for a vault with no PIN. `204`. The server loads its server key again. An unlocked server stays as it is. A vault with a PIN gets `400` with `pin_needed` for no PIN, and `403` with `wrong_pin` for a wrong one. A vault with no PIN ignores the PIN. |
+| `POST /v1/pair` | `pair` | No client token. Body `{"code": "<pairing code>"}`, or over the socket `{"name", "access"}`. `200` with the new client and its client token. |
+| `GET /v1/clients` | `list_clients` | `200` with a list of every client, without a client token or a pairing code |
+| `POST /v1/clients` | `add_client` | Body `{"name", "access"}`. `201` with the new client and its pairing code. |
+| `DELETE /v1/clients/{id}` | `remove_client` | `204` |
 | `GET /v1/entries` | `list_entries` | `200` with a list of every entry without its secret. With `?site=<site>`, only the entries of that site. |
 | `POST /v1/entries` | `add_entry` | Body `{"site", "name", "secret"}`. `201` with the new entry without its secret. |
 | `GET /v1/entries/{site}/{id}` | `get_entry` | `200` with the entry with its secret |
@@ -48,6 +54,17 @@ The function `service_key_access` names the requests of a service key by method 
 | `POST /v1/ctap` | `ctap` | Body: one CTAP request. `200` with the CTAP response, or `202` with no body when the security key stays silent. |
 
 ## Route details
+
+### Clients
+
+- A client is `{"id", "name", "access", "paired", "expires"}`. The `id` is 16 lowercase hex characters, and the `access` is `full` or `sign`. A paired client has `paired`, the time of its pairing, and `expires` is `null`. A client that did not pair yet has `expires`, the end of its pairing code, and `paired` is `null`. The times are seconds since the Unix epoch.
+- `POST /v1/pair` with `{"code"}` takes a pairing code and gives the client with the field `token`: its client token. The server keeps only the hash of the client token, so no route gives it again. A code that is wrong, that a client used, that ended, or whose client the owner removed gets `403` with `wrong_code`.
+- `POST /v1/pair` with `{"name", "access"}` pairs a new client at once, with no code, and only over the socket of the vault: only the user of the server can open it, the same user who could read every file of the server. The router of each listener knows its way as `Via`, which the host gives to `Server::router`. The same request over the network gets `403` with `wrong_code`. The clients `kessl` and `kessl-bridge` send it on their first request when they have no pairing.
+- `POST /v1/pair` answers while the server is locked, because a client pairs before it can unlock, and it causes no prompt.
+- `POST /v1/clients` adds the client with its pairing code, and the answer adds the field `code`. The code works once, until `expires`: ten minutes. A name has from 1 to 64 characters and no control character, or the request gets `400` with `invalid_name`. An access other than `full` or `sign` gets `400` with `bad_request`. The request also removes each pairing code that ended.
+- `GET /v1/clients` lists the paired clients and the clients whose pairing code still works, sorted by name, then by id.
+- `DELETE /v1/clients/{id}` removes a client, or the pairing code of a client that did not pair yet. The next request with its client token gets `401`. An id of no client gets `404` with `not_found`.
+- The three routes under `/v1/clients` need the access `full` and an unlocked server, as a request for an entry does.
 
 ### Entries
 
@@ -78,7 +95,7 @@ The function `service_key_access` names the requests of a service key by method 
 
 ### Service keys
 
-The owner makes a service key for an agent, so the agent uses the vault with no owner there. The three routes take the client token only, and they need an unlocked server.
+The owner makes a service key for an agent, so the agent uses the vault with no owner there. The three routes take a client with the access `full` only, and they need an unlocked server.
 
 - `POST /v1/service-keys` takes a name and an access: `read`, or `write`, which includes `read`. It answers with `{"id", "name", "access", "created", "key"}`. The `key` is the service key: a text that starts with `AGE-SECRET-KEY-PQ-1`. The server shows it in this one answer and keeps it in no file. A name that a service key already has gets `409` with `name_taken`. An access that is not `read` or `write` gets `400` with `bad_request`.
 - `GET /v1/service-keys` gives `{"id", "name", "access", "created"}` for each service key, the oldest first. The id is 32 lowercase hex characters.
@@ -98,7 +115,7 @@ A request with a service key does not use the unlocked state of the server:
 
 ## Locked server
 
-A request for an entry with a token, a request for the service keys, and a CTAP request need an unlocked server. While the server is locked, such a request makes the server ask its owner for the PIN with the prompt of its host. With the right PIN the server unlocks and answers the same request, so the client sees only a slower answer. The request gets `423` with the code `locked` in these cases:
+A request for an entry with a client token, a request for the clients or for the service keys, and a CTAP request need an unlocked server. While the server is locked, such a request makes the server ask its owner for the PIN with the prompt of its host. With the right PIN the server unlocks and answers the same request, so the client sees only a slower answer. The request gets `423` with the code `locked` in these cases:
 
 - The host gives no prompt, or the vault has no PIN.
 - The owner canceled the prompt, or the prompt did not show.
@@ -140,13 +157,15 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 | `400` | `invalid_length` | A derived key has more than 8160 bytes |
 | `400` | `invalid_recipe` | The generator cannot make the recipe |
 | `400` | `pin_needed` | The vault has a PIN, and the unlock gave none |
-| `401` | `unauthorized` | The request has no token that is good for it: no token, a wrong token, the bridge token on a request that needs the client token, a service key on a request that its access does not give, or a service key that the vault no longer has |
+| `400` | `invalid_name` | The name of a new client is empty, has more than 64 characters, or has a control character |
+| `401` | `unauthorized` | The request has no client token or service key that is good for it: none, a client token of no paired client, the access `sign` on a request that needs `full`, a service key on a request that its access does not give, or a service key that the vault no longer has |
 | `403` | `wrong_pin` | The PIN of the unlock is wrong |
-| `404` | `not_found` | The vault holds no such entry, the storage holds no such service key, or the API has no such route |
+| `403` | `wrong_code` | The pairing code is wrong, was used, or ended, or a request over the network pairs with no code |
+| `404` | `not_found` | The vault holds no such entry, the storage holds no such service key or client, or the API has no such route |
 | `405` | `method_not_allowed` | The route does not take this method |
 | `409` | `name_taken` | A service key already has this name |
 | `409` | `exists` | The vault already holds an entry with this id |
 | `409` | `changed` | Another writer changed the entry during the request |
 | `423` | `locked` | The server is locked, and no prompt unlocked it |
 | `500` | `unlock_failed` | The key protection failed, or the vault did not open |
-| `500` | `internal` | Every other error of the vault: the storage, the encryption, or a file that is not valid |
+| `500` | `internal` | Every other error of the vault or of the clients: the storage, the encryption, or a file that is not valid |

@@ -20,6 +20,13 @@ pub enum Error {
     #[error("the variable {variable} is no UTF-8 text")]
     NotText { variable: String },
 
+    /// No flag, no variable, and no config file gives a setting that has no default. The client
+    /// token then comes from the pairing of the client.
+    #[error(
+        "no flag, no variable, and no config file gives `{name}`, so the pairing gives the client token"
+    )]
+    NoValue { name: &'static str },
+
     /// The machine names no home folder, so a default folder has no place.
     #[error("HOME is not set")]
     NoHome,

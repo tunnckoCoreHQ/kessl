@@ -18,8 +18,6 @@ const DEFAULT_LOCK_AFTER: &str = "10m";
 const DEFAULT_PINENTRY: &str = "pinentry";
 
 const VAULT_FILE: &str = ".kessl";
-const CLIENT_TOKEN_FILE: &str = "client.token";
-const BRIDGE_TOKEN_FILE: &str = "bridge.token";
 
 /// The variables that name a home folder, which the default folders are under.
 const HOME_VARIABLES: [&str; 3] = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "HOME"];
@@ -160,8 +158,9 @@ impl Machine {
             (Setting::Listen, None) => Err(Error::OnlySocket),
             (Setting::LockAfter, None) => Ok(default(DEFAULT_LOCK_AFTER.to_owned())),
             (Setting::Pinentry, None) => Ok(default(DEFAULT_PINENTRY.to_owned())),
-            (Setting::ClientTokenFile, None) => self.in_dir(CLIENT_TOKEN_FILE).map(default),
-            (Setting::BridgeTokenFile, None) => self.in_dir(BRIDGE_TOKEN_FILE).map(default),
+            (Setting::ClientTokenFile | Setting::BridgeTokenFile, None) => Err(Error::NoValue {
+                name: setting.name(),
+            }),
         }
     }
 
@@ -205,13 +204,6 @@ impl Machine {
         Ok(PathBuf::from(runtime_folder)
             .join("kessl")
             .join(format!("{}.sock", self.vault.text)))
-    }
-
-    /// A file in the folder of the vault.
-    fn in_dir(&self, file: &str) -> Result<String, Error> {
-        let dir = self.dir.as_ref().ok_or(Error::NoHome)?;
-
-        Ok(Path::new(&dir.text).join(file).display().to_string())
     }
 }
 

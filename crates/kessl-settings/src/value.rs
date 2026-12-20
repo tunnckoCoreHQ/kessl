@@ -13,6 +13,8 @@ pub enum Source {
     Flag,
     Variable,
     File(PathBuf),
+    /// The pairing that a client keeps in this file. Only a client takes a value from it.
+    Pairing(PathBuf),
     Default,
 }
 
@@ -40,6 +42,7 @@ impl Value {
             Source::Flag => format!("the flag {}", self.setting.flag()),
             Source::Variable => format!("the variable {}", self.setting.variable()),
             Source::File(file) => format!("the file {}", file.display()),
+            Source::Pairing(file) => format!("the pairing {}", file.display()),
             Source::Default => "the default".to_owned(),
         }
     }

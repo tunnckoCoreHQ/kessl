@@ -64,19 +64,15 @@ The public text of a server key or of the recovery key. The vault keeps the list
 _Avoid_: Public key
 
 **Client token**:
-The secret that a client sends with each request, so the server knows the client. It is good for every request.
-_Avoid_: API key, password
-
-**Bridge token**:
-The secret that the bridge sends with each request in place of the client token. It is good only for the requests of a security key and for the state of the server, so it gives the secret of no entry.
-_Avoid_: Bridge key, scoped token
+The secret of one paired client, which it sends with each request so the server knows the client. The server keeps only its hash, and its access decides what it is good for.
+_Avoid_: API key, password, bridge token
 
 **Service key**:
 A key pair that the owner makes for one agent. It opens the vault for each request that sends it, with no owner there and also while the server is locked.
 _Avoid_: Agent token, API key, service token, service account
 
 **Access**:
-What a service key gives: `read`, or `write`, which includes `read`.
+What a paired client or a service key may ask a server. A client has `full`, which is every request, or `sign`, which is only the requests of a security key and the state of the server, so it gives the secret of no entry. A service key has `read`, or `write`, which includes `read`.
 _Avoid_: Scope, permission, role
 
 **Key protection**:
@@ -101,7 +97,19 @@ _Avoid_: PIN alone, client PIN
 The part that holds the vault, opens entries with its server key, and answers requests.
 
 **Client**:
-A part that asks a server. A client holds no slot and opens no entry.
+A part that asks a server, such as the client `kessl`, the bridge, or later a phone app or a browser extension. Every client pairs with a server once. A client holds no slot and opens no entry.
+
+**Pairing**:
+The one step in which a new client gets a name, an access, and a client token of its own from a server. A client on the machine of its server pairs itself over the socket, and a client on another machine pairs with a pairing code. After it, the client keeps the address of the server and its client token, and the owner can list the client and remove it.
+_Avoid_: Registration, enrollment, login
+
+**Pairing code**:
+The secret that lets one new client pair. The owner asks for it with the name and the access of the client. It works once, for ten minutes.
+_Avoid_: Invite, one-time password, OTP
+
+**Pairing URL**:
+The address of a server, then `#` and a pairing code, in one text. A terminal shows it as a QR code too, for a phone.
+_Avoid_: Invite link
 
 **Bridge**:
 The client that the computer sees as a security key. It passes each request of a browser to a server and returns the answer, or stays silent when the server gives none.
@@ -132,7 +140,7 @@ _Avoid_: Auto-lock, timeout
 ### Settings
 
 **Setting**:
-A value that tells a part where a thing is or how to run, such as the address that a server listens on. It comes from a flag, a variable, the config file, or its default. A secret is never a setting.
+A value that tells a part where a thing is or how to run, such as the address that a server listens on. It comes from a flag, a variable, the config file, or its default. For a client, its pairing gives the address of the server before the default. A secret is never a setting.
 _Avoid_: Option, preference, parameter
 
 **Config file**:

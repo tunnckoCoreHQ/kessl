@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Answer, Clock, KeyProtection, Prompt, Server, Via};
+use kessl_server::{Answer, ClientAccess, Clock, KeyProtection, Prompt, Server, Via};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -169,6 +169,14 @@ impl Client {
     }
 }
 
+/// Pairs a new client with this access, and gives its client token.
+async fn paired(server: &Server, access: ClientAccess) -> String {
+    let clients = server.clients();
+    let pairing_code = clients.pairing_code("test", access).await.unwrap();
+
+    clients.pair(&pairing_code.code).await.unwrap().token
+}
+
 /// One machine with a locked server.
 struct Machine {
     prompt: Arc<TestPrompt>,
@@ -193,7 +201,6 @@ impl Machine {
             clock.clone(),
             Some(prompt.clone()),
             made.sealed_server_key,
-            made.tokens.clone(),
             None,
         );
 
@@ -202,11 +209,11 @@ impl Machine {
             clock,
             client: Client {
                 router: server.router(Via::Socket),
-                token: made.tokens.client,
+                token: paired(&server, ClientAccess::Full).await,
             },
             bridge: Client {
                 router: server.router(Via::Socket),
-                token: made.tokens.bridge,
+                token: paired(&server, ClientAccess::Sign).await,
             },
         }
     }
@@ -256,7 +263,7 @@ async fn a_locked_server_asks_its_owner_for_the_pin_and_goes_on_with_the_same_re
 }
 
 #[tokio::test]
-async fn a_ctap_request_with_the_bridge_token_makes_a_locked_server_ask_too() {
+async fn a_ctap_request_of_a_client_with_the_access_sign_makes_a_locked_server_ask_too() {
     let machine = Machine::locked().await;
 
     machine.prompt.gives_the_pin(PIN);
@@ -268,6 +275,19 @@ async fn a_ctap_request_with_the_bridge_token_makes_a_locked_server_ask_too() {
 
     assert_eq!((status, answer[0]), (StatusCode::OK, 0x00));
     assert_eq!(machine.prompt.shown(), [false]);
+}
+
+#[tokio::test]
+async fn a_request_for_the_clients_makes_a_locked_server_ask_too() {
+    let machine = Machine::locked().await;
+
+    machine.prompt.gives_the_pin(PIN);
+    let (status, listed) = machine.client.json(Method::GET, "/v1/clients", None).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(machine.prompt.shown(), [false]);
+    assert!(!machine.client.is_locked().await);
 }
 
 #[tokio::test]
@@ -414,6 +434,7 @@ async fn a_request_that_needs_no_entry_or_has_no_good_token_causes_no_prompt() {
         token: "not-a-token".to_owned(),
     };
     let recipe = json!({"recipe": "uuid"});
+    let wrong_code = json!({"code": "0011223344556677"});
 
     let answers = [
         machine.client.json(Method::GET, "/v1/status", None).await,
@@ -426,12 +447,19 @@ async fn a_request_that_needs_no_entry_or_has_no_good_token_causes_no_prompt() {
         machine.client.json(Method::GET, "/v1/nothing", None).await,
         machine.bridge.json(Method::GET, "/v1/status", None).await,
         machine.bridge.json(Method::GET, "/v1/entries", None).await,
+        machine.bridge.json(Method::GET, "/v1/clients", None).await,
+        stranger
+            .json(Method::POST, "/v1/pair", Some(wrong_code))
+            .await,
         stranger.json(Method::GET, "/v1/entries", None).await,
         stranger.json(Method::POST, "/v1/ctap", None).await,
     ];
 
     let statuses: Vec<u16> = answers.iter().map(|(status, _)| status.as_u16()).collect();
-    assert_eq!(statuses, [200, 204, 400, 200, 404, 200, 401, 401, 401]);
+    assert_eq!(
+        statuses,
+        [200, 204, 400, 200, 404, 200, 401, 401, 403, 401, 401]
+    );
     assert!(machine.prompt.shown().is_empty());
     assert!(machine.client.is_locked().await);
 }

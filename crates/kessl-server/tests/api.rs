@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Clock, Error, KeyProtection, Opener, Server, Tokens, Via};
+use kessl_server::{ClientAccess, Clients, Clock, Error, KeyProtection, Opener, Server, Via};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -60,11 +60,12 @@ impl Clock for TestClock {
     }
 }
 
-/// One machine: a storage, a clock, and what `init` leaves for the server.
+/// One machine: a storage, a clock, what `init` leaves for the server, and the client token of a
+/// client with the access `full`.
 struct Machine {
     storage: Storage,
     sealed_server_key: Vec<u8>,
-    tokens: Tokens,
+    token: String,
     clock: Arc<TestClock>,
 }
 
@@ -79,12 +80,20 @@ impl Machine {
         let made = kessl_server::init(storage.clone(), &Plain, pin)
             .await
             .unwrap();
+        let clock = Arc::new(TestClock(AtomicU64::new(NOW * 1000)));
+
+        let clients = Clients::new(storage.clone(), clock.clone());
+        let pairing_code = clients
+            .pairing_code("test", ClientAccess::Full)
+            .await
+            .unwrap();
+        let token = clients.pair(&pairing_code.code).await.unwrap().token;
 
         Self {
             storage,
             sealed_server_key: made.sealed_server_key,
-            tokens: made.tokens,
-            clock: Arc::new(TestClock(AtomicU64::new(NOW * 1000))),
+            token,
+            clock,
         }
     }
 
@@ -96,12 +105,11 @@ impl Machine {
             self.clock.clone(),
             None,
             self.sealed_server_key.clone(),
-            self.tokens.clone(),
             idle_time,
         );
         let client = Client {
             router: server.router(Via::Socket),
-            token: Some(self.tokens.client.clone()),
+            token: Some(self.token.clone()),
         };
 
         (server, client)
@@ -214,71 +222,6 @@ async fn a_request_without_the_client_token_gets_401() {
         let (status, _) = client.json(method.clone(), path, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
     }
-}
-
-#[tokio::test]
-async fn the_bridge_token_is_good_for_a_ctap_request_and_a_status_request_only() {
-    let machine = Machine::init().await;
-    let client = machine.run().await;
-    let secret = json!({"kind": "note", "text": "a note"});
-    let note = json!({"site": "example.com", "name": "todo", "secret": secret});
-    let (_, entry) = client.post("/v1/entries", note).await;
-    let of_entry = format!("/v1/entries/example.com/{}", entry["id"].as_str().unwrap());
-    let code = format!("{of_entry}/code");
-    let derive = format!("{of_entry}/derive");
-
-    assert_ne!(machine.tokens.bridge, machine.tokens.client);
-    let bridge = Client {
-        router: client.router.clone(),
-        token: Some(machine.tokens.bridge.clone()),
-    };
-
-    assert_eq!(
-        bridge.get("/v1/status").await,
-        (StatusCode::OK, json!({"locked": false}))
-    );
-    let (status, answer) = bridge
-        .send(
-            Method::POST,
-            "/v1/ctap",
-            "application/octet-stream",
-            Body::from(vec![browser::GET_INFO]),
-        )
-        .await;
-    assert_eq!((status, answer[0]), (StatusCode::OK, 0x00));
-
-    for (method, path) in [
-        (Method::POST, "/v1/lock"),
-        (Method::POST, "/v1/unlock"),
-        (Method::GET, "/v1/entries"),
-        (Method::GET, "/v1/entries?site=example.com"),
-        (Method::POST, "/v1/entries"),
-        (Method::GET, of_entry.as_str()),
-        (Method::PUT, of_entry.as_str()),
-        (Method::DELETE, of_entry.as_str()),
-        (Method::POST, code.as_str()),
-        (Method::POST, derive.as_str()),
-        (Method::POST, "/v1/generate"),
-        (Method::GET, "/v1/ctap"),
-        (Method::POST, "/v1/status"),
-        (Method::GET, "/v1/nothing"),
-    ] {
-        let (status, body) = bridge.json(method.clone(), path, None).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
-        assert_eq!(body["error"], "unauthorized", "{method} {path}");
-    }
-
-    assert_eq!(
-        client.get("/v1/status").await,
-        (StatusCode::OK, json!({"locked": false})),
-        "the bridge token locks no server"
-    );
-    let (status, kept) = client.get(&of_entry).await;
-    assert_eq!(
-        (status, &kept["secret"]["text"]),
-        (StatusCode::OK, &json!("a note")),
-        "a refused request changes no entry"
-    );
 }
 
 #[tokio::test]
@@ -1299,7 +1242,7 @@ async fn a_second_server_serves_the_vault_after_the_first_gives_its_server_key_a
     let second = Machine {
         storage: first.storage.clone(),
         sealed_server_key: joined.sealed_server_key,
-        tokens: joined.tokens,
+        token: first.token.clone(),
         clock: first.clock.clone(),
     };
     let (no_slot, _) = second.server(None);
@@ -1340,7 +1283,7 @@ async fn a_second_server_serves_the_vault_after_the_first_gives_its_server_key_a
 }
 
 #[tokio::test]
-async fn a_second_server_has_a_server_key_and_tokens_of_its_own() {
+async fn a_second_server_has_a_server_key_of_its_own() {
     let first = Machine::init().await;
     let joined = kessl_server::join(&Plain, Some("1234")).unwrap();
 
@@ -1356,9 +1299,6 @@ async fn a_second_server_has_a_server_key_and_tokens_of_its_own() {
 
     let first_key = kessl_server::open_server_key(&Plain, &first.sealed_server_key, None).unwrap();
     assert_ne!(server_key.to_text(), first_key.to_text());
-    assert_ne!(joined.tokens.client, first.tokens.client);
-    assert_ne!(joined.tokens.bridge, first.tokens.bridge);
-    assert_ne!(joined.tokens.client, joined.tokens.bridge);
 }
 
 /// A protection that cannot seal, as a machine with no TPM.
@@ -1388,11 +1328,18 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
     let made = kessl_server::init(storage.clone(), &Plain, None)
         .await
         .unwrap();
+    let clock = Arc::new(TestClock(AtomicU64::new(NOW * 1000)));
+    let clients = Clients::new(storage.clone(), clock.clone());
+    let pairing_code = clients
+        .pairing_code("test", ClientAccess::Full)
+        .await
+        .unwrap();
+    let token = clients.pair(&pairing_code.code).await.unwrap().token;
     let old = Machine {
         storage: storage.clone(),
         sealed_server_key: made.sealed_server_key,
-        tokens: made.tokens,
-        clock: Arc::new(TestClock(AtomicU64::new(NOW * 1000))),
+        token,
+        clock,
     };
     let note = json!({"site": "example.com", "name": "todo", "secret": {"kind": "note", "text": "a note"}});
     let (_, entry) = old.run().await.post("/v1/entries", note).await;
@@ -1415,12 +1362,11 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
             .await
             .unwrap();
 
-    assert_ne!(recovered.tokens.client, old.tokens.client);
-    assert_ne!(recovered.tokens.bridge, old.tokens.bridge);
     let recovered = Machine {
         storage: storage.clone(),
         sealed_server_key: recovered.sealed_server_key,
-        tokens: recovered.tokens,
+        // The paired clients stay, because the storage keeps them.
+        token: old.token.clone(),
         clock: old.clock.clone(),
     };
     let (server, client) = recovered.server(None);
@@ -1441,7 +1387,7 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
     let rotated = Machine {
         storage: recovered.storage.clone(),
         sealed_server_key: rotated.sealed_server_key,
-        tokens: rotated.tokens,
+        token: old.token.clone(),
         clock: recovered.clock.clone(),
     };
     assert_eq!(

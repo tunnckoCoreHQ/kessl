@@ -88,6 +88,14 @@ fn serve(mut command: Command, runtime: &Path, vault: &str) -> Running {
     running
 }
 
+/// Pairs a new client with a running server over the socket of its vault, as a client on this
+/// machine does on its first request, and gives its client token.
+fn pair(server: &Running, access: &str) -> String {
+    kessl_client::pair_here(&server.address, "test", access, Duration::from_secs(10))
+        .unwrap()
+        .token
+}
+
 fn run(folder: &Path, dir: &Path, store: &str) -> Running {
     let mut command = Command::new(BINARY);
     command
@@ -126,8 +134,6 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     );
     assert!(folder.path().join("data/vault/meta.age").is_file());
     assert!(dir.join("server.key").is_file());
-    let token = fs::read_to_string(dir.join("client.token")).unwrap();
-    let authorization = format!("Bearer {token}");
 
     let again = Command::new(BINARY)
         .args(["init", "--dir"])
@@ -142,6 +148,7 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     );
 
     let server = run(folder.path(), &dir, &store);
+    let authorization = format!("Bearer {}", pair(&server, "full"));
     let status = server
         .get("/v1/status")
         .header("Authorization", &authorization)
@@ -293,12 +300,11 @@ fn two_vault_names_get_separate_folders_keys_tokens_and_entries() {
         fs::read(default_dir.join("server.key")).unwrap(),
         fs::read(work_dir.join("server.key")).unwrap()
     );
-    let default_token = fs::read_to_string(default_dir.join("client.token")).unwrap();
-    let work_token = fs::read_to_string(work_dir.join("client.token")).unwrap();
-    assert_ne!(default_token, work_token);
 
     let default = home.run("default", &[]);
     let work = home.run("work", &[]);
+    let default_token = pair(&default, "full");
+    let work_token = pair(&work, "full");
     let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
     let created = work
         .post("/v1/entries")
@@ -319,53 +325,154 @@ fn two_vault_names_get_separate_folders_keys_tokens_and_entries() {
     assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
 }
 
-#[test]
-fn init_writes_a_bridge_token_that_run_takes_for_the_status_and_for_no_entry() {
-    let home = Home::new();
-    home.init(&[]);
-    let dir = home.config().join("kessl/default");
-    let bridge_token = fs::read_to_string(dir.join("bridge.token")).unwrap();
-    let client_token = fs::read_to_string(dir.join("client.token")).unwrap();
-    let mode = fs::metadata(dir.join("bridge.token"))
-        .unwrap()
-        .permissions();
-    assert_eq!(mode.mode() & 0o777, 0o600);
-    assert_eq!(bridge_token.len(), 64, "{bridge_token}");
-    assert_ne!(bridge_token, client_token);
+/// The lines that the command `clients` prints for the vault of this home, each one split at the
+/// tabs.
+fn listed_clients(home: &Home) -> Vec<Vec<String>> {
+    let listed = home.command("clients").output().unwrap();
+    assert!(listed.status.success(), "{}", error_of(&listed));
 
-    let server = home.run("default", &[]);
-    let status = server
-        .get("/v1/status")
-        .header("Authorization", format!("Bearer {bridge_token}"))
-        .call()
+    String::from_utf8(listed.stdout)
         .unwrap()
-        .body_mut()
-        .read_to_string()
-        .unwrap();
-    assert_eq!(status, r#"{"locked":false}"#);
-    let refused = server
-        .get("/v1/entries")
-        .header("Authorization", format!("Bearer {bridge_token}"))
-        .call();
-    assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
-    assert_eq!(entries_of_example_com(&server, &client_token), "[]");
+        .lines()
+        .map(|line| line.split('\t').map(str::to_owned).collect())
+        .collect()
 }
 
 #[test]
-fn init_makes_no_vault_in_a_folder_that_holds_a_bridge_token() {
+fn the_owner_at_the_binary_adds_lists_and_removes_a_client_of_a_running_server() {
     let home = Home::new();
-    let only_a_bridge_token = home.folder.path().join("own");
-    fs::create_dir(&only_a_bridge_token).unwrap();
-    fs::write(only_a_bridge_token.join("bridge.token"), "kept").unwrap();
-    let init = home
-        .command("init")
-        .arg("--dir")
-        .arg(&only_a_bridge_token)
+    home.init(&[]);
+    let files: Vec<_> = fs::read_dir(home.config().join("kessl/default"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(files, ["server.key"], "init writes no token file");
+
+    let tcp_address = free_address();
+    let server = home.run("default", &["--listen", &tcp_address]);
+    let added = home
+        .command("clients")
+        .args(["add", "phone", "--access", "sign", "--listen", &tcp_address])
         .output()
         .unwrap();
+    assert!(added.status.success(), "{}", error_of(&added));
+    let url = String::from_utf8(added.stdout).unwrap();
+    assert!(url.starts_with(&format!("http://{tcp_address}/#")), "{url}");
+    let sign_token = kessl_client::pair(&url, Duration::from_secs(10))
+        .unwrap()
+        .token;
+    let full_token = pair(&server, "full");
 
-    assert!(!init.status.success(), "init keeps a bridge token");
-    assert!(!only_a_bridge_token.join("server.key").exists());
+    assert_eq!(status_of(&server, &sign_token), r#"{"locked":false}"#);
+    let refused = server
+        .get("/v1/entries")
+        .header("Authorization", format!("Bearer {sign_token}"))
+        .call();
+    assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
+    assert_eq!(entries_of_example_com(&server, &full_token), "[]");
+    let rows: Vec<Vec<String>> = listed_clients(&home)
+        .into_iter()
+        .map(|client| client[1..].to_vec())
+        .collect();
+    assert_eq!(
+        rows,
+        [["phone", "sign", "paired"], ["test", "full", "paired"]]
+    );
+
+    let removed = home
+        .command("clients")
+        .args(["rm", "phone"])
+        .output()
+        .unwrap();
+    assert!(removed.status.success(), "{}", error_of(&removed));
+    let refused = server
+        .get("/v1/status")
+        .header("Authorization", format!("Bearer {sign_token}"))
+        .call();
+    assert!(
+        matches!(refused, Err(ureq::Error::StatusCode(401))),
+        "a removed client stops working at once"
+    );
+    assert_eq!(status_of(&server, &full_token), r#"{"locked":false}"#);
+    let gone = home
+        .command("clients")
+        .args(["rm", "phone"])
+        .output()
+        .unwrap();
+    assert!(!gone.status.success());
+    assert_eq!(listed_clients(&home).len(), 1);
+}
+
+#[test]
+fn clients_add_needs_an_address_that_a_client_of_another_machine_reaches() {
+    let home = Home::new();
+    home.init(&[]);
+
+    let no_address = home
+        .command("clients")
+        .args(["add", "phone", "--access", "full"])
+        .output()
+        .unwrap();
+    let reason = error_of(&no_address);
+    assert!(!no_address.status.success());
+    assert!(reason.contains("`--address`"), "{reason}");
+
+    let added = home
+        .command("clients")
+        .args([
+            "add",
+            "phone",
+            "--access",
+            "full",
+            "--address",
+            "https://vault.example.com/kessl/",
+        ])
+        .output()
+        .unwrap();
+    let url = String::from_utf8(added.stdout).unwrap();
+    let code = url
+        .trim()
+        .strip_prefix("https://vault.example.com/kessl/#")
+        .unwrap();
+    assert_eq!(code.len(), 48, "{url}");
+    let rows: Vec<Vec<String>> = listed_clients(&home)
+        .into_iter()
+        .map(|client| client[1..].to_vec())
+        .collect();
+    assert_eq!(rows, [["phone", "full", "waiting"]]);
+
+    for access in [&["--access", "admin"][..], &[]] {
+        let refused = home
+            .command("clients")
+            .args(["add", "watch", "--address", "http://127.0.0.1:9"])
+            .args(access)
+            .output()
+            .unwrap();
+        assert!(!refused.status.success(), "{access:?}");
+    }
+    assert_eq!(listed_clients(&home).len(), 1);
+}
+
+#[test]
+fn clients_of_a_folder_with_no_vault_stops_and_makes_no_file() {
+    let home = Home::new();
+
+    for command in [
+        &["clients"][..],
+        &["clients", "add", "phone", "--access", "full"],
+    ] {
+        let stopped = home
+            .command(command[0])
+            .args(&command[1..])
+            .output()
+            .unwrap();
+
+        let reason = error_of(&stopped);
+        assert!(!stopped.status.success(), "{command:?}");
+        assert!(reason.contains("holds no vault"), "{command:?}: {reason}");
+        assert_eq!(stopped.stdout, b"", "{command:?}");
+    }
+    assert!(!home.config().exists());
     assert!(!home.data().exists());
 }
 
@@ -445,9 +552,8 @@ fn run_listens_on_the_socket_of_its_vault_in_a_folder_that_only_its_user_can_ope
     let mode = fs::metadata(&folder).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700, "{mode:o}");
 
-    let default_token =
-        fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
-    let work_token = fs::read_to_string(dir.join("client.token")).unwrap();
+    let default_token = pair(&default, "full");
+    let work_token = pair(&work, "full");
     assert_eq!(status_of(&work, &work_token), r#"{"locked":false}"#);
     assert_eq!(status_of(&default, &default_token), r#"{"locked":false}"#);
     let refused = default
@@ -489,9 +595,9 @@ fn tcp_listeners_of(process: &Child) -> usize {
 fn run_listens_on_a_tcp_address_only_with_the_flag_listen() {
     let home = Home::new();
     home.init(&[]);
-    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
 
     let on_the_socket = home.run("default", &[]);
+    let token = pair(&on_the_socket, "full");
     assert_eq!(status_of(&on_the_socket, &token), r#"{"locked":false}"#);
     assert_eq!(tcp_listeners_of(&on_the_socket.process), 0);
     drop(on_the_socket);
@@ -523,8 +629,8 @@ fn run_listens_on_a_tcp_address_only_with_the_flag_listen() {
 fn a_second_server_of_a_vault_stops_and_a_server_after_a_kill_takes_the_socket() {
     let home = Home::new();
     home.init(&[]);
-    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
     let first = home.run("default", &[]);
+    let token = pair(&first, "full");
 
     let second = home.command("run").output().unwrap();
     let reason = String::from_utf8_lossy(&second.stderr);
@@ -576,7 +682,7 @@ fn a_data_home_with_the_marks_of_a_url_in_its_name_holds_each_vault_in_its_own_f
     }
 
     let server = home.run("default", &[]);
-    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let token = pair(&server, "full");
     let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
     let created = server
         .post("/v1/entries")
@@ -607,7 +713,7 @@ fn run_with_no_vault_makes_one_and_listens_unlocked_and_a_later_run_starts_locke
         "{recovery_key}"
     );
     assert!(home.data().join("kessl/default/vault/meta.age").is_file());
-    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let token = pair(&first, "full");
     assert_eq!(status_of(&first, &token), r#"{"locked":false}"#);
     drop(first);
 
@@ -681,7 +787,7 @@ fn a_wrong_pin_in_the_variable_stops_run() {
 fn run_takes_the_idle_time_from_the_flag_then_the_variable_then_ten_minutes() {
     let home = Home::new();
     home.init(&[]);
-    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let mut token = None;
     let never: &[&str] = &["--lock-after", "never"];
     let half_an_hour: &[&str] = &["--lock-after", "30m"];
 
@@ -699,8 +805,11 @@ fn run_takes_the_idle_time_from_the_flag_then_the_variable_then_ten_minutes() {
             command.env("KESSL_LOCK_AFTER", variable);
         }
         let server = serve(command, &home.runtime(), "default");
+        // The storage keeps the clients, so the client that paired with the first server is a
+        // client of each later one.
+        let token = token.get_or_insert_with(|| pair(&server, "full"));
 
-        let status: Value = serde_json::from_str(&status_of(&server, &token)).unwrap();
+        let status: Value = serde_json::from_str(&status_of(&server, token)).unwrap();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let time_left = status["locks_at"]
             .as_u64()
@@ -756,10 +865,10 @@ fn run_refuses_an_idle_time_that_it_cannot_read_and_makes_no_vault() {
 fn run_locks_an_idle_server_with_its_timer_when_no_request_comes() {
     let home = Home::new();
     home.init(&[]);
-    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
     let mut command = home.command("run");
     command.args(["--lock-after", "1s"]).stderr(Stdio::piped());
     let mut server = serve(command, &home.runtime(), "default");
+    let token = pair(&server, "full");
 
     let notes = BufReader::new(server.process.stderr.take().unwrap());
     let (send, notes_of_server) = mpsc::channel();
@@ -817,10 +926,13 @@ fn join_makes_the_files_of_a_second_server_and_no_vault() {
     );
     assert!(recipient.starts_with("age1pq1"), "{recipient}");
     assert!(recipient.ends_with('\n'), "{recipient}");
-    for file in ["server.key", "client.token", "bridge.token"] {
-        let mode = fs::metadata(dir.join(file)).unwrap().permissions();
-        assert_eq!(mode.mode() & 0o777, 0o600, "{file}");
-    }
+    let files: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(files, ["server.key"], "join writes no token file");
+    let mode = fs::metadata(dir.join("server.key")).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o777, 0o600);
     assert!(!home.data().exists(), "join makes no vault");
 
     let again = home
@@ -839,8 +951,8 @@ fn a_second_server_serves_the_vault_of_the_first_after_add_server() {
     let home = Home::new();
     home.init(&[]);
     let store = format!("file://{}", home.data().join("kessl/default").display());
-    let first_token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
     let first = home.run("default", &[]);
+    let first_token = pair(&first, "full");
     add_note(&first, &first_token, "before");
 
     let join = home
@@ -867,11 +979,11 @@ fn a_second_server_serves_the_vault_of_the_first_after_add_server() {
     add_note(&first, &first_token, "after");
 
     let second = home.run("second", &["--store", &store]);
-    let second_token = fs::read_to_string(home.config().join("kessl/second/client.token")).unwrap();
-    let entries = entries_of_example_com(&second, &second_token);
+    // The two servers keep their clients in the storage that they share, so a client of one is
+    // a client of the other.
+    let entries = entries_of_example_com(&second, &first_token);
     assert!(entries.contains(r#""name":"before""#), "{entries}");
     assert!(entries.contains(r#""name":"after""#), "{entries}");
-    assert_ne!(second_token, first_token);
 }
 
 #[test]
@@ -1024,17 +1136,13 @@ fn every_entry(server: &Running, client_token: &str) -> (u16, String) {
     (status, answer.body_mut().read_to_string().unwrap())
 }
 
-fn client_token_of(home: &Home) -> String {
-    fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap()
-}
-
 #[test]
 fn a_locked_server_asks_for_the_pin_with_the_pinentry_program_and_answers_the_same_request() {
     let home = Home::new();
     home.init(&[]);
-    let token = client_token_of(&home);
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
+    let token = pair(&server, "full");
     assert_eq!(status_of(&server, &token), r#"{"locked":true}"#);
 
     pinentry.answers(1, "D 4321\nOK\n");
@@ -1071,9 +1179,9 @@ fn a_pin_with_a_percent_sign_comes_whole_from_the_pinentry_program() {
         .output()
         .unwrap();
     assert!(init.status.success());
-    let token = client_token_of(&home);
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
+    let token = pair(&server, "full");
 
     // The data of a long answer comes in more than one line, and a `%` comes as `%25`.
     pinentry.answers(1, "# a comment\nD 50%25\nD  of 4\nOK\n");
@@ -1086,9 +1194,9 @@ fn a_pin_with_a_percent_sign_comes_whole_from_the_pinentry_program() {
 fn a_prompt_that_the_owner_cancels_gives_423_and_no_second_prompt_at_once() {
     let home = Home::new();
     home.init(&[]);
-    let token = client_token_of(&home);
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
+    let token = pair(&server, "full");
 
     pinentry.answers(1, "ERR 83886179 Operation cancelled <Pinentry>\n");
     let canceled = every_entry(&server, &token);
@@ -1109,8 +1217,8 @@ fn a_prompt_that_the_owner_cancels_gives_423_and_no_second_prompt_at_once() {
 fn with_no_pinentry_program_run_says_so_once_and_a_locked_server_answers_423() {
     let home = Home::new();
     home.init(&[]);
-    let token = client_token_of(&home);
     let server = run_locked(&home, Path::new("no-such-pinentry"));
+    let token = pair(&server, "full");
 
     for _ in 0..2 {
         let (status, body) = every_entry(&server, &token);
@@ -1131,9 +1239,9 @@ fn with_no_pinentry_program_run_says_so_once_and_a_locked_server_answers_423() {
 fn a_client_that_gives_up_takes_the_pinentry_program_away() {
     let home = Home::new();
     home.init(&[]);
-    let token = client_token_of(&home);
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
+    let token = pair(&server, "full");
 
     let gave_up = server
         .get("/v1/entries")
@@ -1221,7 +1329,7 @@ fn init_and_run_take_the_folder_from_the_variable_and_the_storage_from_its_confi
     let mut command = home.command("run");
     command.env("KESSL_DIR", &own);
     let server = serve(command, &home.runtime(), "default");
-    let client_token = fs::read_to_string(own.join("client.token")).unwrap();
+    let client_token = pair(&server, "full");
     assert_eq!(status_of(&server, &client_token), r#"{"locked":false}"#);
 }
 
@@ -1361,9 +1469,10 @@ fn run_with_pin(home: &Home, dir: &Path, pin: &str) -> Running {
 fn recover_makes_a_vault_usable_in_a_folder_with_no_server_key() {
     let home = Home::new();
     let recovery_key = home.init(&[]);
-    let old_dir = home.config().join("kessl/default");
-    let old_token = fs::read_to_string(old_dir.join("client.token")).unwrap();
-    add_note(&home.run("default", &[]), &old_token, "alice");
+    let old_server = home.run("default", &[]);
+    let token = pair(&old_server, "full");
+    add_note(&old_server, &token, "alice");
+    drop(old_server);
     let new_dir = home.folder.path().join("new/machine");
 
     let recover = run_with_input(
@@ -1378,11 +1487,8 @@ fn recover_makes_a_vault_usable_in_a_folder_with_no_server_key() {
     let recipient = String::from_utf8(recover.stdout).unwrap();
     assert!(recipient.starts_with("age1pq1"), "{recipient}");
     assert_eq!(mode_of(&new_dir), 0o700);
-    for file in ["server.key", "client.token", "bridge.token"] {
-        assert_eq!(mode_of(&new_dir.join(file)), 0o600, "{file}");
-    }
-    let new_token = fs::read_to_string(new_dir.join("client.token")).unwrap();
-    assert_ne!(new_token, old_token);
+    assert_eq!(mode_of(&new_dir.join("server.key")), 0o600);
+    assert!(!new_dir.join("client.token").exists());
 
     let with_the_old_pin = run_with_input(home.command("run").arg("--dir").arg(&new_dir), "");
     assert!(
@@ -1396,44 +1502,35 @@ fn recover_makes_a_vault_usable_in_a_folder_with_no_server_key() {
         "{}",
         error_of(&with_the_old_key)
     );
-    let entries = entries_of_example_com(&run_with_pin(&home, &new_dir, "a new pin"), &new_token);
+    // The paired clients stay, because the storage keeps them.
+    let entries = entries_of_example_com(&run_with_pin(&home, &new_dir, "a new pin"), &token);
     assert!(entries.contains(r#""name":"alice""#), "{entries}");
 }
 
 #[test]
-fn rotate_replaces_the_server_key_and_both_tokens_and_the_old_ones_open_nothing() {
+fn rotate_replaces_the_server_key_and_the_old_one_opens_nothing_and_the_clients_stay() {
     let home = Home::new();
     home.init(&[]);
     let dir = home.config().join("kessl/default");
-    let files = ["server.key", "client.token", "bridge.token"];
-    let old = files.map(|file| fs::read(dir.join(file)).unwrap());
-    let old_tokens = [&old[1], &old[2]].map(|token| String::from_utf8_lossy(token).into_owned());
-    add_note(&home.run("default", &[]), &old_tokens[0], "alice");
+    let old_server_key = fs::read(dir.join("server.key")).unwrap();
+    let old_server = home.run("default", &[]);
+    let token = pair(&old_server, "full");
+    add_note(&old_server, &token, "alice");
+    drop(old_server);
 
     let rotate = run_with_input(home.command("rotate").env("KESSL_NEW_PIN", "a new pin"), "");
 
     assert!(rotate.status.success(), "{}", error_of(&rotate));
     assert!(rotate.stdout.starts_with(b"age1pq1"));
-    let new = files.map(|file| fs::read(dir.join(file)).unwrap());
-    for (number, file) in files.iter().enumerate() {
-        assert_ne!(new[number], old[number], "{file}");
-        assert!(!dir.join(format!("{file}.new")).exists(), "{file}");
-    }
+    assert_ne!(fs::read(dir.join("server.key")).unwrap(), old_server_key);
+    assert!(!dir.join("server.key.new").exists());
 
     let server = run_with_pin(&home, &dir, "a new pin");
-    let new_token = String::from_utf8_lossy(&new[1]);
-    let entries = entries_of_example_com(&server, &new_token);
+    let entries = entries_of_example_com(&server, &token);
     assert!(entries.contains(r#""name":"alice""#), "{entries}");
-    for old_token in &old_tokens {
-        let refused = server
-            .get("/v1/status")
-            .header("Authorization", format!("Bearer {old_token}"))
-            .call();
-        assert!(matches!(refused, Err(ureq::Error::StatusCode(401))));
-    }
     drop(server);
 
-    fs::write(dir.join("server.key"), &old[0]).unwrap();
+    fs::write(dir.join("server.key"), &old_server_key).unwrap();
     let with_the_old_key = run_with_input(&mut home.command("run"), "");
     assert!(
         error_of(&with_the_old_key).contains("no slot"),
@@ -1478,11 +1575,12 @@ fn rotate_and_recover_keep_the_slot_of_a_second_server() {
     );
     assert!(recover.status.success(), "{}", error_of(&recover));
 
-    let first_token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
-    let second_token = fs::read_to_string(home.config().join("kessl/second/client.token")).unwrap();
-    add_note(&home.run("default", &[]), &first_token, "alice");
+    let first = home.run("default", &[]);
+    let token = pair(&first, "full");
+    add_note(&first, &token, "alice");
+    drop(first);
     let second = home.run("second", &["--store", &store]);
-    let entries = entries_of_example_com(&second, &second_token);
+    let entries = entries_of_example_com(&second, &token);
     assert!(entries.contains(r#""name":"alice""#), "{entries}");
 }
 
@@ -1493,8 +1591,6 @@ fn recover_changes_nothing_without_the_recovery_key_and_a_new_pin() {
     let other_key = home.init(&["--vault", "other"]);
     let files = [
         home.config().join("kessl/default/server.key"),
-        home.config().join("kessl/default/client.token"),
-        home.config().join("kessl/default/bridge.token"),
         home.data().join("kessl/default/vault/meta.age"),
     ];
     let before = files.clone().map(|file| fs::read(file).unwrap());
@@ -1543,8 +1639,8 @@ fn pin_changes_the_pin_of_the_vault_and_keeps_the_server_key() {
     assert!(opened_with(PIN).is_err());
     assert_eq!(mode_of(&file), 0o600);
     assert!(!dir.join("server.key.new").exists());
-    let token = fs::read_to_string(dir.join("client.token")).unwrap();
     let server = run_with_pin(&home, &dir, "a second pin");
+    let token = pair(&server, "full");
     assert_eq!(status_of(&server, &token), r#"{"locked":false}"#);
 }
 
@@ -1589,7 +1685,6 @@ fn two_servers_on_two_storages_see_the_entries_of_each_other_after_a_copy() {
     let home = Home::new();
     home.init(&[]);
     let other_store = format!("file://{}", home.folder.path().join("other").display());
-    let first_token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
     let join = home
         .command("join")
         .args(["--vault", "second"])
@@ -1599,6 +1694,7 @@ fn two_servers_on_two_storages_see_the_entries_of_each_other_after_a_copy() {
     let added = home.command("add-server").arg(&recipient).output().unwrap();
     assert!(added.status.success());
     let first = home.run("default", &[]);
+    let first_token = pair(&first, "full");
     add_note(&first, &first_token, "of the first");
 
     let copy = || {
@@ -1610,7 +1706,8 @@ fn two_servers_on_two_storages_see_the_entries_of_each_other_after_a_copy() {
     };
     let first_copy = copy();
     let second = home.run("second", &["--store", &other_store]);
-    let second_token = fs::read_to_string(home.config().join("kessl/second/client.token")).unwrap();
+    // A copy takes the files of the vault and no client, so each storage has its own clients.
+    let second_token = pair(&second, "full");
     let of_second = entries_of_example_com(&second, &second_token);
     add_note(&second, &second_token, "of the second");
     let second_copy = copy();
