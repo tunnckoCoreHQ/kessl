@@ -24,13 +24,14 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kessl_core::api::{
-    self, ClientAccess, Derivation, DerivedKey, ErrorCode, Generated, ListedEntry, MadeServiceKey,
-    NewClient, NewEntry, NewServiceKey, NextCode, PairingCode, Replacement, ShownEntry,
-    ShownSecret, Status, Unlock,
+    self, Derivation, DerivedKey, ErrorCode, Generated, ListedEntry, MadeServiceKey, NewClient,
+    NewEntry, NewServiceKey, NextCode, Replacement, ShownEntry, ShownSecret, Status, Unlock,
 };
 use kessl_core::client::{Address, Client, Connection, Pairing};
 use kessl_core::settings::{Environment, Machine, Program, Setting, Source};
-use kessl_core::vault::{Algorithm, CharacterSet, Recipe, Secret, ServiceKey};
+use kessl_core::vault::{
+    self, Algorithm, CharacterSet, ClientAccess, PairingCode, Recipe, Secret, ServiceKey,
+};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use qrcode::render::unicode::Dense1x2;
 use serde_json::{Value, json};
@@ -554,7 +555,7 @@ fn pair(url: &str, settings: &Machine) -> Result<Answer, Failure> {
 }
 
 fn list_clients(server: &Connection) -> Result<Answer, Failure> {
-    let clients: Vec<api::Client> = server.get("/v1/clients")?;
+    let clients: Vec<vault::Client> = server.get("/v1/clients")?;
 
     let lines: Vec<String> = clients
         .iter()
@@ -627,14 +628,14 @@ fn remove_client(server: &Connection, name: &str) -> Result<Answer, Failure> {
 }
 
 /// The client with this id, or the one client with this name.
-fn find_client(server: &Connection, text: &str) -> Result<api::Client, Failure> {
-    let clients: Vec<api::Client> = server.get("/v1/clients")?;
+fn find_client(server: &Connection, text: &str) -> Result<vault::Client, Failure> {
+    let clients: Vec<vault::Client> = server.get("/v1/clients")?;
 
     if let Some(client) = clients.iter().find(|client| client.id == text) {
         return Ok(client.clone());
     }
 
-    let named: Vec<&api::Client> = clients
+    let named: Vec<&vault::Client> = clients
         .iter()
         .filter(|client| client.name == text)
         .collect();

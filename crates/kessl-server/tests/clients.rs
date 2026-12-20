@@ -1,15 +1,16 @@
-//! The paired clients of a server, through the router in process: the pairing codes, the client
-//! tokens, the two accesses, and what a locked server does.
+//! The paired clients of a server, through the router in process: the access of a client token,
+//! the routes of the clients, and what a locked server does. The tests of the pairing itself are
+//! in `kessl-core`.
 
 mod common;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
-use common::{Client, GET_INFO, NOW, PIN, Plain, TestHost, is_hex};
+use common::{Client, GET_INFO, NOW, PIN, Plain, TestHost};
 use futures_util::TryStreamExt;
-use kessl_core::vault::{Error as VaultError, UnsealedServerKey};
-use kessl_server::{ClientAccess, Error, FirstClient, Via};
+use kessl_core::vault::{ClientAccess, Error as VaultError, UnsealedServerKey};
+use kessl_server::{Error, FirstClient, Via};
 use object_store::{ObjectMeta, ObjectStoreExt};
 use serde_json::{Value, json};
 
@@ -33,8 +34,13 @@ impl TestHost {
 
     /// A new client that `kessl server clients` paired, on this router.
     async fn paired(&self, router: &Router, name: &str, access: ClientAccess) -> Client {
-        let made = self.clients().pairing_code(name, access).await.unwrap();
-        let paired = self.clients().pair(&made.code).await.unwrap();
+        let now = self.clock.seconds();
+        let made = self
+            .clients()
+            .pairing_code(name, access, now)
+            .await
+            .unwrap();
+        let paired = self.clients().pair(&made.code, now).await.unwrap();
 
         Client {
             router: router.clone(),
@@ -84,152 +90,6 @@ impl Client {
 
         paired
     }
-}
-
-#[tokio::test]
-async fn a_pairing_code_pairs_one_client_once_and_the_storage_keeps_no_code_and_no_token() {
-    let machine = TestHost::init(None).await;
-    let router = machine.run().await;
-    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
-
-    let new = json!({"name": "phone", "access": "sign"});
-    let (status, made) = user.post("/v1/clients", new).await;
-    assert_eq!(status, StatusCode::CREATED, "{made}");
-    let id = made["id"].as_str().unwrap();
-    let code = made["code"].as_str().unwrap();
-    assert!(is_hex(id, 16), "{id}");
-    assert!(is_hex(code, 48) && code.starts_with(id), "{code}");
-    assert_eq!(
-        made,
-        json!({
-            "id": id,
-            "name": "phone",
-            "access": "sign",
-            "paired": null,
-            "expires": NOW + TEN_MINUTES,
-            "code": code,
-        })
-    );
-    let (_, listed) = user.get("/v1/clients").await;
-    assert_eq!(listed[1]["id"], id, "{listed}");
-    assert_eq!(listed[1]["paired"], Value::Null, "{listed}");
-
-    machine.clock.set(NOW + 60);
-    let mut phone = Client::not_paired(&router);
-    let paired = phone.pair(&made["code"]).await;
-    let token = paired["token"].as_str().unwrap();
-    assert!(is_hex(token, 80) && token.starts_with(id), "{token}");
-    assert_eq!(
-        paired,
-        json!({
-            "id": id,
-            "name": "phone",
-            "access": "sign",
-            "paired": NOW + 60,
-            "expires": null,
-            "token": token,
-        })
-    );
-    assert_eq!(
-        phone.get("/v1/status").await,
-        (StatusCode::OK, json!({"locked": false}))
-    );
-
-    let again = Client::not_paired(&router);
-    let (status, body) = again.post("/v1/pair", json!({"code": code})).await;
-    assert_eq!(
-        (status, &body["error"]),
-        (StatusCode::FORBIDDEN, &json!("wrong_code")),
-        "a pairing code works once"
-    );
-
-    let (_, listed) = user.get("/v1/clients").await;
-    let names: Vec<&Value> = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| &c["name"])
-        .collect();
-    assert_eq!(names, ["laptop", "phone"]);
-    assert_eq!(listed[1]["paired"], NOW + 60, "{listed}");
-    assert_eq!(listed[1].get("token"), None, "{listed}");
-
-    let files = machine.client_files().await;
-    assert_eq!(files.len(), 2);
-    for file in files {
-        assert!(!file.contains(token) && !file.contains(code), "{file}");
-        assert!(file.contains("token_hash"), "{file}");
-    }
-}
-
-#[tokio::test]
-async fn a_pairing_code_ends_after_ten_minutes() {
-    let machine = TestHost::init(None).await;
-    let router = machine.run().await;
-    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
-    let new = json!({"name": "phone", "access": "full"});
-
-    let (_, late) = user.post("/v1/clients", new.clone()).await;
-    machine.clock.set(NOW + TEN_MINUTES);
-    let (status, body) = Client::not_paired(&router)
-        .post("/v1/pair", json!({"code": late["code"]}))
-        .await;
-    assert_eq!(
-        (status, &body["error"]),
-        (StatusCode::FORBIDDEN, &json!("wrong_code"))
-    );
-    let (_, listed) = user.get("/v1/clients").await;
-    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
-
-    let (_, in_time) = user.post("/v1/clients", new).await;
-    assert_eq!(
-        machine.client_files().await.len(),
-        2,
-        "a new pairing code removes the file of the one that ended"
-    );
-    machine.clock.set(NOW + 2 * TEN_MINUTES - 1);
-    let paired = Client::not_paired(&router).pair(&in_time["code"]).await;
-    assert_eq!(paired["name"], "phone");
-}
-
-#[tokio::test]
-async fn a_wrong_pairing_code_pairs_no_client() {
-    let machine = TestHost::init(None).await;
-    let router = machine.run().await;
-    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
-    let (_, made) = user
-        .post("/v1/clients", json!({"name": "phone", "access": "full"}))
-        .await;
-    let code = made["code"].as_str().unwrap();
-    let other_secret = format!("{}{}", &code[..16], "0".repeat(32));
-    let token_of_the_user = user.token.clone().unwrap();
-    let new = Client::not_paired(&router);
-
-    for wrong in [
-        "",
-        "ä",
-        "no-pairing-code",
-        "../../vault/meta.age",
-        &code[..47],
-        &"0".repeat(48),
-        other_secret.as_str(),
-        token_of_the_user.as_str(),
-    ] {
-        let (status, body) = new.post("/v1/pair", json!({"code": wrong})).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{wrong:?}");
-        assert_eq!(body["error"], "wrong_code", "{wrong:?}");
-    }
-    let (status, body) = new.post("/v1/pair", json!({})).await;
-    assert_eq!(
-        (status, &body["error"]),
-        (StatusCode::BAD_REQUEST, &json!("bad_request"))
-    );
-
-    let paired = Client::not_paired(&router).pair(&made["code"]).await;
-    assert_eq!(
-        paired["id"], made["id"],
-        "a wrong code ends no pairing code"
-    );
 }
 
 #[tokio::test]
@@ -426,7 +286,7 @@ async fn a_locked_server_knows_its_clients_and_pairs_a_new_one_but_a_client_chan
 
     let made = machine
         .clients()
-        .pairing_code("phone", ClientAccess::Full)
+        .pairing_code("phone", ClientAccess::Full, machine.clock.seconds())
         .await
         .unwrap();
     let mut phone = Client::not_paired(&router);
@@ -460,33 +320,36 @@ async fn a_server_keeps_its_clients_after_a_restart() {
 }
 
 #[tokio::test]
-async fn a_client_name_has_from_1_to_64_characters_and_no_control_character() {
+async fn the_routes_of_the_clients_answer_a_bad_name_and_a_bad_body_with_400() {
     let machine = TestHost::init(None).await;
     let router = machine.run().await;
     let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
-    let longest = "ä".repeat(64);
-    let too_long = "a".repeat(65);
 
-    for name in ["", "a\nb", "a\u{1b}[2J", too_long.as_str()] {
-        let new = json!({"name": name, "access": "full"});
-        let (status, body) = user.post("/v1/clients", new).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
-        assert_eq!(body["error"], "invalid_name", "{name:?}");
-    }
+    let new = json!({"name": "a\nb", "access": "full"});
+    let (status, body) = user.post("/v1/clients", new).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid_name"))
+    );
     for access in ["", "admin", "Full"] {
         let new = json!({"name": "phone", "access": access});
         let (status, body) = user.post("/v1/clients", new).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{access:?}");
         assert_eq!(body["error"], "bad_request", "{access:?}");
     }
+    let (status, body) = Client::not_paired(&router)
+        .post("/v1/pair", json!({}))
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::BAD_REQUEST, &json!("bad_request"))
+    );
     assert_eq!(machine.client_files().await.len(), 1);
 
-    for name in ["my phone", "laptop", longest.as_str()] {
-        let new = json!({"name": name, "access": "sign"});
-        let (status, made) = user.post("/v1/clients", new).await;
-        assert_eq!(status, StatusCode::CREATED, "{name:?}");
-        assert_eq!(made["name"], name);
-    }
+    let new = json!({"name": "phone", "access": "sign"});
+    let (status, made) = user.post("/v1/clients", new).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["name"], "phone");
 }
 
 #[tokio::test]
@@ -571,7 +434,7 @@ async fn a_new_vault_pairs_its_first_client_and_a_second_one_takes_its_code_back
 
         let first_client = FirstClient {
             name: "kessl",
-            clock: machine.clock.clone(),
+            now: machine.clock.seconds(),
         };
         let again = kessl_server::init(machine.storage.clone(), &Plain, pin, Some(first_client));
         assert!(

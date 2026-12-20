@@ -16,8 +16,8 @@ use axum::http::{Method, StatusCode};
 #[cfg(feature = "passkey")]
 use common::GET_INFO;
 use common::{Client, TestHost};
-use kessl_core::vault::KeyPair;
-use kessl_server::{Answer, ClientAccess, KeyProtection, Prompt, Reason, Server, Via};
+use kessl_core::vault::{ClientAccess, KeyPair};
+use kessl_server::{Answer, KeyProtection, Prompt, Reason, Server, Via};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 

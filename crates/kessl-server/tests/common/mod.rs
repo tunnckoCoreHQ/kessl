@@ -12,10 +12,8 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_core::vault::Storage;
-use kessl_server::{
-    ClientAccess, Clients, Clock, FirstClient, KeyProtection, PairingCode, Prompt, Server,
-};
+use kessl_core::vault::{ClientAccess, Clients, PairingCode, Storage};
+use kessl_server::{Clock, FirstClient, KeyProtection, Prompt, Server};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -118,7 +116,7 @@ impl TestHost {
         let clock = Arc::new(TestClock::default());
         let first_client = first_client.map(|name| FirstClient {
             name,
-            clock: clock.clone(),
+            now: clock.seconds(),
         });
         let made = kessl_server::init(storage.clone(), &Plain, pin, first_client)
             .await
@@ -136,15 +134,16 @@ impl TestHost {
 
     /// The clients as `kessl server clients` reaches them: on the storage, with no server.
     pub fn clients(&self) -> Clients {
-        Clients::new(self.storage.clone(), self.clock.clone())
+        Clients::new(self.storage.clone())
     }
 
     /// Pairs a new client with this access, and gives its client token.
     pub async fn pair(&self, access: ClientAccess) -> String {
         let clients = self.clients();
-        let pairing_code = clients.pairing_code("test", access).await.unwrap();
+        let now = self.clock.seconds();
+        let pairing_code = clients.pairing_code("test", access, now).await.unwrap();
 
-        clients.pair(&pairing_code.code).await.unwrap().token
+        clients.pair(&pairing_code.code, now).await.unwrap().token
     }
 
     /// A locked server of the vault, with this prompt and this idle time. Each call builds the

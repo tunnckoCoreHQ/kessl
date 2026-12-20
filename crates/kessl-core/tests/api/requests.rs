@@ -1,7 +1,5 @@
-use kessl_core::api::{
-    ClientAccess, Derivation, NewClient, NewEntry, NewServiceKey, Pair, Replacement, Unlock,
-};
-use kessl_core::vault::{Access, Algorithm, CharacterSet, Recipe, Secret};
+use kessl_core::api::{Derivation, NewClient, NewEntry, NewServiceKey, Pair, Replacement, Unlock};
+use kessl_core::vault::{Access, Algorithm, CharacterSet, ClientAccess, Recipe, Secret};
 use serde_json::{Value, json};
 
 use crate::round_trip;

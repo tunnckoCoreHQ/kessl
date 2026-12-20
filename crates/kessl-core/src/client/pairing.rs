@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{self, ClientAccess, Pair, Paired};
+use crate::api::{self, Pair};
 use crate::client::connection::{Request, exchange, json_of};
 use crate::client::{Address, Error};
 use crate::settings::{Machine, Setting, Source, Value};
+use crate::vault::{ClientAccess, Paired};
 
 /// The folder of the pairings under the config home. It is not the folder of a server, so a
 /// client needs no server on its machine.

@@ -1,8 +1,10 @@
 use kessl_core::api::{
-    Client, ClientAccess, DerivedKey, Generated, ListedEntry, MadeServiceKey, MadeVault, NextCode,
-    OnlyKind, Paired, PairingCode, ShownEntry, ShownSecret, Status,
+    DerivedKey, Generated, ListedEntry, MadeServiceKey, MadeVault, NextCode, OnlyKind, ShownEntry,
+    ShownSecret, Status,
 };
-use kessl_core::vault::{Access, Entry, Secret, ServiceKey};
+use kessl_core::vault::{
+    Access, Client, ClientAccess, Entry, Paired, PairingCode, Secret, ServiceKey,
+};
 use serde_json::json;
 
 use crate::requests::every_kind;

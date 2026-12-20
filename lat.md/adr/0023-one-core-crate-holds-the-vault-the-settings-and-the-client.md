@@ -23,3 +23,13 @@ The module `vault` now knows the PIN of a vault, but it still has no HTTP and st
 The module `api` holds the bodies of the HTTP API and the pairing URL, and it builds for WebAssembly as `vault` and `settings` do. The server library uses it with `vault`, and the clients use it with `client`.
 
 The server, the Worker, the CLI, and the module `client` sent and read the same JSON, and each wrote its fields on its own. Now the module [[crates/kessl-core/src/api.rs]] holds them, so a field that one side renames fails to compile on the other. See [[overview#The contract of the HTTP API]].
+
+## The paired clients
+
+The module `vault` also holds the paired clients: their files in `clients/`, the pairing codes, and the client tokens. The server keeps only the check of the access of a request.
+
+The crate `kessl-server` held the clients in a module of its own, with its own versioned read, its own conditional write, its own check of an id, and its own random hex. It took a `Clock`, where the vault takes the time from its caller. So the layout of a vault had two owners. Now [[crates/kessl-core/src/vault/clients.rs#Clients]] holds the clients with the code of the vault, and each call that needs the time takes it from its caller. The Worker, the Linux host, and the commands of `kessl server` use it, and the server asks it only for the access of a client token. So the tests of the pairing run on a storage in memory with no router, and the tests of the access stay in the server.
+
+The types `Client`, `ClientAccess`, `PairingCode`, and `Paired` moved with the clients, and the module `api` uses them as it uses `ServiceKey`. A random id, code, or token comes from `rand`, as the id of an entry does. So a machine that gives no random bytes makes the request panic, where the server crate answered `500`. A storage that fails and a file of a client that is not valid give the errors of the vault, with their messages.
+
+We rejected methods of `Vault` for the clients, as the service keys have, because a locked server holds no server key and still needs its clients.

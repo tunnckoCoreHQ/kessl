@@ -1,5 +1,6 @@
 use std::io;
 
+use crate::vault::clients::MAX_NAME_LENGTH;
 use crate::vault::server_key::MIN_PIN_LENGTH;
 
 /// What can go wrong in the vault.
@@ -31,6 +32,15 @@ pub enum Error {
     NoServiceKey,
     #[error("a service key already has this name")]
     NameTaken,
+    #[error(
+        "a client name has from 1 to {max} characters, and no control character",
+        max = MAX_NAME_LENGTH
+    )]
+    InvalidClientName,
+    #[error("the pairing code is wrong, was used, or ended")]
+    WrongCode,
+    #[error("the server has no such client")]
+    NoClient,
     #[error("the text is not a key pair")]
     InvalidKey,
     #[error("the PIN is wrong")]

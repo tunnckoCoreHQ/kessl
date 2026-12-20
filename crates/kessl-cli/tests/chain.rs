@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use std::{env, iter};
 
 use aws_lc_rs::{digest, signature as independent};
-use kessl_core::api::ClientAccess;
 use kessl_core::client::Address;
+use kessl_core::vault::ClientAccess;
 use kessl_fido::bridge::{Device, Error, Result};
 use soft_fido2_crypto::ecdh::KeyPair;
 use soft_fido2_crypto::pin_protocol::v2;

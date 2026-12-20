@@ -191,7 +191,7 @@ impl VaultServer {
         // A Worker has no socket, so its first client pairs with a pairing code.
         let first_client = FirstClient {
             name: FIRST_CLIENT,
-            clock: Arc::new(WorkerClock),
+            now: WorkerClock.now().as_secs(),
         };
         let made = match crate::init(storage, &WorkerSecret, None, Some(first_client)).await {
             Ok(made) => made,

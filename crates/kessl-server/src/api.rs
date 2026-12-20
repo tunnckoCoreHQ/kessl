@@ -12,11 +12,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::{Json, Router};
 use kessl_core::api::{
-    Client, ClientAccess, Derivation, DerivedKey, ErrorBody, ErrorCode, Generated, ListedEntry,
-    MadeServiceKey, NewClient, NewEntry, NewServiceKey, NextCode, Pair, Paired, PairingCode,
-    Replacement, ShownEntry, Status, Unlock,
+    Derivation, DerivedKey, ErrorBody, ErrorCode, Generated, ListedEntry, MadeServiceKey,
+    NewClient, NewEntry, NewServiceKey, NextCode, Pair, Replacement, ShownEntry, Status, Unlock,
 };
-use kessl_core::vault::{Access, Recipe, ServiceKey};
+use kessl_core::vault::{
+    Access, Client, ClientAccess, Error as VaultError, Paired, PairingCode, Recipe, ServiceKey,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
@@ -211,9 +212,6 @@ impl IntoResponse for ApiError {
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
         let code = match error {
-            Error::ClientName => ErrorCode::InvalidName,
-            Error::WrongCode => ErrorCode::WrongCode,
-            Error::NoClient => ErrorCode::NotFound,
             Error::PinNeeded => ErrorCode::PinNeeded,
             Error::WrongPin => ErrorCode::WrongPin,
             Error::NotConfirmed => ErrorCode::NotConfirmed,
@@ -255,6 +253,9 @@ impl From<kessl_core::vault::Error> for ApiError {
             Error::InvalidRecipe(_) => ErrorCode::InvalidRecipe,
             Error::NoServiceKey => ErrorCode::NotFound,
             Error::NameTaken => ErrorCode::NameTaken,
+            Error::InvalidClientName => ErrorCode::InvalidName,
+            Error::WrongCode => ErrorCode::WrongCode,
+            Error::NoClient => ErrorCode::NotFound,
             _ => ErrorCode::Internal,
         };
 
@@ -547,9 +548,12 @@ async fn pair(
     let pair: Pair = read_json(&body)?;
 
     let paired = match (pair, via) {
-        (Pair::Code { code }, _) => server.clients().pair(&code).await,
+        (Pair::Code { code }, _) => server.clients().pair(&code, server.now()).await,
         (Pair::Here { name, access }, Via::Socket) => {
-            server.clients().pair_here(&name, access).await
+            server
+                .clients()
+                .pair_here(&name, access, server.now())
+                .await
         }
         (Pair::Here { .. }, Via::Network) => {
             let message = "a client pairs with no pairing code only over the socket";
@@ -558,7 +562,7 @@ async fn pair(
     };
     // Nobody has shown who asks yet, so the answer quotes no error of the storage.
     let paired = paired.map_err(|error| match error {
-        Error::WrongCode | Error::ClientName => ApiError::from(error),
+        VaultError::WrongCode | VaultError::InvalidClientName => ApiError::from(error),
         _ => ApiError::new(ErrorCode::Internal, "the server cannot pair the client"),
     })?;
 
@@ -570,7 +574,7 @@ async fn pair(
 async fn list_clients(State(server): State<Server>) -> Result<Json<Vec<Client>>, ApiError> {
     let _unlocked = server.unlocked_or_ask().await?;
 
-    let clients = server.clients().list().await?;
+    let clients = server.clients().list(server.now()).await?;
 
     Ok(Json(clients))
 }
@@ -583,7 +587,11 @@ async fn add_client(
     let _unlocked = server.unlocked_or_ask().await?;
     let new: NewClient = read_json(&body)?;
 
-    let pairing_code = server.clients().pairing_code(&new.name, new.access).await?;
+    let now = server.now();
+    let pairing_code = server
+        .clients()
+        .pairing_code(&new.name, new.access, now)
+        .await?;
 
     Ok((StatusCode::CREATED, Json(pairing_code)))
 }

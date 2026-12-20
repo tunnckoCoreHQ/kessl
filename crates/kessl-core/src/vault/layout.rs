@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use crate::vault::{
     Error, KeyPair, Secret, Storage,
-    utils::{base64_bytes, is_lowercase_hex},
+    utils::{base64_bytes, is_lowercase_hex, random_hex},
 };
 
 const VERSION: u32 = 1;
@@ -43,10 +43,8 @@ pub struct Entry<S = Secret> {
 impl<S> Entry<S> {
     /// Makes an entry with a random id. `now` is the seconds since the Unix epoch.
     pub fn new(site: &str, name: &str, secret: S, now: u64) -> Self {
-        let id: [u8; 16] = rand::rng().random();
-
         Self {
-            id: hex::encode(id),
+            id: random_hex::<16>(),
             site: site.to_owned(),
             name: name.to_owned(),
             created: now,
@@ -451,7 +449,7 @@ async fn read_meta(
 
 /// The name that a storage gives a file that it holds: its tag, and its version when the
 /// storage keeps versions. Another name at the same path is another file.
-fn version_of(file: &ObjectMeta) -> UpdateVersion {
+pub(crate) fn version_of(file: &ObjectMeta) -> UpdateVersion {
     UpdateVersion {
         e_tag: file.e_tag.clone(),
         version: file.version.clone(),
@@ -463,7 +461,7 @@ fn version_of(file: &ObjectMeta) -> UpdateVersion {
 ///
 /// A file that is there against `None` gives `Error::Exists`. A file that another writer
 /// changed or took away gives `Error::Changed`.
-async fn write(
+pub(crate) async fn write(
     storage: &Storage,
     path: &Path,
     file: Vec<u8>,
@@ -489,13 +487,19 @@ pub(crate) fn seal<T: Serialize>(
     recipients: &[age::pq::Recipient],
     content: &T,
 ) -> Result<Vec<u8>, Error> {
+    let json = Zeroizing::new(to_json(content)?);
+
+    Ok(encrypt(recipients, &json)?)
+}
+
+/// The JSON of a file of the vault: a value, with the version that the vault writes.
+pub(crate) fn to_json<T: Serialize>(content: &T) -> Result<Vec<u8>, Error> {
     let versioned = Versioned {
         version: VERSION,
         content,
     };
-    let json = Zeroizing::new(serde_json::to_vec(&versioned)?);
 
-    Ok(encrypt(recipients, &json)?)
+    Ok(serde_json::to_vec(&versioned)?)
 }
 
 fn encrypt(
@@ -525,7 +529,7 @@ pub(crate) fn unseal<T: DeserializeOwned>(
 }
 
 /// Reads the JSON of a file of the vault, of a version that the vault knows.
-fn read_json<T: DeserializeOwned>(json: &[u8]) -> Result<T, Error> {
+pub(crate) fn read_json<T: DeserializeOwned>(json: &[u8]) -> Result<T, Error> {
     let versioned: Versioned<T> = serde_json::from_slice(json)?;
     if versioned.version != VERSION {
         let reason = format!("version {} is not known", versioned.version);
