@@ -26,6 +26,6 @@ Every client pairs with a server once and gets a client token of its own, so the
 
 ## The bridge is a client of its own
 
-The bridge pairs apart from the CLI, with the access `sign`, so a leaked token of the bridge reads no entry. It keeps the name `kessl-bridge` in its pairing file, so a bridge that paired before keeps its pairing.
+The bridge pairs apart from the CLI, with the access `sign`, so a leaked token of the bridge reads no entry.
 
 The flags of `kessl bridge` take the place of the global flags of the CLI with the same names, and the bridge refuses `--json` and `--client-token-file`. So `kessl bridge --help` shows only the settings of the bridge. See [[0021-the-bridge-is-a-command-of-the-binary-kessl]].

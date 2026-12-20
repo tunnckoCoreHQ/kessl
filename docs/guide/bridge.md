@@ -8,7 +8,7 @@ The bridge has one job. It lets a browser see the passkeys of the vault as a sec
 
 The bridge is an optional part of the CLI, and it runs on Linux only. The binary of a release has it. A build from source needs the cargo feature `bridge`, as the page [Install](install.md) says.
 
-The server must keep passkeys too. The server of a release, of the Nix package, and of a Worker does. A server from source needs the cargo feature `passkey`, and without it, the server refuses every request of the bridge.
+The server must keep passkeys too. The server of a release and of the Nix package does. A server from source and a Worker need the cargo feature `passkey`, and without it, the server refuses every request of the bridge. The page [Run a server on Cloudflare Workers](server-workers.md#passkeys) says how a Worker gets it.
 
 ## Access to `/dev/uhid`
 

@@ -4,7 +4,9 @@ kessl is a post-quantum vault for passkeys and secrets that people host themselv
 
 ## Purpose
 
-A user keeps entries in a vault on a server of their own, on a Linux machine or on Cloudflare Workers. The CLI asks that server, and the optional bridge lets a browser use its passkeys.
+A user keeps entries in a vault on a server of their own. The CLI is a client of that server and has no use without one.
+
+The server is remote, such as a Worker on Cloudflare, or local, run by the CLI itself on a Linux machine with its feature `server`. The optional bridge lets a browser use the passkeys.
 
 Each entry is one `age` file, so the recovery key opens the vault with no kessl, as [[0001-one-encrypted-file-for-each-entry-with-slots]] says. kessl wraps existing crates and has no cryptography of its own.
 

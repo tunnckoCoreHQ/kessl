@@ -12,7 +12,7 @@ A post-quantum vault for passkeys and secrets that you host yourself, in the lin
 
 - **Post-quantum encryption.** Each entry is one `age` file, sealed to post-quantum recipients. A recovery key opens every file with `age` alone.
 - **A CLI for pipes and agents.** A secret comes in on the standard input and goes out on the standard output. An agent asks for a service key of its own, and you confirm it with the PIN.
-- **Your own server.** It runs on your Linux machine, with the server key sealed to the TPM and a PIN, or in your Cloudflare account.
+- **Your own server.** The CLI is a client of a server and has no use without one. The server is remote, such as a Worker in your Cloudflare account, or local, on your Linux machine, where the CLI runs it with the server key sealed to the TPM and a PIN.
 - **Passkeys in the browser, when you want them.** The optional bridge shows the computer a security key, and the server signs each login with ML-DSA-65, ML-DSA-44, EdDSA, or ES256.
 
 ## Quick start
@@ -41,4 +41,4 @@ How kessl is built, and why, is in [lat.md](lat.md/lat.md).
 
 ## License
 
-Every crate is under the [Apache License 2.0](LICENSE) but `kessl-fido`, which links soft-fido2 for the passkeys and the bridge, and is under the [AGPL 3.0](crates/kessl-fido/LICENSE), as [ADR-0026](lat.md/adr/0026-only-the-code-on-soft-fido2-is-under-the-agpl.md) says. A build with the cargo feature `passkey` or `bridge` links `kessl-fido`, so it is under the AGPL 3.0 as a whole, as the release binary, the Nix package, and the Worker are, and every other build is under the Apache License 2.0.
+Every crate is under the [Apache License 2.0](LICENSE) but `kessl-fido`, which links soft-fido2 for the passkeys and the bridge, and is under the [AGPL 3.0](crates/kessl-fido/LICENSE), as [ADR-0026](lat.md/adr/0026-only-the-code-on-soft-fido2-is-under-the-agpl.md) says. Only a build with the cargo feature `passkey` or `bridge` links `kessl-fido` and is under the AGPL 3.0 as a whole, such as the release binary, the Nix package, and a Worker with passkeys, and every other build is under the Apache License 2.0.

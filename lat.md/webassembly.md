@@ -8,7 +8,7 @@ The modules `vault` and `settings` of `kessl-core`, the module `passkey` of `kes
 
 No test of CI runs on this target. The test in [[crates/kessl-server/tests/worker.rs]] builds the Worker and runs it on the local Workers runtime, and it has `#[ignore]`, because it needs `wrangler` and `worker-build`.
 
-The code of the Worker compiles only for this target, so the job `check` does not see it. The job `wasm` runs clippy on it, with and without the feature `passkey`, because the Worker of [[crates/kessl-server/wrangler.toml]] has the passkey logic.
+The code of the Worker compiles only for this target, so the job `check` does not see it. The job `wasm` runs clippy on it, with and without the feature `passkey`, because the user who deploys a Worker picks it in the build command of [[crates/kessl-server/wrangler.toml]].
 
 ## Why the manifests look this way
 

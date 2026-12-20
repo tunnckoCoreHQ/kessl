@@ -4,7 +4,7 @@ description: Install the CLI from a release, with Nix, or from source, with the 
 
 # Install
 
-The CLI is one binary, `kessl`. Two parts of it are optional: the server, which keeps a vault on a Linux machine, and the bridge, which shows the computer a security key. The binary of a release has both parts. A build from source has only the parts that you turn on.
+The CLI is one binary, `kessl`. It is a client of a server, and it has no use without one. The server is remote, such as a Worker on Cloudflare, or local, run by the CLI itself with its optional part `server`. The other optional part is the bridge, which shows the computer a security key. The binary of a release has both parts, and a build from source has only the parts that you turn on.
 
 ## From a release
 
@@ -43,4 +43,4 @@ cargo build --release -p kessl-cli --features server,passkey,bridge,kessl-server
 | `bridge` | The command `kessl bridge`, which runs the bridge. It has an effect only on Linux. |
 | `kessl-server/s3` | A storage with the S3 API for the server |
 
-Every feature is off by default. The features `passkey` and `bridge` add the crate `kessl-fido`, which is under the AGPL 3.0, so a build with either one is under the AGPL 3.0 as a whole. Every other build is under the Apache 2.0.
+Every feature is off by default. The features `passkey` and `bridge` add the crate `kessl-fido`, which is under the AGPL 3.0, so only a build with one of them is under the AGPL 3.0 as a whole. Every other build is under the Apache License 2.0.

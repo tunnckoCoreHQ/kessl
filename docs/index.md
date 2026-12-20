@@ -12,7 +12,7 @@ An entry is a note, an API key, a password, a TOTP or HOTP key, a passkey, or a 
 
 ## The parts
 
-You use kessl through the CLI, the command `kessl`. The CLI asks a server, and the server holds the vault.
+You use kessl through the CLI, the command `kessl`. The CLI is a client of a server that holds the vault, and it has no use without one. The server is remote, such as a Worker on Cloudflare, or local, run by the CLI itself on a Linux machine.
 
 | Part | What it does | Do you need it |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ You use kessl through the CLI, the command `kessl`. The CLI asks a server, and t
 | A server | Holds one vault and answers requests. It runs on a Linux machine through the CLI, or on Cloudflare Workers. | One for each vault, on any machine that your CLI can reach |
 | The bridge | Shows the computer a security key, so that a browser can log in with the passkeys of the vault. It runs through the CLI on Linux. | Only to log in to websites with passkeys |
 
-The server and the bridge are optional parts of the CLI. The binary of a release has both. A CLI that uses a server on another machine, or on Cloudflare Workers, needs neither of them.
+The local server and the bridge are optional parts of the CLI, and the binary of a release has both. A CLI that uses a remote server needs neither of them.
 
 ## Where to go next
 

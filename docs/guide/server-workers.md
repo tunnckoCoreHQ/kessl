@@ -17,6 +17,17 @@ A server can run in your own Cloudflare account, as a Worker with an R2 bucket. 
 
 The file `crates/kessl-server/wrangler.toml` names the Worker `kessl`, the bucket, and the Durable Object. One Worker serves one vault. A second vault needs a second Worker, with another `name` and another `bucket_name` in that file.
 
+## Passkeys
+
+The Worker keeps no passkeys by default, and it refuses every request of the [bridge](bridge.md). You pick what your Worker supports. To keep passkeys, change the build command in `wrangler.toml` before you deploy:
+
+```toml
+[build]
+command = "worker-build --release -- --features passkey"
+```
+
+The feature `passkey` adds code under the AGPL 3.0, so a Worker with passkeys is under the AGPL 3.0 as a whole. A Worker without them is under the Apache License 2.0.
+
 ## What you need
 
 - A Cloudflare account with R2 turned on.
@@ -34,7 +45,7 @@ Run every command in the folder `crates/kessl-server`.
    wrangler r2 bucket create kessl-vault
    ```
 
-2. Deploy the Worker. The command builds the crate and prints the address of the Worker, such as `https://kessl.<your subdomain>.workers.dev`.
+2. Deploy the Worker. The command builds the crate with the build command of `wrangler.toml` and prints the address of the Worker, such as `https://kessl.<your subdomain>.workers.dev`.
 
    ```sh
    wrangler deploy
@@ -70,7 +81,7 @@ Run every command in the folder `crates/kessl-server`.
    kessl status                             # unlocked
    ```
 
-To pair more clients, such as the bridge or a phone, see [Pair a client](pairing.md). Use the address of the Worker as `--address`.
+To pair more clients, such as a phone or the bridge of a Worker with passkeys, see [Pair a client](pairing.md). Use the address of the Worker as `--address`.
 
 ## How this server differs
 

@@ -82,3 +82,5 @@ The commands are in the CLI and not in the library, so the Worker builds no comm
 The Worker puts the router behind one Durable Object, so one instance answers every request, and the security key keeps its state between the requests of one login.
 
 A Worker has no socket and no terminal, so the route `POST /v1/init` makes the first vault and gives the pairing code of the first client. It takes the token in the secret `KESSL_INIT_TOKEN`, because the vault has no client yet. Cloudflare removes an idle Durable Object from memory, and the next request starts the server again, unlocked, so a lock lasts only until then.
+
+The build command of [[crates/kessl-server/wrangler.toml]] turns on no passkeys. The user who deploys a Worker picks them, and with them the AGPL 3.0 for that build.

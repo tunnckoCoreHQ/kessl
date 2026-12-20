@@ -2,7 +2,7 @@
 
 This repo is part of the tunnckoCoreHQ T3 Code project, the `~/github/tunnckoCoreHQ` folder. Agents launch from that folder, which loads the org skills from the `skills` repo and the root `AGENTS.md`. The folder `skills` of this repo is a link to `docs/skills`, the skill of the product for agents that use kessl.
 
-kessl is a post-quantum vault for passkeys and secrets that people host themselves. Each entry is one `age` file with post-quantum encryption, in a tree of plain folders and files. The CLI asks a server that holds the vault. The server runs on a Linux machine through the CLI, or on Cloudflare Workers, and the optional bridge shows the computer a security key.
+kessl is a post-quantum vault for passkeys and secrets that people host themselves. Each entry is one `age` file with post-quantum encryption, in a tree of plain folders and files. The CLI is a client of a server that holds the vault, and it has no use without one. The server is remote, such as a Worker on Cloudflare, or local, run by the CLI itself on a Linux machine with its cargo feature `server`. The optional bridge shows the computer a security key.
 
 ## Read first
 

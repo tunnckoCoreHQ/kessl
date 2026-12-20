@@ -4,7 +4,7 @@ description: Every command of the CLI, what it reads, and what it prints.
 
 # Commands
 
-The CLI is the command `kessl`. The command `kessl --help` lists the commands of your build, and `kessl <command> --help` gives the flags of one. The commands `kessl server` and `kessl bridge` exist only in a build with their part.
+The CLI is the command `kessl`, a client of a remote server or of a local one that `kessl server` runs. The command `kessl --help` lists the commands of your build, and `kessl <command> --help` gives the flags of one. The commands `kessl server` and `kessl bridge` exist only in a build with their part.
 
 ## Rules of the client commands
 

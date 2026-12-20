@@ -111,14 +111,14 @@ _Avoid_: PIN alone, client PIN
 The part that holds the vault, opens entries with its server key, and answers requests. It runs on a host.
 
 **Host**:
-Where a server runs: a Linux machine, through the CLI, or Cloudflare Workers. The host gives the server its storage, its key protection, its clock, and its prompt.
+Where a server runs: a Linux machine, where the CLI runs it, or Cloudflare Workers. The host gives the server its storage, its key protection, its clock, and its prompt.
 _Avoid_: Platform, backend, deployment
 
 **Client**:
 A part that asks a server, such as the CLI, the bridge, or later a phone app or a browser extension. Every client pairs with a server once. A client holds no slot and opens no entry.
 
 **CLI**:
-The command-line program of kessl. It is a client of a server. Its optional parts run a server on a Linux machine and run the bridge.
+The command-line program of kessl. It is a client of a server and has no use without one. The server is remote, such as a Worker, or local, run by the CLI on a Linux machine with its optional server part, and the other optional part of the CLI runs the bridge.
 _Avoid_: The client `kessl`, client binary, command-line client
 
 **Pairing**:

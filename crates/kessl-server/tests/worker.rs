@@ -1,9 +1,10 @@
 //! The Worker on the local Workers runtime: `wrangler dev` builds the crate and runs it on
 //! `workerd`, with an R2 bucket and a Durable Object that keep their state in a folder.
 
+use std::fs;
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -93,6 +94,35 @@ struct Login {
     prf_output: Option<Vec<u8>>,
 }
 
+/// Writes `wrangler.toml` into the folder, with the build command that adds passkeys. The
+/// `wrangler.toml` of the crate builds no passkeys, and the user who deploys turns them on.
+fn config_with_passkeys(folder: &Path) -> PathBuf {
+    let crate_folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let config = fs::read_to_string(crate_folder.join("wrangler.toml")).unwrap();
+    let main = "main = \"build/index.js\"";
+    let command = "command = \"worker-build --release\"";
+    assert!(config.contains(main) && config.contains(command));
+
+    let build = format!(
+        "cwd = \"{}\"\nwatch_dir = \"{}\"\ncommand = \"worker-build --release -- --features passkey\"",
+        crate_folder.display(),
+        crate_folder.join("src").display(),
+    );
+    let config = config
+        .replace(
+            main,
+            &format!(
+                "main = \"{}\"",
+                crate_folder.join("build/index.js").display()
+            ),
+        )
+        .replace(command, &build);
+
+    let path = folder.join("wrangler.toml");
+    fs::write(&path, config).unwrap();
+    path
+}
+
 /// One run of `wrangler dev`: the Worker on the local runtime.
 struct Worker {
     wrangler: Child,
@@ -115,6 +145,8 @@ impl Worker {
         let mut wrangler = Command::new("wrangler");
         wrangler
             .args(["dev", "--ip", "127.0.0.1", "--port", &port.to_string()])
+            .arg("--config")
+            .arg(config_with_passkeys(state))
             .arg("--persist-to")
             .arg(state)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
