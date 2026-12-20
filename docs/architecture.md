@@ -31,8 +31,9 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Server binary | `crates/kessl-server/src/main.rs` | The commands `init`, `run`, `join`, and `add-server`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, and the timer of the idle lock |
 | Pinentry | `crates/kessl-server/src/pinentry.rs` | `Pinentry`, the prompt of the server binary: it runs a pinentry program |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
-| Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the address file, the bridge token file, and the device on `/dev/uhid` |
+| Bridge binary | `crates/kessl-bridge/src/main.rs` | The settings, the bridge token file, and the device on `/dev/uhid` |
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
+| Settings | `crates/kessl-settings` | The names of the settings, the order of the places that give a value, the config file, and the settings of a program on a Linux machine. The page [settings.md](settings.md) gives its contract. |
 
 The server library takes its storage, its key protection, its clock, its prompt, its two tokens, and the PIN as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, no timer, and no task, opens no socket, and reads no file, no clock, no variable, and no terminal, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller.
 
@@ -175,30 +176,23 @@ The function `kessl_server::init` in `crates/kessl-server/src/server.rs` makes t
 
 The command `kessl-server init` stops after it made the vault. The command `kessl-server run` listens, and it stops on Ctrl-C. After it made a vault, it unlocks with the PIN of that vault. With a vault in its folder, it starts locked. Then `POST /v1/unlock` unlocks it, and so does the PIN that the owner types in the prompt. When the variable `KESSL_PIN` holds the PIN, it unlocks at its start, and a wrong PIN in the variable stops the command.
 
-The command `kessl-server run` gives the server its idle time. The function `idle_time_from` in `crates/kessl-server/src/main.rs` takes it from the flag `--lock-after`, else from the variable `KESSL_LOCK_AFTER`, else it is 10 minutes. The value is a number with a unit, such as `30m` or `8h`, which the crate `humantime` reads, and it is one second at least. The value `never` gives a server with no idle lock. A variable that is empty counts as not set. A value that the command cannot read stops it with an error before it reads a file.
+The command `kessl-server run` gives the server its idle time. It is the setting `lock-after`: the flag `--lock-after`, then the variable `KESSL_LOCK_AFTER`, then the key `lock-after` of the config file, and else it is 10 minutes. The value is a number with a unit, such as `30m` or `8h`, which the crate `humantime` reads, and it is one second at least. The value `never` gives a server with no idle lock. A variable that is empty counts as not set. A value that the command cannot read stops it with an error before it reads a file.
 
 The server looks if its idle time is over only when a request arrives. So the command also starts the task `idle_timer`, which calls `Server::lock_if_idle` once each second. On a Linux machine the server key leaves the memory one second after the idle time at the latest, also when no request comes. The task writes one line to the standard error when it locks the server. The clock is the system clock, so the time that a machine sleeps counts as idle time.
 
-| Setting | Flag | Default |
-|---------|------|---------|
-| The vault name | `--vault` | `default` |
-| The folder of the server's own files | `--dir` | `$XDG_CONFIG_HOME/kessl/<name>`, or `$HOME/.config/kessl/<name>` |
-| The storage of the vault, as a URL | `--store` | `file://$XDG_DATA_HOME/kessl/<name>`, or `file://$HOME/.local/share/kessl/<name>` |
-| The address to listen on | `--listen` | `127.0.0.1:7377` |
-| The idle time | `--lock-after`, then the variable `KESSL_LOCK_AFTER` | `10m` |
-| The pinentry program of the prompt, for `run` only | `--pinentry` | `pinentry` |
+The server takes six settings: `vault`, `dir`, `store`, `listen`, `lock-after`, and `pinentry`. The command `run` alone takes the last two. Each one comes from its flag, then its variable, then the config file `config.toml` in the folder of the vault, then its default. The page [settings.md](settings.md) gives the names, the order, and the defaults of every setting.
 
 An XDG variable that is not set or is empty gives the folder under `$HOME`. Without `HOME` too, the command stops with an error.
 
-The default storage is that folder, also when its name has a `#`, a `?`, or a `%`. The function `open_storage` in `crates/kessl-server/src/main.rs` makes the URL from the folder with `Url::from_file_path`, which encodes these characters. A data folder that is not absolute stops the command with an error. A URL drops a `..` with the name before it, as text. So a `..` after a symbolic link gives another folder than the kernel gives.
+The default storage is that folder, also when its name has a `#`, a `?`, or a `%`. The function `Machine::get` in `crates/kessl-settings/src/machine.rs` makes the URL from the folder with `Url::from_file_path`, which encodes these characters. A data folder that is not absolute stops the command with an error. A URL drops a `..` with the name before it, as text. So a `..` after a symbolic link gives another folder than the kernel gives.
 
-Every vault has a vault name. A vault name has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters. The function `vault_name` in `crates/kessl-server/src/main.rs` and in `crates/kessl-bridge/src/main.rs` refuses every other name before the command reads or makes a file. The vault name only picks the defaults of `--dir` and of `--store`, and the folder where the bridge and the client look for `server.address` and for their token: `bridge.token` for the bridge, and `client.token` for the client. A flag that the user gives wins over the vault name.
+Every vault has a vault name. A vault name has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters. The function `Machine::load` in `crates/kessl-settings/src/machine.rs` refuses every other name before a program reads or makes a file. The vault name only picks the defaults of `--dir` and of `--store`, and the folder where the bridge and the client look for `server.address` and for their token: `bridge.token` for the bridge, and `client.token` for the client. A flag that the user gives wins over the vault name.
 
 One server process serves one vault. A second vault on the same machine needs its own `--listen`. When `kessl-server run` listens, it writes its address as one line, such as `http://127.0.0.1:7377`, to the file `server.address` in its own folder. The bridge and the client read that file when they get no `--server`, so a vault name alone is enough for the three of them. The server does not remove the file when it stops. Only the client looks for a vault name upward from the current folder, in a file `.kessl`.
 
 The folder has the mode `0700` and holds three files with the mode `0600`: `server.key` with the sealed server key, `client.token`, and `bridge.token`. It also holds `server.address` while a server has run on it. Each token is the lowercase hex of 32 random bytes. The command `kessl-server run` stops with an error when `server.key` is there and one of the two token files is not. The sealed bytes are the text of the server key, encrypted with the PIN.
 
-The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. Without `--server`, the function `server_address` in `crates/kessl-bridge/src/main.rs` reads `$XDG_CONFIG_HOME/kessl/<name>/server.address`, and it gives `http://127.0.0.1:7377` when the folder holds no such file. The bridge prints the address that it uses on the standard error. The default token file is `$XDG_CONFIG_HOME/kessl/<name>/bridge.token`, or `$HOME/.config/kessl/<name>/bridge.token`. The two defaults do not follow a `--dir` of the server. The function `device_name` in `crates/kessl-bridge/src/lib.rs` gives the name of the device: `kessl` for the vault `default`, and `kessl (<name>)` for every other vault, so a browser can tell two security keys apart. The bridge needs read and write access to `/dev/uhid`.
+The bridge takes four settings: `vault`, `dir`, `server`, and `bridge-token-file`. When no flag, no variable, and no key of the config file gives `server`, its value is the address in the file `server.address` of the folder of the vault, and `http://127.0.0.1:7377` when the folder holds no such file. The bridge prints the address that it uses on the standard error. The default token file is `bridge.token` in the folder of the vault. A server with its own `dir` needs the same `dir` for the bridge and the client, and the variable `KESSL_DIR` gives it to the three programs. The function `device_name` in `crates/kessl-bridge/src/lib.rs` gives the name of the device: `kessl` for the vault `default`, and `kessl (<name>)` for every other vault, so a browser can tell two security keys apart. The bridge needs read and write access to `/dev/uhid`.
 
 ### A second server
 
@@ -237,7 +231,7 @@ New server:     kessl-server run           → Vault::open with its own server k
 - **What**: One operation, `ask`, which shows a prompt to the owner and gives an `Answer`: the PIN, or nothing when the owner canceled or no prompt showed.
 - **Where**: The trait `Prompt` in `crates/kessl-server/src/prompt.rs`, and `Server::ask_owner` in `crates/kessl-server/src/server.rs`. The binary gives `Pinentry` in `crates/kessl-server/src/pinentry.rs`.
 - **Why it matters**: `Server::vault` and `Server::unlocked_or_ask` ask the owner when a request needs an entry and the server is locked, so the request goes on after the right PIN. `Server::unlocked` asks nobody. A request holds the mutex `last_refusal` while its prompt shows, so one prompt shows at a time, and the requests that arrive wait for its answer. The owner has three tries for the PIN. When the prompts unlock nothing, the requests get `423`, and the server asks again only after 30 seconds on the clock of the host. A vault with no PIN has no prompt, and a host that gives `None` to `Server::new` has none. The server drops the future of `ask` when the client ends its request, and then the prompt goes away. See [ADR-0011](adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
-- **On a Linux machine**: `Pinentry::find` takes the program of `--pinentry`: a path, or a name in a folder of `PATH`. With no such program, the binary gives no prompt and says so in one line at its start. For each prompt it runs the program and talks to it in the Assuan protocol: `SETTITLE`, `SETDESC` with the vault name, `SETPROMPT`, `SETERROR` after a wrong PIN, and `GETPIN`. An `ERR` answer, such as for a cancel, gives no PIN, and the binary prints the reason. The program gets the environment of the server, so it needs the display of the owner there.
+- **On a Linux machine**: `Pinentry::find` takes the program of the setting `pinentry`: a path, or a name in a folder of `PATH`. With no such program, the binary gives no prompt and says so in one line at its start. For each prompt it runs the program and talks to it in the Assuan protocol: `SETTITLE`, `SETDESC` with the vault name, `SETPROMPT`, `SETERROR` after a wrong PIN, and `GETPIN`. An `ERR` answer, such as for a cancel, gives no PIN, and the binary prints the reason. The program gets the environment of the server, so it needs the display of the owner there.
 
 ### The locked and unlocked state
 
@@ -297,6 +291,7 @@ New server:     kessl-server run           → Vault::open with its own server k
 - **An unlocked server locks itself after idle time**. See [ADR-0009](adr/0009-an-unlocked-server-locks-itself-after-idle-time.md).
 - **Each server has its own server key**. See [ADR-0010](adr/0010-each-server-has-its-own-server-key.md).
 - **A locked server asks its owner for the PIN**. See [ADR-0011](adr/0011-a-locked-server-asks-its-owner-for-the-pin.md).
+- **Every setting comes from four places, and a secret is no setting**. See [ADR-0012](adr/0012-every-setting-comes-from-four-places-and-a-secret-is-no-setting.md).
 
 ## Changes Log
 
@@ -313,3 +308,4 @@ New server:     kessl-server run           → Vault::open with its own server k
 - 2026-12-20: Added the idle lock: the flag `--lock-after` with the variable `KESSL_LOCK_AFTER`, the timer of the Linux binary, and a clock that gives the parts of a second.
 - 2026-12-20: Added the second server: the commands `join` and `add-server`, `Vault::add_recipient`, and the look of `Vault::put` at the list of recipients before and after each write.
 - 2026-12-20: Added the prompt: a locked server asks its owner for the PIN when a request needs an entry, the binary runs a pinentry program, and the bridge sends keepalive packets while its call to the server runs.
+- 2026-12-20: Every program takes its settings from a flag, a variable, the config file, or a default, through the crate `kessl-settings`. The settings moved to `settings.md`.

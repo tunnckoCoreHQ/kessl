@@ -1,4 +1,4 @@
-//! The startup of the server on a Linux machine: the flags, the storage, the key protection, the
+//! The startup of the server on a Linux machine: the settings, the storage, the key protection, the
 //! clock, the timer of the idle lock, and the prompt.
 
 mod pinentry;
@@ -16,8 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
 use kessl_server::{Clock, KeyProtection, Prompt, Server, Tokens};
+use kessl_settings::{Environment, Machine, Program, Setting};
 use kessl_vault::{KeyPair, Storage, Vault};
-use url::Url;
 use zeroize::Zeroizing;
 
 use crate::pinentry::Pinentry;
@@ -28,8 +28,6 @@ const BRIDGE_TOKEN_FILE: &str = "bridge.token";
 const SERVER_ADDRESS_FILE: &str = "server.address";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
 const PIN_VARIABLE: &str = "KESSL_PIN";
-const LOCK_AFTER_VARIABLE: &str = "KESSL_LOCK_AFTER";
-const DEFAULT_IDLE_TIME: Duration = Duration::from_secs(10 * 60);
 /// How often the timer of this machine looks if the idle time of the server is over.
 const IDLE_TIMER_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -45,36 +43,40 @@ enum Commands {
     /// Make a vault, seal the server key, and print the recovery key once
     ///
     /// The PIN comes from $KESSL_PIN, else from a prompt without echo that asks twice.
-    Init(Settings),
+    #[command(after_help = kessl_settings::HELP)]
+    Init(Flags),
     /// Listen, and make the vault first when there is none yet
     ///
     /// A new vault takes its PIN as `init` does, and the server starts unlocked. A server with a
     /// vault starts locked, unless $KESSL_PIN holds the PIN. A locked server asks for the PIN
     /// with the pinentry program when a request needs an entry.
+    #[command(after_help = kessl_settings::HELP)]
     Run {
         #[command(flatten)]
-        settings: Settings,
+        flags: Flags,
 
         /// Lock the server after this long with no use of an entry, such as 30m or 8h. The value
-        /// `never` turns the idle lock off [default: $KESSL_LOCK_AFTER, then 10m]
+        /// `never` turns the idle lock off [default: 10m]
         #[arg(long, value_name = "TIME")]
-        lock_after: Option<LockAfter>,
+        lock_after: Option<String>,
 
-        /// The pinentry program that asks for the PIN of a locked server
-        #[arg(long, value_name = "PROGRAM", default_value = "pinentry")]
-        pinentry: PathBuf,
+        /// The pinentry program that asks for the PIN of a locked server [default: pinentry]
+        #[arg(long, value_name = "PROGRAM")]
+        pinentry: Option<String>,
     },
     /// Make the server key and the tokens of a second server, and print its recipient
     ///
     /// The command makes no vault. Give the recipient to the command `add-server` of a server
     /// that holds the vault. The PIN of the new server key comes as `init` takes it.
-    Join(Settings),
+    #[command(after_help = kessl_settings::HELP)]
+    Join(Flags),
     /// Give the server key of another server a slot in every file of the vault
     ///
     /// The PIN of this server comes from $KESSL_PIN, else from a prompt without echo.
+    #[command(after_help = kessl_settings::HELP)]
     AddServer {
         #[command(flatten)]
-        settings: Settings,
+        flags: Flags,
 
         /// The recipient that the command `join` printed on the other server. Whoever changes
         /// it on the way gets a slot in every file
@@ -82,23 +84,43 @@ enum Commands {
     },
 }
 
+/// The flag of each setting that every command takes.
 #[derive(Args)]
-struct Settings {
-    /// The name of the vault, which picks the default folders
-    #[arg(long, default_value = "default", value_parser = vault_name)]
-    vault: String,
-
-    /// The folder of the server's own files [default: $XDG_CONFIG_HOME/kessl/<VAULT>]
+struct Flags {
+    /// The name of the vault, which picks the default folders [default: default]
     #[arg(long)]
-    dir: Option<PathBuf>,
+    vault: Option<String>,
+
+    /// The folder of the vault: config.toml and the server's own files [default: $XDG_CONFIG_HOME/kessl/<VAULT>]
+    #[arg(long)]
+    dir: Option<String>,
 
     /// The storage of the vault, as a URL [default: file://$XDG_DATA_HOME/kessl/<VAULT>]
     #[arg(long)]
     store: Option<String>,
 
-    /// The address to listen on
-    #[arg(long, default_value = "127.0.0.1:7377")]
-    listen: SocketAddr,
+    /// The address to listen on [default: 127.0.0.1:7377]
+    #[arg(long)]
+    listen: Option<String>,
+}
+
+impl Flags {
+    /// The settings of the server on this machine. `of_the_command` holds the flags that one
+    /// command alone takes.
+    fn settings(
+        self,
+        of_the_command: Vec<(Setting, Option<String>)>,
+    ) -> Result<Machine, kessl_settings::Error> {
+        let of_every_command = [
+            (Setting::Vault, self.vault),
+            (Setting::Dir, self.dir),
+            (Setting::Store, self.store),
+            (Setting::Listen, self.listen),
+        ];
+        let flags = of_every_command.into_iter().chain(of_the_command);
+
+        Machine::load(Program::Server, flags, Environment::of_process()?)
+    }
 }
 
 /// What `--lock-after` and `KESSL_LOCK_AFTER` take: an idle time such as `30m`, or `never` for no
@@ -150,17 +172,14 @@ impl Clock for SystemClock {
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
-        Commands::Init(settings) => init(settings).await,
+        Commands::Init(flags) => init(flags).await,
         Commands::Run {
-            settings,
+            flags,
             lock_after,
             pinentry,
-        } => run(settings, lock_after, &pinentry).await,
-        Commands::Join(settings) => join(settings),
-        Commands::AddServer {
-            settings,
-            recipient,
-        } => add_server(settings, &recipient).await,
+        } => run(flags, lock_after, pinentry).await,
+        Commands::Join(flags) => join(flags),
+        Commands::AddServer { flags, recipient } => add_server(flags, &recipient).await,
     };
 
     if let Err(error) = result {
@@ -171,9 +190,10 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
-    let dir = server_dir(settings.dir, &settings.vault)?;
-    let storage = open_storage(settings.store, &settings.vault)?;
+async fn init(flags: Flags) -> Result<(), Box<dyn Error>> {
+    let settings = flags.settings(Vec::new())?;
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    let storage = open_storage(&settings)?;
 
     make_vault(&dir, storage).await?;
 
@@ -181,13 +201,20 @@ async fn init(settings: Settings) -> Result<(), Box<dyn Error>> {
 }
 
 async fn run(
-    settings: Settings,
-    lock_after: Option<LockAfter>,
-    pinentry: &Path,
+    flags: Flags,
+    lock_after: Option<String>,
+    pinentry: Option<String>,
 ) -> Result<(), Box<dyn Error>> {
-    let idle_time = idle_time_from(lock_after)?;
-    let dir = server_dir(settings.dir, &settings.vault)?;
-    let storage = open_storage(settings.store, &settings.vault)?;
+    let of_run = vec![
+        (Setting::LockAfter, lock_after),
+        (Setting::Pinentry, pinentry),
+    ];
+    let settings = flags.settings(of_run)?;
+    let LockAfter(idle_time) = settings.get(Setting::LockAfter)?.parse()?;
+    let pinentry = PathBuf::from(settings.get(Setting::Pinentry)?.text);
+    let listen: SocketAddr = settings.get(Setting::Listen)?.parse()?;
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    let storage = open_storage(&settings)?;
 
     let pin = match dir.join(SERVER_KEY_FILE).exists() {
         true => pin_variable(),
@@ -202,7 +229,7 @@ async fn run(
         bridge: bridge_token.trim().to_owned(),
     };
 
-    let prompt = Pinentry::find(pinentry, &settings.vault)
+    let prompt = Pinentry::find(&pinentry, &settings.vault().text)
         .map(|pinentry| Arc::new(pinentry) as Arc<dyn Prompt>);
     let unlocks_by = match prompt {
         Some(_) => "it asks for the PIN when a request needs an entry",
@@ -233,7 +260,7 @@ async fn run(
         tokio::spawn(idle_timer(server.clone()));
     }
 
-    let listener = tokio::net::TcpListener::bind(settings.listen).await?;
+    let listener = tokio::net::TcpListener::bind(listen).await?;
     let address = listener.local_addr()?;
     fs::write(dir.join(SERVER_ADDRESS_FILE), format!("http://{address}\n"))?;
     eprintln!("kessl-server: listening on {address}");
@@ -267,8 +294,9 @@ async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, B
     Ok(pin)
 }
 
-fn join(settings: Settings) -> Result<(), Box<dyn Error>> {
-    let dir = server_dir(settings.dir, &settings.vault)?;
+fn join(flags: Flags) -> Result<(), Box<dyn Error>> {
+    let settings = flags.settings(Vec::new())?;
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     refuse_server_files(&dir)?;
 
     let pin = new_pin("no terminal to ask for a PIN: run `kessl-server join` in a terminal")?;
@@ -284,9 +312,10 @@ fn join(settings: Settings) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn add_server(settings: Settings, recipient: &str) -> Result<(), Box<dyn Error>> {
-    let dir = server_dir(settings.dir, &settings.vault)?;
-    let storage = open_storage(settings.store, &settings.vault)?;
+async fn add_server(flags: Flags, recipient: &str) -> Result<(), Box<dyn Error>> {
+    let settings = flags.settings(Vec::new())?;
+    let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    let storage = open_storage(&settings)?;
     let server_key = open_server_key(&dir)?;
 
     let vault: Vault = Vault::open(storage, &server_key).await?;
@@ -335,26 +364,6 @@ fn open_server_key(dir: &Path) -> Result<KeyPair, Box<dyn Error>> {
     )?)
 }
 
-/// The idle time of the server: from the flag, else from the variable `KESSL_LOCK_AFTER`, else 10
-/// minutes. It gives `None` for no idle lock. An empty variable counts as not set.
-fn idle_time_from(flag: Option<LockAfter>) -> Result<Option<Duration>, Box<dyn Error>> {
-    if let Some(LockAfter(idle_time)) = flag {
-        return Ok(idle_time);
-    }
-
-    let variable = std::env::var(LOCK_AFTER_VARIABLE)
-        .ok()
-        .filter(|text| !text.is_empty());
-    let Some(text) = variable else {
-        return Ok(Some(DEFAULT_IDLE_TIME));
-    };
-    let LockAfter(idle_time) = text
-        .parse()
-        .map_err(|reason| format!("the variable {LOCK_AFTER_VARIABLE} holds {text:?}: {reason}"))?;
-
-    Ok(idle_time)
-}
-
 /// Locks the server when its idle time is over, also when no request comes. The server looks
 /// only when a request arrives, so this timer makes it look in between. Then the server key
 /// leaves the memory one second after the idle time at the latest.
@@ -399,54 +408,10 @@ fn new_pin(no_terminal: &str) -> Result<Zeroizing<String>, Box<dyn Error>> {
     Ok(pin)
 }
 
-/// The name of a vault has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters.
-fn vault_name(text: &str) -> Result<String, &'static str> {
-    let allowed =
-        |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte);
-    if !(1..=64).contains(&text.len()) || !text.bytes().all(allowed) {
-        return Err(
-            "a vault name has lowercase letters, digits, `-`, and `_`, from 1 to 64 characters",
-        );
-    }
+fn open_storage(settings: &Machine) -> Result<Storage, kessl_settings::Error> {
+    let url = settings.get(Setting::Store)?;
 
-    Ok(text.to_owned())
-}
-
-fn server_dir(flag: Option<PathBuf>, vault: &str) -> Result<PathBuf, Box<dyn Error>> {
-    match flag {
-        Some(dir) => Ok(dir),
-        None => Ok(xdg_home("XDG_CONFIG_HOME", ".config")?
-            .join("kessl")
-            .join(vault)),
-    }
-}
-
-fn open_storage(flag: Option<String>, vault: &str) -> Result<Storage, Box<dyn Error>> {
-    let url = match flag {
-        Some(url) => url,
-        None => {
-            let folder = xdg_home("XDG_DATA_HOME", ".local/share")?
-                .join("kessl")
-                .join(vault);
-
-            // The folder as plain text in a URL ends at a `#` or a `?`, and its `%41` reads as `A`.
-            Url::from_file_path(&folder)
-                .map_err(|()| format!("{} is no absolute folder", folder.display()))?
-                .into()
-        }
-    };
-
-    Ok(kessl_vault::storage_from_url(&url, std::env::vars())?)
-}
-
-fn xdg_home(variable: &str, fallback: &str) -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(folder) = std::env::var_os(variable).filter(|folder| !folder.is_empty()) {
-        return Ok(PathBuf::from(folder));
-    }
-
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-
-    Ok(PathBuf::from(home).join(fallback))
+    kessl_vault::storage_from_url(&url.text, std::env::vars()).map_err(|error| url.refused(error))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {

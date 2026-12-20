@@ -121,7 +121,7 @@ kessl-server: the server starts locked, and it asks for the PIN when a request n
 kessl-server: listening on 127.0.0.1:7377
 ```
 
-When a login in a browser or a command of the client needs an entry, the server shows a prompt for the PIN. It runs the program `pinentry` of the machine, or the program of the flag `--pinentry`. With the right PIN it unlocks and answers the request. You have three tries. After a cancel, the server answers `locked` for 30 seconds and shows no prompt in that time.
+When a login in a browser or a command of the client needs an entry, the server shows a prompt for the PIN. It runs the program `pinentry` of the machine, or the program of the setting `pinentry`. With the right PIN it unlocks and answers the request. You have three tries. After a cancel, the server answers `locked` for 30 seconds and shows no prompt in that time.
 
 On a machine with no pinentry program, the server says so at its start, and a locked server refuses every request for an entry. The client also asks for the PIN and unlocks the server.
 
@@ -152,19 +152,23 @@ The variable `KESSL_PIN` gives the PIN to a machine that must start with no pers
 
 A new vault takes its PIN from the variable too, with no prompt. Then `kessl-server run` prints the recovery key to its standard output, and for a service that is the log.
 
-### The flags
+### The settings
 
-| Flag | Command | What it sets | Default |
-| --- | --- | --- | --- |
-| `--vault` | both | The name of the vault, which picks the default folders | `default` |
-| `--dir` | `kessl-server` | The folder of the server's own files | `$XDG_CONFIG_HOME/kessl/<name>` |
-| `--store` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
-| `--listen` | `kessl-server` | The address to listen on | `127.0.0.1:7377` |
-| `--lock-after` | `kessl-server run` | The idle time: the server locks itself after this long with no use of an entry, such as `30m` or `8h`. The value `never` turns the idle lock off. | The variable `KESSL_LOCK_AFTER`, then `10m` |
-| `--server` | `kessl-bridge` | The address of the server | The address in the file `server.address` that the server of the vault wrote, then `http://127.0.0.1:7377` |
-| `--token-file` | `kessl-bridge` | The file that holds the bridge token | `$XDG_CONFIG_HOME/kessl/<name>/bridge.token` |
+Every setting comes from one of four places, in this order: its flag, its variable `KESSL_<NAME>`, the file `config.toml` in the folder of the vault, and its default. The key in the file is the name of the flag, such as `listen = "127.0.0.1:7400"`. The command `kessl settings` prints every setting of each program with its value and the place it came from. A secret is never a setting: the PIN and the tokens stay in their variables and their own files. The page [docs/settings.md](docs/settings.md) gives the contract.
 
-An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/kessl/<name>` and `$HOME/.local/share/kessl/<name>`. The URL of a storage is `file:///folder` for a local folder, or `s3://bucket/folder` for a storage with the S3 API, which takes its settings from the `AWS_*` variables of the environment. The token file of the bridge does not follow a `--dir` of the server.
+| Flag | Variable | Command | What it sets | Default |
+| --- | --- | --- | --- | --- |
+| `--vault` | `KESSL_VAULT` | all three | The name of the vault, which picks the default folders | `default` |
+| `--dir` | `KESSL_DIR` | all three | The folder of the vault: `config.toml` and the own files of the program | `$XDG_CONFIG_HOME/kessl/<name>` |
+| `--store` | `KESSL_STORE` | `kessl-server` | The storage of the vault, as a URL | `file://$XDG_DATA_HOME/kessl/<name>` |
+| `--listen` | `KESSL_LISTEN` | `kessl-server` | The address to listen on | `127.0.0.1:7377` |
+| `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server run` | The idle time: the server locks itself after this long with no use of an entry, such as `30m` or `8h`. The value `never` turns the idle lock off. | `10m` |
+| `--pinentry` | `KESSL_PINENTRY` | `kessl-server run` | The pinentry program that asks for the PIN of a locked server | `pinentry` |
+| `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The address of the server | The address in the file `server.address` that the server of the vault wrote, then `http://127.0.0.1:7377` |
+| `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | The file that holds the client token | `client.token` in the folder of the vault |
+| `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl-bridge` | The file that holds the bridge token | `bridge.token` in the folder of the vault |
+
+An XDG variable that is not set gives the folder under `$HOME`: `$HOME/.config/kessl/<name>` and `$HOME/.local/share/kessl/<name>`. The URL of a storage is `file:///folder` for a local folder, or `s3://bucket/folder` for a storage with the S3 API, which takes its settings from the `AWS_*` variables of the environment. The config file cannot give `vault` and `dir`, because they find the file.
 
 ### More than one vault
 
@@ -212,6 +216,7 @@ kessl set example.com/alice < new-password.txt
 kessl rm example.com/todo
 kessl lock && kessl unlock
 kessl vault                                     # default  the default
+kessl settings                                  # every setting, its value, and its place
 ```
 
 An entry is named `<site>/<name>`. When a site has several entries with that name, the command fails and lists their ids, and `<site>/<id>` picks one.
@@ -227,7 +232,7 @@ An entry is named `<site>/<name>`. When a site has several entries with that nam
 | `6` | The server refuses the client token, or the client finds none |
 | `7` | No server answers at the address |
 
-The client picks its vault from `--vault`, then the variable `KESSL_VAULT`, then a file `.kessl` from the current folder upward that holds the name on one line, then `default`. It picks the server from `--server`, then `KESSL_SERVER`, then the file `server.address` of the vault, and the client token from `--token-file`, then `KESSL_TOKEN`, then the file `client.token` of the vault. The page [docs/cli.md](docs/cli.md) gives every command, every flag, and the JSON of each answer. The file [docs/skills/kessl/SKILL.md](docs/skills/kessl/SKILL.md) is a skill for an agent that uses the client.
+The client picks its vault from `--vault`, then the variable `KESSL_VAULT`, then a file `.kessl` from the current folder upward that holds the name on one line, then `default`. It picks the server from `--server`, then `KESSL_SERVER`, then the key `server` of `config.toml`, then the file `server.address` of the vault, and the client token from `--client-token-file`, then `KESSL_TOKEN`, then the file `client.token` of the vault. The page [docs/cli.md](docs/cli.md) gives every command, every flag, and the JSON of each answer. The file [docs/skills/kessl/SKILL.md](docs/skills/kessl/SKILL.md) is a skill for an agent that uses the client.
 
 ### Other clients
 

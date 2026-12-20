@@ -3,13 +3,14 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kessl_bridge::{Device, Server};
+use kessl_settings::{Program, Setting};
 use soft_fido2_transport::ctaphid::BROADCAST_CID;
 use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
 
@@ -576,16 +577,37 @@ fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
     assert_eq!(message.data, answer);
 }
 
-/// Runs the binary with a config home that holds no bridge token, and returns why it stops.
-fn why_the_binary_stops(flags: &[&str]) -> String {
-    let stopped = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"))
-        .args(flags)
-        .env("XDG_CONFIG_HOME", "/no-config-home")
-        .output()
-        .unwrap();
+/// The binary with a config home, and with no variable of a setting from the test run.
+fn binary(config_home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"));
+    command.env("XDG_CONFIG_HOME", config_home);
+    for setting in Setting::ALL {
+        command.env_remove(setting.variable());
+    }
+
+    command
+}
+
+/// Runs a command of the binary that must stop, and returns why it stops.
+fn why_it_stops(command: &mut Command) -> String {
+    let stopped = command.output().unwrap();
 
     assert!(!stopped.status.success());
     String::from_utf8(stopped.stderr).unwrap()
+}
+
+/// Runs the binary with a config home that holds no bridge token, and returns why it stops.
+fn why_the_binary_stops(flags: &[&str]) -> String {
+    why_it_stops(binary(Path::new("/no-config-home")).args(flags))
+}
+
+/// A config home in the temp folder of the tests, with the folder of the vault `work`.
+fn config_home_with_work(name: &str) -> (PathBuf, PathBuf) {
+    let config_home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let folder = config_home.join("kessl/work");
+    fs::create_dir_all(&folder).unwrap();
+
+    (config_home, folder)
 }
 
 #[test]
@@ -601,14 +623,89 @@ fn a_vault_name_picks_the_default_token_file() {
         work.contains("/no-config-home/kessl/work/bridge.token"),
         "{work}"
     );
+
+    let by_variable = why_it_stops(binary(Path::new("/no-config-home")).env("KESSL_VAULT", "work"));
+    assert!(
+        by_variable.contains("/no-config-home/kessl/work/bridge.token"),
+        "{by_variable}"
+    );
 }
 
 #[test]
-fn the_token_file_flag_wins_over_the_vault_name() {
-    let reason = why_the_binary_stops(&["--vault", "work", "--token-file", "/no-folder/own.token"]);
+fn the_bridge_token_file_flag_wins_over_the_vault_name() {
+    let reason = why_the_binary_stops(&[
+        "--vault",
+        "work",
+        "--bridge-token-file",
+        "/no-folder/own.token",
+    ]);
 
     assert!(reason.contains("/no-folder/own.token"), "{reason}");
     assert!(!reason.contains("/no-config-home"), "{reason}");
+}
+
+#[test]
+fn the_bridge_token_file_comes_from_the_flag_then_the_variable_then_the_config_file() {
+    let (config_home, folder) = config_home_with_work("token-file");
+    let config = "bridge-token-file = \"/of-the-file/own.token\"\n";
+    fs::write(folder.join("config.toml"), config).unwrap();
+    let work = || {
+        let mut command = binary(&config_home);
+        command.args(["--vault", "work"]);
+
+        command
+    };
+
+    let by_file = why_it_stops(&mut work());
+    assert!(by_file.contains("/of-the-file/own.token"), "{by_file}");
+
+    let variable = ("KESSL_BRIDGE_TOKEN_FILE", "/of-the-variable/own.token");
+    let by_variable = why_it_stops(work().env(variable.0, variable.1));
+    assert!(
+        by_variable.contains("/of-the-variable/own.token"),
+        "{by_variable}"
+    );
+
+    let flag = ["--bridge-token-file", "/of-the-flag/own.token"];
+    let by_flag = why_it_stops(work().args(flag).env(variable.0, variable.1));
+    assert!(by_flag.contains("/of-the-flag/own.token"), "{by_flag}");
+}
+
+#[test]
+fn a_dir_holds_the_config_file_and_the_bridge_token_file() {
+    let (_, own) = config_home_with_work("own-dir");
+    fs::write(
+        own.join("config.toml"),
+        "server = \"http://127.0.0.1:7500\"\n",
+    )
+    .unwrap();
+    let own = own.to_str().unwrap();
+
+    let by_flag = why_the_binary_stops(&["--dir", own]);
+    let by_variable = why_it_stops(binary(Path::new("/no-config-home")).env("KESSL_DIR", own));
+
+    for reason in [by_flag, by_variable] {
+        assert!(
+            reason.contains("the server is http://127.0.0.1:7500\n"),
+            "{reason}"
+        );
+        assert!(reason.contains(&format!("{own}/bridge.token")), "{reason}");
+    }
+}
+
+#[test]
+fn a_config_file_with_a_key_that_is_no_setting_stops_the_bridge() {
+    let (config_home, folder) = config_home_with_work("no-setting");
+    fs::write(
+        folder.join("config.toml"),
+        "sever = \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+
+    let reason = why_it_stops(binary(&config_home).args(["--vault", "work"]));
+
+    assert!(reason.contains("`sever` is no setting"), "{reason}");
+    assert!(!reason.contains("the server is"), "{reason}");
 }
 
 #[test]
@@ -630,37 +727,67 @@ fn the_device_is_named_kessl_for_the_default_vault_and_names_every_other_vault()
 }
 
 #[test]
-fn the_server_comes_from_the_flag_then_the_address_file_of_the_vault_then_the_default() {
-    let config_home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("address-file");
-    let folder = config_home.join("kessl/work");
-    fs::create_dir_all(&folder).unwrap();
+fn the_server_comes_from_the_flag_then_the_variable_then_the_config_file_then_the_address_file() {
+    let (config_home, folder) = config_home_with_work("address-file");
+    let _ = fs::remove_file(folder.join("config.toml"));
     fs::write(folder.join("server.address"), "http://127.0.0.1:7400\n").unwrap();
-    let server_of = |flags: &[&str]| {
-        let stopped = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"))
-            .args(flags)
-            .env("XDG_CONFIG_HOME", &config_home)
-            .output()
-            .unwrap();
+    let work = || {
+        let mut command = binary(&config_home);
+        command.args(["--vault", "work"]);
 
-        assert!(!stopped.status.success());
-        String::from_utf8(stopped.stderr).unwrap()
+        command
     };
 
-    let written = server_of(&["--vault", "work"]);
+    let written = why_it_stops(&mut work());
     assert!(
         written.contains("the server is http://127.0.0.1:7400\n"),
         "{written}"
     );
 
-    let flag = server_of(&["--vault", "work", "--server", "http://127.0.0.1:9"]);
+    fs::write(
+        folder.join("config.toml"),
+        "server = \"http://127.0.0.1:7500/\"\n",
+    )
+    .unwrap();
+    let by_file = why_it_stops(&mut work());
     assert!(
-        flag.contains("the server is http://127.0.0.1:9\n"),
-        "{flag}"
+        by_file.contains("the server is http://127.0.0.1:7500\n"),
+        "{by_file}"
     );
 
-    let default = server_of(&[]);
+    let variable = ("KESSL_SERVER", "http://127.0.0.1:7600");
+    let by_variable = why_it_stops(work().env(variable.0, variable.1));
+    assert!(
+        by_variable.contains("the server is http://127.0.0.1:7600\n"),
+        "{by_variable}"
+    );
+
+    let flag = ["--server", "http://127.0.0.1:9"];
+    let by_flag = why_it_stops(work().args(flag).env(variable.0, variable.1));
+    assert!(
+        by_flag.contains("the server is http://127.0.0.1:9\n"),
+        "{by_flag}"
+    );
+
+    let default = why_it_stops(&mut binary(&config_home));
     assert!(
         default.contains("the server is http://127.0.0.1:7377\n"),
         "{default}"
     );
+}
+
+#[test]
+fn the_flags_are_the_settings_of_the_bridge() {
+    let help = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+
+    for setting in Setting::ALL {
+        let of_the_bridge = setting.programs().contains(&Program::Bridge);
+        let flag = format!("{} <", setting.flag());
+        assert_eq!(help.contains(&flag), of_the_bridge, "{flag}: {help}");
+    }
+    assert!(help.contains("KESSL_<NAME>"), "{help}");
 }

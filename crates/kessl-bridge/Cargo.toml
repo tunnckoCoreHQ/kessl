@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+kessl-settings = { path = "../kessl-settings" }
 soft-fido2-transport = "0.21"
 ureq = "3.6"
 

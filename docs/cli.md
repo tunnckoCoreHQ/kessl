@@ -52,6 +52,7 @@ An entry is named `<site>/<name>`, split at the first `/`. The function `find_en
 | `kessl derive <entry> <context> [--length 32]` | | The derived key of a `seed` entry, as hex | `{"key": "<hex>"}` |
 | `kessl gen` | | A new random secret | `{"value": "<text>"}` |
 | `kessl vault` | | The vault name and where it comes from, with a tab between | `{"vault", "source", "file"}` |
+| `kessl settings` | | One line for each setting of each of the three programs: the program, the name, the value, and the place that gave the value, with a tab between | A list of `{"program", "name", "value", "source", "file", "reason", "variable"}` |
 
 ### The status of the server
 
@@ -90,19 +91,21 @@ A flag that the kind does not take is a usage failure. With `--json`, `add` and 
 
 ## Which vault, server, and client token
 
-The functions are in `crates/kessl-cli/src/settings.rs`. Every command takes the flags `--vault`, `--server`, `--token-file`, and `--json`, before or after its name. A variable that is empty counts as not set.
+The client takes four settings: `vault`, `dir`, `server`, and `client-token-file`. Each one comes from its flag, then its variable, then the config file `config.toml` in the folder of the vault, then its default. The page [settings.md](settings.md) gives the names, the order, and the defaults of every setting. Every command takes the flags `--vault`, `--dir`, `--server`, `--client-token-file`, and `--json`, before or after its name. A variable that is empty counts as not set.
 
-| What | Order | Function |
-|------|-------|----------|
-| The vault name | `--vault`, then the variable `KESSL_VAULT`, then the nearest file `.kessl` from the current folder upward, then `default` | `choose_vault` |
-| The address of the server | `--server`, then `KESSL_SERVER`, then the file `server.address` in the folder of the vault, then `http://127.0.0.1:7377` | `server_address` |
-| The client token | The file of `--token-file`, then `KESSL_TOKEN`, which holds the token itself, then the file `client.token` in the folder of the vault | `client_token` |
+| What | Order |
+|------|-------|
+| The vault name | `--vault`, then the variable `KESSL_VAULT`, then the nearest file `.kessl` from the current folder upward, then `default` |
+| The address of the server | `--server`, then `KESSL_SERVER`, then the key `server` of the config file, then the file `server.address` in the folder of the vault, then `http://127.0.0.1:7377` |
+| The client token | The file of `--client-token-file`, then `KESSL_TOKEN`, which holds the token itself, then the file that the setting `client-token-file` names, which is `client.token` in the folder of the vault by default. The function `client_token` in `crates/kessl-cli/src/settings.rs` reads it. |
 
-The file `.kessl` holds the vault name on its first line. The folder of the vault is `$XDG_CONFIG_HOME/kessl/<name>`, or `$HOME/.config/kessl/<name>`: the default folder of the own files of the server. The command `kessl-server run` writes its address to `server.address` there, so a vault name alone finds the server and the client token. A server with its own `--dir` needs `--server` and `--token-file`, or the two variables.
+The file `.kessl` holds the vault name on its first line. The folder of the vault is the setting `dir`, and `$XDG_CONFIG_HOME/kessl/<name>` or `$HOME/.config/kessl/<name>` by default: the default folder of the own files of the server. The command `kessl-server run` writes its address to `server.address` there, so a vault name alone finds the server and the client token. A server with its own `--dir` needs the same `--dir` or `KESSL_DIR` for the client. A client on a machine with no server needs no file of a server: its folder holds its own `config.toml`, and the key `server` gives the address.
 
 The client uses no HTTP proxy. The function `Server::new` in `crates/kessl-cli/src/server.rs` turns off the proxy of `ureq`. So the client ignores the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms, because an HTTP proxy would get the client token, the PIN, and every secret in plain text.
 
 `kessl vault` prints the vault name and its source: `the flag --vault`, `the variable KESSL_VAULT`, `the file <path>`, or `the default`. It asks no server.
+
+`kessl settings` prints every setting of each of the three programs with its value and its place, and a setting with no value with the reason. It finds the settings of each program apart, the way that program finds them when it starts in the same folder with the same variables. It asks no server. The page [settings.md](settings.md) gives its contract.
 
 ## Skill for agents
 
@@ -115,3 +118,4 @@ The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the clie
 - 2026-12-20: The client uses no HTTP proxy of the environment.
 - 2026-12-20: The command `kessl status` shows the time until the idle lock.
 - 2026-12-20: A command waits two minutes for the server, because a locked server can ask its owner for the PIN first.
+- 2026-12-20: The client takes its settings from a flag, a variable, the config file, or a default. Added `kessl settings` and `--dir`, and `--token-file` is now `--client-token-file`.

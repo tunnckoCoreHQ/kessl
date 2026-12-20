@@ -6,7 +6,7 @@ updated: 2026-12-20
 
 > Last updated: 2026-12-20
 
-The repo is one cargo workspace with four crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
+The repo is one cargo workspace with six crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
 
 ## Directory Tree
 
@@ -45,12 +45,21 @@ kessl/
 │   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
 │   │   ├── src/
 │   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
-│   │   │   └── main.rs         # The flags, the address file, the bridge token file, the device
+│   │   │   └── main.rs         # The settings, the bridge token file, the device
 │   │   └── tests/              # bridge, and proxy
+│   ├── kessl-settings/         # The settings: their names, and the order of the places that give a value
+│   │   ├── src/
+│   │   │   ├── lib.rs          # The public names of the crate
+│   │   │   ├── setting.rs      # Setting, Program: the names, and the order of the places
+│   │   │   ├── value.rs        # Value, Source: a value and the place that gave it
+│   │   │   ├── file.rs         # ConfigFile: the keys and the values of config.toml
+│   │   │   ├── machine.rs      # Machine, Environment: the settings of a program on a Linux machine
+│   │   │   └── error.rs        # Error
+│   │   └── tests/              # names, order, file, and machine
 │   └── kessl-cli/              # The client: the binary kessl
 │       ├── src/
 │       │   ├── main.rs         # The commands, the name of an entry, the answers
-│       │   ├── settings.rs     # Which vault, which server, which client token
+│       │   ├── settings.rs     # The client token
 │       │   ├── server.rs       # The calls to the HTTP API
 │       │   └── failure.rs      # Failure and the exit codes
 │       └── tests/              # cli: the binary kessl against a real kessl-server
@@ -83,10 +92,12 @@ kessl/
 
 - `kessl-vault` → no other crate of the workspace. It has no HTTP, starts no process, and takes the current time from its caller.
 - `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN to the library as a value.
+- The binary of `kessl-server` → `kessl-settings`, for its settings. The library does not use it.
 - The tests of `kessl-server` → `kessl-bridge`, for the test of the whole chain in `tests/chain.rs`. No code in `src/` uses the bridge.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.
-- `kessl-bridge` → no other crate of the workspace. It talks to the server only over `POST /v1/ctap`.
-- `kessl-cli` → no other crate of the workspace. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
+- `kessl-settings` → no other crate of the workspace. Its names and its order read no file and no variable of a process. Only the module `machine.rs` does that, and it builds only for Unix.
+- `kessl-bridge` → `kessl-settings` only, for its settings. It talks to the server only over `POST /v1/ctap`.
+- `kessl-cli` → `kessl-settings` only, for its settings. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
 
 ## Changes Log
 
@@ -101,3 +112,4 @@ kessl/
 - 2026-12-20: Added `.sampo/` and the action `nightly-version`.
 - 2026-12-20: Added the test `recipients` of the vault.
 - 2026-12-20: Added `prompt.rs`, `pinentry.rs`, and the test `prompt` of the server.
+- 2026-12-20: Added the crate `kessl-settings`, which the three binaries use.

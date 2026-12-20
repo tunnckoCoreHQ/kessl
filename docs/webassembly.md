@@ -10,13 +10,16 @@ This page says which crates compile for the target `wasm32-unknown-unknown` toda
 
 ## What compiles
 
-The crate `kessl-vault` and the library of `kessl-server` compile for `wasm32-unknown-unknown`. The vault crate compiles with and without the cargo feature `s3`. The job `wasm` in `.depot/workflows/ci.yml` runs these checks:
+The crate `kessl-vault`, the library of `kessl-server`, and the crate `kessl-settings` compile for `wasm32-unknown-unknown`. The vault crate compiles with and without the cargo feature `s3`. The job `wasm` in `.depot/workflows/ci.yml` runs these checks:
 
 ```sh
 cargo check -p kessl-vault --target wasm32-unknown-unknown
 cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
 cargo check -p kessl-server --lib --target wasm32-unknown-unknown
+cargo check -p kessl-settings --target wasm32-unknown-unknown
 ```
+
+The settings crate gives the names of the settings and the order of the places that give a value, so a server on this target takes each setting from the variable of the same name. Its module `machine.rs`, with the settings of a Linux machine, builds only for Unix. See [settings.md](settings.md).
 
 Two parts of `crates/kessl-vault/Cargo.toml` make the vault crate compile:
 
@@ -48,3 +51,4 @@ The check of the server has `--lib`, because the binary `kessl-server` is the st
 
 - 2026-12-20: First version.
 - 2026-12-20: The library of `kessl-server` compiles for this target.
+- 2026-12-20: The crate `kessl-settings` compiles for this target.
