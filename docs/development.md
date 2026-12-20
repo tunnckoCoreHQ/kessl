@@ -24,11 +24,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI also runs the job `wasm`, which checks that `kessl-vault` compiles for WebAssembly. It needs `rustup target add wasm32-unknown-unknown`. The page [webassembly.md](webassembly.md) says what compiles for that target.
+CI also runs the job `wasm`, which checks that `kessl-vault` and the library of `kessl-server` compile for WebAssembly. It needs `rustup target add wasm32-unknown-unknown`. The page [webassembly.md](webassembly.md) says what compiles for that target.
 
 ```sh
 cargo check -p kessl-vault --target wasm32-unknown-unknown
 cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
+cargo check -p kessl-server --lib --target wasm32-unknown-unknown
 ```
 
 ## Testing
@@ -38,7 +39,7 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 | Tests | What they use in place of the machine |
 |-------|---------------------------------------|
 | `crates/kessl-vault/tests/` | The storage `memory:///` and local temp folders |
-| `crates/kessl-server/tests/api.rs`, `passkey.rs` | A key protection of the test, and CTAP requests that the test builds as a browser does |
+| `crates/kessl-server/tests/api.rs`, `passkey.rs` | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does |
 | `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing |
 | `crates/kessl-server/tests/chain.rs` | The binary `kessl-server` on a temp folder with the same `systemd-creds` of the test, the loop of the bridge on a `Device` in memory, and CTAPHID packets that the test builds as Chromium 159.0.8154.107 sends them. Its tests are the only ones that run the server and the bridge together. |
 | `crates/kessl-bridge/tests/bridge.rs` | A `Device` in memory and a fake server on `tiny_http`. The tests of the flags run the binary `kessl-bridge` with no bridge token file, so it stops before it makes a device. |
@@ -75,3 +76,4 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 - 2026-12-20: Added the merge queue of `master`.
 - 2026-12-20: The tests of the server and of the whole chain use the bridge token.
 - 2026-12-20: The repo has auto-merge, so a pull request enters the queue by itself.
+- 2026-12-20: Added the check of the library of `kessl-server` for WebAssembly, and the clock of the tests.

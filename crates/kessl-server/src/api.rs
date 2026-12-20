@@ -1,7 +1,5 @@
 //! The HTTP API of the server.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{Method, StatusCode, header};
@@ -220,7 +218,7 @@ async fn add_entry(
     let vault = server.vault().await?;
     let new: NewEntry = read_json(&body)?;
 
-    let mut entry = Entry::new(&new.site, &new.name, new.secret, now());
+    let mut entry = Entry::new(&new.site, &new.name, new.secret, server.now());
     if let Some(passkey) = passkey_in(&entry.site, &entry.secret)? {
         entry.id = hex::encode(passkey.id());
     }
@@ -259,7 +257,7 @@ async fn replace_entry(
     let mut entry = vault.get(&site, &id).await?;
     entry.name = replacement.name;
     entry.secret = replacement.secret;
-    entry.updated = now();
+    entry.updated = server.now();
     vault.put(&entry).await?;
 
     Ok(Json(without_secret(&entry)))
@@ -282,7 +280,7 @@ async fn next_code(
 ) -> Result<Json<Value>, ApiError> {
     let vault = server.vault().await?;
 
-    let code = vault.code(&site, &id, now()).await?;
+    let code = vault.code(&site, &id, server.now()).await?;
 
     Ok(Json(json!({"code": code})))
 }
@@ -319,7 +317,7 @@ async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, Api
         security_key,
     } = &mut *unlocked;
 
-    let Some(answer) = session::answer(vault, security_key, &body, now()).await? else {
+    let Some(answer) = session::answer(vault, security_key, &body, server.now()).await? else {
         return Ok(StatusCode::ACCEPTED.into_response());
     };
 
@@ -367,13 +365,6 @@ fn invalid_passkey() -> ApiError {
         "invalid_secret",
         "the credential is no passkey of this site and id",
     )
-}
-
-/// The seconds since the Unix epoch.
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 /// An entry as a list shows it: `id`, `site`, `name`, `kind`, `created`, and `updated`.

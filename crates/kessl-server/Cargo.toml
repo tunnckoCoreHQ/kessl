@@ -10,22 +10,32 @@ repository.workspace = true
 # The storage with the S3 API.
 s3 = ["kessl-vault/s3"]
 
+# What the library needs on every target. It builds for `wasm32-unknown-unknown`.
 [dependencies]
 kessl-vault = { path = "../kessl-vault" }
 
-axum = "0.8"
-clap = { version = "4", features = ["derive"] }
+axum = { version = "0.8", default-features = false, features = ["json", "query"] }
 getrandom = "0.4"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-soft-fido2-ctap = { version = "0.21", features = ["experimental-ml-dsa"] }
+soft-fido2-ctap = { version = "0.21", default-features = false, features = ["experimental-ml-dsa"] }
 subtle = "2"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
-rpassword = "7"
-url = "2"
+tokio = { version = "1", features = ["sync"] }
 zeroize = "1"
+
+# What the binary needs, which is the startup on a Linux machine. The features `net`, `signal`,
+# and `rt-multi-thread` of `tokio` do not build for `wasm32`. The feature `std` of
+# `soft-fido2-ctap` reads the system clock, which panics on `wasm32-unknown-unknown`, and it
+# gives `mlock` for the key bytes on a machine.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+soft-fido2-ctap = { version = "0.21", features = ["std"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+url = "2"
 
 [dev-dependencies]
 aws-lc-rs = "1.20"

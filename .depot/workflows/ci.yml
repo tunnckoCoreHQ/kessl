@@ -4,8 +4,8 @@ name: CI
 #
 #   check    fmt and clippy on the workspace.
 #   test     every test. No test needs /dev/uhid or a TPM.
-#   wasm     the vault crate compiles for WebAssembly, with and without the
-#            S3 API. See docs/webassembly.md.
+#   wasm     the vault crate and the library of the server compile for
+#            WebAssembly. See docs/webassembly.md.
 #
 # Two caches keep the jobs fast. sccache keeps every compiled crate in
 # Depot Cache, shared by all jobs and branches. rust-cache keeps the registry
@@ -59,3 +59,4 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p kessl-vault --target wasm32-unknown-unknown
       - run: cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
+      - run: cargo check -p kessl-server --lib --target wasm32-unknown-unknown

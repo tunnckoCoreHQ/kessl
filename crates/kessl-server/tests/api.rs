@@ -2,11 +2,12 @@
 
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{KeyProtection, Server, Tokens};
+use kessl_server::{Clock, KeyProtection, Server, Tokens};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -24,11 +25,30 @@ impl KeyProtection for Plain {
     }
 }
 
-/// One machine: a storage, and what `init` leaves for the server.
+/// The time of the clock of a machine when a test sets no other, in seconds since the Unix epoch.
+const NOW: u64 = 1_766_188_800;
+
+/// The clock of a test: the time that the test set.
+struct TestClock(AtomicU64);
+
+impl TestClock {
+    fn set(&self, now: u64) {
+        self.0.store(now, Ordering::Relaxed);
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// One machine: a storage, a clock, and what `init` leaves for the server.
 struct Machine {
     storage: Storage,
     sealed_server_key: Vec<u8>,
     tokens: Tokens,
+    clock: Arc<TestClock>,
 }
 
 impl Machine {
@@ -42,6 +62,7 @@ impl Machine {
             storage,
             sealed_server_key: made.sealed_server_key,
             tokens: made.tokens,
+            clock: Arc::new(TestClock(AtomicU64::new(NOW))),
         }
     }
 
@@ -50,6 +71,7 @@ impl Machine {
         let server = Server::new(
             self.storage.clone(),
             Arc::new(Plain),
+            self.clock.clone(),
             self.sealed_server_key.clone(),
             self.tokens.clone(),
         );
@@ -759,6 +781,38 @@ async fn every_kind_goes_through_every_route_for_an_entry() {
 }
 
 #[tokio::test]
+async fn an_entry_and_a_code_take_the_time_from_the_clock_of_the_host() {
+    let machine = Machine::init().await;
+    let client = machine.run().await;
+    let secret = json!({"kind": "totp", "key": RFC_4226_KEY, "digits": 6, "period": 30, "algorithm": "sha1"});
+
+    machine.clock.set(59);
+    let body = json!({"site": "example.com", "name": "alice", "secret": secret});
+    let (_, made) = client.post("/v1/entries", body).await;
+    let path = format!("/v1/entries/example.com/{}", made["id"].as_str().unwrap());
+    let (_, code) = client
+        .json(Method::POST, &format!("{path}/code"), None)
+        .await;
+    assert_eq!(
+        (&made["created"], &made["updated"]),
+        (&json!(59), &json!(59))
+    );
+    assert_eq!(code, json!({"code": RFC_4226_CODES[1]}));
+
+    machine.clock.set(60);
+    let body = json!({"name": "bob", "secret": secret});
+    let (_, replaced) = client.json(Method::PUT, &path, Some(body)).await;
+    let (_, code) = client
+        .json(Method::POST, &format!("{path}/code"), None)
+        .await;
+    assert_eq!(
+        (&replaced["created"], &replaced["updated"]),
+        (&json!(59), &json!(60))
+    );
+    assert_eq!(code, json!({"code": RFC_4226_CODES[2]}));
+}
+
+#[tokio::test]
 async fn a_request_that_the_server_cannot_read_gets_an_error_as_json() {
     let machine = Machine::init().await;
     let client = machine.run().await;
@@ -870,6 +924,7 @@ async fn a_vault_with_a_passphrase_unlocks_only_with_the_passphrase() {
     let server = Server::new(
         storage,
         Arc::new(Plain),
+        Arc::new(TestClock(AtomicU64::new(0))),
         made.sealed_server_key,
         made.tokens.clone(),
     );

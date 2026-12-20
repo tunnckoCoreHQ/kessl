@@ -45,7 +45,7 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 | `kessl-bridge` | `crates/kessl-bridge/src/main.rs` | Makes the security key on `/dev/uhid` and passes its requests to the server |
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
-| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `Tokens`, `KeyProtection`, and the module `passkey` |
+| `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `Tokens`, `KeyProtection`, `Clock`, and the module `passkey` |
 | `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Entry`, `Secret`, `KeyPair`, `Storage`, `Recipe`, and `generate` |
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
 
@@ -57,3 +57,4 @@ A cargo workspace of four crates: a library for the vault, a server with a libra
 - 2026-12-20: The opening says what kessl is: a post-quantum vault in the line of `pass` and passless.
 - 2026-12-20: `kessl-server run` starts locked for a vault with a passphrase.
 - 2026-12-20: Added the bridge token.
+- 2026-12-20: Added `Clock` to the names of `kessl_server`.
