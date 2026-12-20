@@ -10,7 +10,7 @@ kessl has two kinds of parts. A server holds the encrypted entries and answers r
 
 ## System Overview
 
-A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. While the server is unlocked, it opens the entries with its server key and answers with no PIN and no prompt. While it is locked, it refuses.
+A server holds the vault in a storage that it reaches through four operations: get, put, list, and delete. Each entry is one encrypted file. A server starts locked, and an unlock loads its server key. The unlock needs the PIN when the vault has one. While the server is unlocked, it opens the entries with its server key and answers without asking the owner. While it is locked, it refuses.
 
 A client holds no slot and opens no entry. It sends a request with the client token, and the server returns a value, a code, a derived key, or a signature. The bridge is the first client: the computer sees it as a security key, and it passes each request of a browser to the server. It sends the bridge token in place of the client token, and that token is good only for this work and for the state of the server.
 
@@ -27,12 +27,12 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Session | `crates/kessl-server/src/session.rs` | One CTAP request: load the passkeys of the site, run the request, store, answer |
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
 | Clock | `crates/kessl-server/src/clock.rs` | The trait `Clock` |
-| Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, `SystemdCreds`, and `SystemClock` |
+| Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, and `SystemClock` |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
 | Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the address file, the bridge token file, and the device on `/dev/uhid` |
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
 
-The server library takes its storage, its key protection, its clock, and its two tokens as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, opens no socket, reads no file, and reads no clock, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller.
+The server library takes its storage, its key protection, its clock, its two tokens, and the PIN as values. The type `Tokens` names each token, so a host cannot give one for the other. The library starts no process, opens no socket, and reads no file, no clock, no variable, and no terminal, so the same router can run on another host with a different startup. The vault crate takes the current time from its caller.
 
 ## Storage
 
@@ -133,13 +133,13 @@ The page [api.md](api.md) gives every route, every answer, and every error code.
 - The bridge passes only CTAPHID `CBOR` messages to the server. The CTAPHID handler of `soft-fido2-transport` answers `INIT` and `PING` itself. The bridge refuses every other command, such as a U2F `MSG` message, with a CTAPHID error and without a call to the server.
 - An answer of the server that is too long for CTAPHID gives the CTAPHID error `0x7F`.
 - The bridge holds only the address of the server and the bridge token. The server takes the bridge token for `POST /v1/ctap` and `GET /v1/status` only, so the bridge gets the secret of no entry, and it neither locks nor unlocks the server. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
-- The bridge and the client use no HTTP proxy. The function `Server::new` of each one, in `crates/kessl-bridge/src/lib.rs` and in `crates/kessl-cli/src/server.rs`, turns off the proxy of `ureq`. So they ignore the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms. The HTTP of the server has no TLS, so an HTTP proxy would get the client token, the bridge token, the passphrase, and every secret in plain text.
+- The bridge and the client use no HTTP proxy. The function `Server::new` of each one, in `crates/kessl-bridge/src/lib.rs` and in `crates/kessl-cli/src/server.rs`, turns off the proxy of `ureq`. So they ignore the variables `ALL_PROXY`, `HTTPS_PROXY`, and `HTTP_PROXY`, and their lowercase forms. The HTTP of the server has no TLS, so an HTTP proxy would get the client token, the bridge token, the PIN, and every secret in plain text.
 
 ### What a browser sees
 
 These facts hold for every request, and Chromium needs each one. The function `config` in `crates/kessl-server/src/passkey.rs` sets them.
 
-- The security key has no PIN, and it reports built-in user verification that is always on: the options `rk`, `up`, `uv`, and `alwaysUv` are true. While the server is unlocked, user presence and user verification are always given. So a browser shows no PIN dialog, and the PRF output of a passkey never changes.
+- The security key has no security key PIN, and it reports built-in user verification that is always on: the options `rk`, `up`, `uv`, and `alwaysUv` are true. While the server is unlocked, user presence and user verification are always given. So a browser asks for no security key PIN, and the PRF output of a passkey never changes.
 - It lists the extensions `credProtect` and `hmac-secret`, and the PIN/UV protocol 2 for the key agreement that `hmac-secret` needs.
 - It lists the algorithms ML-DSA-65, ML-DSA-44, EdDSA, and ES256, in this order. The website picks by its own order.
 - Every passkey is stored in the vault and is discoverable.
@@ -149,16 +149,18 @@ These facts hold for every request, and Chromium needs each one. The function `c
 - A probe keeps its answer. A probe is a login with `up` false, and Chromium expects `NoCredentials` for it at once. Chromium probes when the website lists two or more passkeys, because the security key reports no `maxCredentialCountInList`. After probes that find no passkey, it sends the touch request.
 - The use counter of a passkey is always zero. See `docs/adr/0004-passkey-use-counters-are-always-zero.md`.
 - A new passkey is marked as able to be backed up, because a recovery key and later a second server can open it.
-- The security key runs five requests: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`, and the `clientPIN` subcommand that gives the key agreement. The function `runs` refuses every other request with the one status byte `OperationDenied`: the reset command, credential management, and every other PIN request. The HTTP API deletes entries.
+- The security key runs five requests: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`, and the `clientPIN` subcommand that gives the key agreement. The function `runs` refuses every other request with the one status byte `OperationDenied`: the reset command, credential management, and every other `clientPIN` request. The HTTP API deletes entries.
 - A login with several passkeys of one site answers with the newest one. The function `write_credential` in `crates/kessl-server/src/passkey.rs` gives a new passkey the time of its request as its creation time. The browser reads the others with `getNextAssertion` and shows its own list. A `getNextAssertion` is refused when it comes more than 30 seconds after the request before it.
 - An answer for an ML-DSA-65 passkey has up to 92 CTAPHID packets. The bridge waits one millisecond after each packet that it writes, because the kernel keeps at most 63 unread packets of the bridge for a browser and drops the rest.
 - The bridge looks for a packet of the browser every millisecond, because the kernel keeps at most 31 unread packets of a browser for the bridge and drops the rest.
 
 ### The server on a machine
 
-The command `kessl-server init` makes a vault. It makes the server key, the recovery key, the client token, and the bridge token, seals the server key, and then writes `vault/meta.age`. It takes the passphrase from the variable `KESSL_PASSPHRASE`, else from a standard input that is no terminal, else from a prompt without echo that asks twice. `KeyPair::to_passphrase_file` in `crates/kessl-vault/src/keys.rs` encrypts the text of the server key with the passphrase recipient of `age`, and the key protection seals that file. With `--no-passphrase`, the key protection seals the text of the server key itself, so the machine alone unlocks. The seal comes first, so a key protection that fails leaves no vault that no server can open. It prints the recovery key on the standard output, once. The recovery key is a text that starts with `AGE-SECRET-KEY-PQ-1`. The command stops with an error when `server.key`, `client.token`, or `bridge.token` is already in the folder.
+The server binary makes a vault in two cases: the command `kessl-server init`, and a `kessl-server run` that finds no file `server.key` in its folder. The function `make_vault` in `crates/kessl-server/src/main.rs` does both. It stops with an error when `server.key`, `client.token`, or `bridge.token` is already in the folder. The function `new_pin` takes the PIN of the new vault from the variable `KESSL_PIN`, else from a prompt without echo that asks twice. It refuses a PIN under 4 characters with `kessl_server::check_pin`, before the command makes a file. With no variable and a standard input that is no terminal, the command stops with one line that says to run `kessl-server init` in a terminal, and it makes no file. So the server binary makes no vault without a PIN.
 
-The command `kessl-server run` opens the vault and listens. It stops on Ctrl-C. A vault with no passphrase unlocks at the start. A vault with a passphrase unlocks at the start only when the variable `KESSL_PASSPHRASE` holds the passphrase. Else the server starts locked and waits for `POST /v1/unlock`. The function `server_key_in` in `crates/kessl-server/src/server.rs` tells the two vaults apart by the unsealed bytes: `KeyPair::is_passphrase_file` is true for an `age` file.
+The function `kessl_server::init` in `crates/kessl-server/src/server.rs` makes the server key, the recovery key, the client token, and the bridge token, seals the server key, and then writes `vault/meta.age`. It takes the PIN as a value, and the host decides if the vault has one. With a PIN, `KeyPair::to_pin_file` in `crates/kessl-vault/src/keys.rs` encrypts the text of the server key with the `scrypt` recipient of `age`, and the key protection seals that file. The function `check_pin` refuses a PIN under 4 characters. With no PIN, the key protection seals the text of the server key itself, so the key protection alone unlocks: a host that has no person to give a PIN, such as a server on Cloudflare Workers later, takes this path. The function `server_key_in` tells the two apart by the unsealed bytes: `KeyPair::is_pin_file` is true for an `age` file. The seal comes first, so a key protection that fails leaves no vault that no server can open. The binary prints the recovery key on the standard output, once. The recovery key is a text that starts with `AGE-SECRET-KEY-PQ-1`.
+
+The command `kessl-server init` stops after it made the vault. The command `kessl-server run` listens, and it stops on Ctrl-C. After it made a vault, it unlocks with the PIN of that vault. With a vault in its folder, it starts locked and waits for `POST /v1/unlock`. When the variable `KESSL_PIN` holds the PIN, it unlocks at its start, and a wrong PIN in the variable stops the command.
 
 | Setting | Flag | Default |
 |---------|------|---------|
@@ -175,7 +177,7 @@ Every vault has a vault name. A vault name has lowercase letters, digits, `-`, a
 
 One server process serves one vault. A second vault on the same machine needs its own `--listen`. When `kessl-server run` listens, it writes its address as one line, such as `http://127.0.0.1:7377`, to the file `server.address` in its own folder. The bridge and the client read that file when they get no `--server`, so a vault name alone is enough for the three of them. The server does not remove the file when it stops. Only the client looks for a vault name upward from the current folder, in a file `.kessl`.
 
-The folder has the mode `0700` and holds three files with the mode `0600`: `server.key` with the sealed server key, `client.token`, and `bridge.token`. It also holds `server.address` while a server has run on it. Each token is the lowercase hex of 32 random bytes. The command `kessl-server run` stops with an error when one of the three files is not there. The sealed bytes are the text of the server key.
+The folder has the mode `0700` and holds three files with the mode `0600`: `server.key` with the sealed server key, `client.token`, and `bridge.token`. It also holds `server.address` while a server has run on it. Each token is the lowercase hex of 32 random bytes. The command `kessl-server run` stops with an error when `server.key` is there and one of the two token files is not. The sealed bytes are the text of the server key, encrypted with the PIN.
 
 The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. Without `--server`, the function `server_address` in `crates/kessl-bridge/src/main.rs` reads `$XDG_CONFIG_HOME/kessl/<name>/server.address`, and it gives `http://127.0.0.1:7377` when the folder holds no such file. The bridge prints the address that it uses on the standard error. The default token file is `$XDG_CONFIG_HOME/kessl/<name>/bridge.token`, or `$HOME/.config/kessl/<name>/bridge.token`. The two defaults do not follow a `--dir` of the server. The function `device_name` in `crates/kessl-bridge/src/lib.rs` gives the name of the device: `kessl` for the vault `default`, and `kessl (<name>)` for every other vault, so a browser can tell two security keys apart. The bridge needs read and write access to `/dev/uhid`.
 
@@ -183,7 +185,7 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 
 ### The key protection
 
-- **What**: Two operations, `seal` and `unseal`, on the bytes of the server key: its text, or its text encrypted with the passphrase.
+- **What**: Two operations, `seal` and `unseal`, on the bytes of the server key: its text, or its text encrypted with the PIN.
 - **Where**: The trait `KeyProtection` in `crates/kessl-server/src/protection.rs`. The binary gives `SystemdCreds` in `crates/kessl-server/src/main.rs`.
 - **Why it matters**: On a Linux machine the protection is `systemd-creds --user` with the credential name `kessl-server-key`, which binds the sealed bytes to the TPM, to the installation, and to the user. Another host gives another protection, and the router does not change.
 
@@ -195,9 +197,9 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 
 ### The locked and unlocked state
 
-- **What**: One `tokio` mutex over `Option<Unlocked>` in `Server`. `Unlocked` holds the open `Vault` and the `SecurityKey`. `None` is the locked state.
+- **What**: One `tokio` mutex over `Option<Unlocked>` in `Server`. `Unlocked` holds the open `Vault` and the `SecurityKey`. `None` is the locked state, and `Server::new` gives a locked server.
 - **Where**: `crates/kessl-server/src/server.rs`.
-- **Why it matters**: Every entry request and every CTAP request holds this mutex from its start to its answer, so the server runs them one at a time. A lock drops the vault with its server key and the security key together. An unlock makes a new security key. An unlock of an unlocked server does nothing: it keeps the vault and the security key as they are.
+- **Why it matters**: Every entry request and every CTAP request holds this mutex from its start to its answer, so the server runs them one at a time. A lock drops the vault with its server key and the security key together. `Server::unlock` takes the PIN as a value and makes a new security key. An unlock of an unlocked server does nothing: it keeps the vault and the security key as they are, and it does not check the PIN.
 
 ### The security key
 
@@ -238,7 +240,7 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - **An unlocked server answers without asking**. See [ADR-0003](adr/0003-an-unlocked-server-answers-without-asking.md).
 - **Passkey use counters are always zero**. See [ADR-0004](adr/0004-passkey-use-counters-are-always-zero.md).
 - **The license is AGPL**. See [ADR-0005](adr/0005-the-license-is-agpl.md).
-- **The passphrase and the machine open the server key**. See [ADR-0006](adr/0006-the-passphrase-and-the-machine-open-the-server-key.md).
+- **The PIN and the machine open the server key**. See [ADR-0006](adr/0006-the-pin-and-the-machine-open-the-server-key.md).
 - **A security key that nobody touched says nothing**. See [ADR-0007](adr/0007-a-security-key-that-nobody-touched-says-nothing.md).
 - **The bridge has a token of its own**. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
 
@@ -248,8 +250,9 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: Matched to the code: the modules of each crate, the locked and unlocked state, the security key, the answers of the bridge, and the default folders. The HTTP API moved to `api.md`.
 - 2026-12-20: Added the vault name: the flag `--vault`, the default folders that it picks, and the name of the device of the bridge.
 - 2026-12-20: Added the file `server.address` that the server writes and that the bridge and the client read, and the client binary.
-- 2026-12-20: Added the passphrase: `init` encrypts the server key with it before the seal, and `run` starts locked for a vault that has one.
+- 2026-12-20: Added the PIN: `init` encrypts the server key with it before the seal, and `run` starts locked for a vault that has one.
 - 2026-12-20: A login that asks for user presence and finds no passkey, and the touch request of Chromium, get no answer: the server answers `202`, and the bridge sends keepalive packets until the browser cancels.
 - 2026-12-20: The bridge and the client use no HTTP proxy, and the default storage is its folder also with a `#`, a `?`, or a `%` in the name.
 - 2026-12-20: Added the bridge token: `init` makes it, the server takes it for `POST /v1/ctap` and `GET /v1/status` only, and the bridge reads `bridge.token`.
 - 2026-12-20: Added the clock: the server library takes the time from its host, and a new passkey takes its creation time from the time of its request.
+- 2026-12-20: The server binary gives every vault a PIN, and `run` makes a vault when there is none. The library still makes and opens a vault with no PIN, for a host that decides so.

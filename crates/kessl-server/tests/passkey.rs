@@ -702,7 +702,7 @@ fn the_reset_command_is_refused() {
 }
 
 #[test]
-fn no_request_takes_a_pin_path() {
+fn no_request_takes_a_security_key_pin_path() {
     let mut server = Server::new();
     let agreement = server.agree_on_keys();
 

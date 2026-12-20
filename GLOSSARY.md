@@ -63,9 +63,13 @@ _Avoid_: Bridge key, scoped token
 What seals the server key to the machine for a locked server and unseals it for an unlock. Each host gives its own.
 _Avoid_: Keystore, wrapper
 
-**Passphrase**:
-The secret that the owner gives to unlock a server. The passphrase and the machine together open the server key. A vault with no passphrase has a server key that the machine alone opens.
-_Avoid_: Password, master password, PIN
+**PIN**:
+The secret that the owner gives to unlock a server: any text of 4 characters or more. The host decides if a vault has a PIN, and then the PIN and the key protection together open the server key.
+_Avoid_: Passphrase, password, master password
+
+**Security key PIN**:
+The PIN that a browser asks for a security key on a login. It is a part of WebAuthn and not the PIN of a vault, and the security key of kessl has none.
+_Avoid_: PIN alone, client PIN
 
 ### The parts
 

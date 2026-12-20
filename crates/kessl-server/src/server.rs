@@ -13,6 +13,9 @@ use zeroize::Zeroizing;
 use crate::passkey::SecurityKey;
 use crate::{Clock, KeyProtection};
 
+/// The characters that a PIN has at least.
+const MIN_PIN_LENGTH: usize = 4;
+
 /// What can go wrong when a server makes or opens its vault.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -25,11 +28,14 @@ pub enum Error {
     #[error("the unsealed bytes are no server key")]
     ServerKey,
 
-    #[error("the vault has a passphrase, and the unlock gave none")]
-    PassphraseNeeded,
+    #[error("a PIN has {min} characters or more", min = MIN_PIN_LENGTH)]
+    ShortPin,
 
-    #[error("the passphrase is wrong")]
-    WrongPassphrase,
+    #[error("the vault has a PIN, and the unlock gave none")]
+    PinNeeded,
+
+    #[error("the PIN is wrong")]
+    WrongPin,
 
     #[error(transparent)]
     Vault(#[from] kessl_vault::Error),
@@ -81,20 +87,34 @@ struct Inner {
     unlocked: Mutex<Option<Unlocked>>,
 }
 
+/// Refuses a PIN under 4 characters. A host checks a new PIN with it before it makes a vault.
+pub fn check_pin(pin: &str) -> Result<(), Error> {
+    if pin.chars().count() < MIN_PIN_LENGTH {
+        return Err(Error::ShortPin);
+    }
+
+    Ok(())
+}
+
 /// Makes a vault in the storage: the server key, the recovery key, the client token, and the
 /// bridge token.
 ///
-/// With a passphrase, the text of the server key is encrypted with the passphrase first, and the
-/// key protection seals that file. Then an unlock needs the machine and the passphrase. With no
-/// passphrase, the machine alone unlocks.
+/// The host decides if the vault has a PIN. With a PIN, the text of the server key is encrypted
+/// with the PIN first, and the key protection seals that file. Then an unlock needs the key
+/// protection and the PIN. With no PIN, the key protection alone unlocks. A PIN is any text of 4
+/// characters or more.
 ///
 /// The server key is sealed before the vault is made, so a protection that fails leaves no vault
 /// that no server can open.
 pub async fn init(
     storage: Storage,
     protection: &dyn KeyProtection,
-    passphrase: Option<&str>,
+    pin: Option<&str>,
 ) -> Result<Init, Error> {
+    if let Some(pin) = pin {
+        check_pin(pin)?;
+    }
+
     let server_key = KeyPair::generate();
     let recovery_key = KeyPair::generate();
     let tokens = Tokens {
@@ -102,8 +122,8 @@ pub async fn init(
         bridge: new_token()?,
     };
 
-    let sealed_server_key = match passphrase {
-        Some(passphrase) => protection.seal(&server_key.to_passphrase_file(passphrase)?)?,
+    let sealed_server_key = match pin {
+        Some(pin) => protection.seal(&server_key.to_pin_file(pin)?)?,
         None => protection.seal(Zeroizing::new(server_key.to_text()).as_bytes())?,
     };
     let _: Vault = Vault::create(storage, &server_key, &recovery_key).await?;
@@ -146,8 +166,8 @@ impl Server {
 
     /// Unseals the server key and opens the vault with it. An unlocked server stays as it is.
     ///
-    /// A vault with a passphrase needs it here. A vault with no passphrase takes none.
-    pub async fn unlock(&self, passphrase: Option<&str>) -> Result<(), Error> {
+    /// A vault with a PIN needs it here. A vault with no PIN takes none.
+    pub async fn unlock(&self, pin: Option<&str>) -> Result<(), Error> {
         let mut unlocked = self.inner.unlocked.lock().await;
         if unlocked.is_some() {
             return Ok(());
@@ -158,7 +178,7 @@ impl Server {
                 .protection
                 .unseal(&self.inner.sealed_server_key)?,
         );
-        let server_key = server_key_in(&unsealed, passphrase)?;
+        let server_key = server_key_in(&unsealed, pin)?;
         *unlocked = Some(Unlocked {
             vault: Vault::open(self.inner.storage.clone(), &server_key).await?,
             security_key: SecurityKey::new(),
@@ -210,18 +230,18 @@ impl Server {
     }
 }
 
-/// The server key in the unsealed bytes: its text, or its text in a file that the passphrase opens.
-fn server_key_in(unsealed: &[u8], passphrase: Option<&str>) -> Result<KeyPair, Error> {
-    if !KeyPair::is_passphrase_file(unsealed) {
+/// The server key in the unsealed bytes: its text, or its text in a file that the PIN opens.
+fn server_key_in(unsealed: &[u8], pin: Option<&str>) -> Result<KeyPair, Error> {
+    if !KeyPair::is_pin_file(unsealed) {
         let text = std::str::from_utf8(unsealed).map_err(|_| Error::ServerKey)?;
 
         return KeyPair::from_text(text).map_err(|_| Error::ServerKey);
     }
 
-    let passphrase = passphrase.ok_or(Error::PassphraseNeeded)?;
+    let pin = pin.ok_or(Error::PinNeeded)?;
 
-    KeyPair::from_passphrase_file(unsealed, passphrase).map_err(|error| match error {
-        kessl_vault::Error::WrongPassphrase => Error::WrongPassphrase,
+    KeyPair::from_pin_file(unsealed, pin).map_err(|error| match error {
+        kessl_vault::Error::WrongPin => Error::WrongPin,
         _ => Error::ServerKey,
     })
 }

@@ -93,7 +93,7 @@ struct Replacement {
 
 #[derive(Deserialize)]
 struct Unlock {
-    passphrase: Option<String>,
+    pin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -175,23 +175,20 @@ async fn lock(State(server): State<Server>) -> StatusCode {
 }
 
 async fn unlock(State(server): State<Server>, body: Bytes) -> Result<StatusCode, ApiError> {
-    let passphrase = match body.is_empty() {
+    let pin = match body.is_empty() {
         true => None,
-        false => read_json::<Unlock>(&body)?.passphrase,
+        false => read_json::<Unlock>(&body)?.pin,
     };
 
-    server
-        .unlock(passphrase.as_deref())
-        .await
-        .map_err(|error| {
-            let (status, code) = match error {
-                Error::PassphraseNeeded => (StatusCode::BAD_REQUEST, "passphrase_needed"),
-                Error::WrongPassphrase => (StatusCode::FORBIDDEN, "wrong_passphrase"),
-                _ => (StatusCode::INTERNAL_SERVER_ERROR, "unlock_failed"),
-            };
+    server.unlock(pin.as_deref()).await.map_err(|error| {
+        let (status, code) = match error {
+            Error::PinNeeded => (StatusCode::BAD_REQUEST, "pin_needed"),
+            Error::WrongPin => (StatusCode::FORBIDDEN, "wrong_pin"),
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "unlock_failed"),
+        };
 
-            ApiError::new(status, code, error.to_string())
-        })?;
+        ApiError::new(status, code, error.to_string())
+    })?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -325,7 +322,7 @@ async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, Api
 }
 
 /// Reads the body of a request. The error for a body that the route does not take quotes no
-/// value of the body, because a body can hold a secret or the passphrase.
+/// value of the body, because a body can hold a secret or the PIN.
 fn read_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(|error| {
         // Only the text of a data error can quote a value, such as `invalid type: string "..."`.

@@ -25,10 +25,10 @@ impl KeyPair {
         self.0.to_string().expose_secret().to_owned()
     }
 
-    /// The secret text of the key pair, encrypted with a passphrase: an `age` file for the
-    /// passphrase recipient.
-    pub fn to_passphrase_file(&self, passphrase: &str) -> Result<Vec<u8>, Error> {
-        let recipient = age::scrypt::Recipient::new(SecretString::from(passphrase.to_owned()));
+    /// The secret text of the key pair, encrypted with a PIN: an `age` file for the `scrypt`
+    /// recipient of `age`.
+    pub fn to_pin_file(&self, pin: &str) -> Result<Vec<u8>, Error> {
+        let recipient = age::scrypt::Recipient::new(SecretString::from(pin.to_owned()));
 
         Ok(age::encrypt(
             &recipient,
@@ -36,11 +36,11 @@ impl KeyPair {
         )?)
     }
 
-    /// Reads the file that [`KeyPair::to_passphrase_file`] gives.
-    pub fn from_passphrase_file(file: &[u8], passphrase: &str) -> Result<Self, Error> {
-        let identity = age::scrypt::Identity::new(SecretString::from(passphrase.to_owned()));
+    /// Reads the file that [`KeyPair::to_pin_file`] gives.
+    pub fn from_pin_file(file: &[u8], pin: &str) -> Result<Self, Error> {
+        let identity = age::scrypt::Identity::new(SecretString::from(pin.to_owned()));
         let text = age::decrypt(&identity, file).map_err(|error| match error {
-            age::DecryptError::DecryptionFailed => Error::WrongPassphrase,
+            age::DecryptError::DecryptionFailed => Error::WrongPin,
             other => Error::Decrypt(other),
         })?;
         let text = SecretString::from(String::from_utf8(text).map_err(|_| Error::InvalidKey)?);
@@ -48,9 +48,9 @@ impl KeyPair {
         Self::from_text(text.expose_secret())
     }
 
-    /// True for the bytes of a file that [`KeyPair::to_passphrase_file`] gives, and false for the
-    /// text that [`KeyPair::to_text`] gives.
-    pub fn is_passphrase_file(bytes: &[u8]) -> bool {
+    /// True for the bytes of a file that [`KeyPair::to_pin_file`] gives, and false for the text
+    /// that [`KeyPair::to_text`] gives.
+    pub fn is_pin_file(bytes: &[u8]) -> bool {
         bytes.starts_with(AGE_FILE_START)
     }
 }

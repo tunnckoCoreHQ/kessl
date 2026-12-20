@@ -1,5 +1,0 @@
-# The passphrase and the machine open the server key
-
-Each entry already has its own entry key: `age` makes a new one for each file, and the server key and the recovery key only wrap it. The weak point was the server key at rest. The key protection sealed it to the machine alone, so whoever started the machine as that user opened the whole vault. Now a passphrase encrypts the text of the server key first, with the passphrase recipient of `age`, and the key protection seals that result. So an unlock needs the machine and the passphrase, and the sealed file on another machine gives no way to guess the passphrase.
-
-The cost is a start with a person: a server whose vault has a passphrase starts locked and waits for an unlock. For a machine that must start with no person there, `kessl-server init --no-passphrase` makes a vault that the machine alone unlocks, and the variable `KESSL_PASSPHRASE` gives the passphrase to `kessl-server run`. We added no new key above the server key: the passphrase changes how the server key is kept, so no entry file changes. The recovery key has no passphrase, because the owner keeps it offline.

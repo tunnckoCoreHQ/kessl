@@ -1,10 +1,11 @@
 //! `init` and `run` of the real binary on this machine.
 
 use std::fs::{self, Permissions};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::LazyLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -13,6 +14,9 @@ use std::{env, iter};
 use tempfile::TempDir;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kessl-server");
+
+/// The PIN of every vault of these tests.
+const PIN: &str = "1234";
 
 /// A running server that stops when the test ends.
 struct Running {
@@ -52,7 +56,8 @@ fn run(dir: &Path, store: &str) -> Running {
     command
         .args(["run", "--dir"])
         .arg(dir)
-        .args(["--store", store]);
+        .args(["--store", store])
+        .env("KESSL_PIN", PIN);
 
     serve(command)
 }
@@ -65,9 +70,10 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     let store = format!("file://{}", folder.path().join("data").display());
 
     let init = Command::new(BINARY)
-        .args(["init", "--no-passphrase", "--dir"])
+        .args(["init", "--dir"])
         .arg(&dir)
         .args(["--store", &store])
+        .env("KESSL_PIN", PIN)
         .output()
         .unwrap();
     let recovery_key = String::from_utf8(init.stdout).unwrap();
@@ -86,9 +92,10 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     let authorization = format!("Bearer {token}");
 
     let again = Command::new(BINARY)
-        .args(["init", "--no-passphrase", "--dir"])
+        .args(["init", "--dir"])
         .arg(&dir)
         .args(["--store", &store])
+        .env("KESSL_PIN", PIN)
         .output()
         .unwrap();
     assert!(
@@ -163,7 +170,8 @@ impl Home {
         self.folder.path().join("data")
     }
 
-    /// One command of the binary, with the XDG folders of this home and no key protection.
+    /// One command of the binary, with the XDG folders of this home, no key protection, and the
+    /// PIN in the variable.
     fn command(&self, name: &str) -> Command {
         let path = env::var_os("PATH").unwrap();
         let folders = iter::once(NO_KEY_PROTECTION.clone()).chain(env::split_paths(&path));
@@ -173,18 +181,14 @@ impl Home {
             .arg(name)
             .env("XDG_CONFIG_HOME", self.config())
             .env("XDG_DATA_HOME", self.data())
-            .env("PATH", env::join_paths(folders).unwrap());
+            .env("PATH", env::join_paths(folders).unwrap())
+            .env("KESSL_PIN", PIN);
 
         command
     }
 
     fn init(&self, flags: &[&str]) {
-        let init = self
-            .command("init")
-            .arg("--no-passphrase")
-            .args(flags)
-            .output()
-            .unwrap();
+        let init = self.command("init").args(flags).output().unwrap();
 
         assert!(
             init.status.success(),
@@ -292,7 +296,7 @@ fn init_makes_no_vault_in_a_folder_that_holds_a_bridge_token() {
     fs::write(only_a_bridge_token.join("bridge.token"), "kept").unwrap();
     let init = home
         .command("init")
-        .args(["--no-passphrase", "--dir"])
+        .arg("--dir")
         .arg(&only_a_bridge_token)
         .output()
         .unwrap();
@@ -409,4 +413,101 @@ fn a_data_home_with_the_marks_of_a_url_in_its_name_holds_each_vault_in_its_own_f
     assert_eq!(created.status(), 201);
     let entries = entries_of_example_com(&server, &token);
     assert!(entries.contains(r#""name":"alice""#), "{entries}");
+}
+
+fn status_of(server: &Running, client_token: &str) -> String {
+    ureq::get(format!("http://{}/v1/status", server.address))
+        .header("Authorization", format!("Bearer {client_token}"))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap()
+}
+
+#[test]
+fn run_with_no_vault_makes_one_and_listens_unlocked_and_a_later_run_starts_locked() {
+    let home = Home::new();
+    let mut first = home.command("run");
+    first.stdout(Stdio::piped());
+    let mut later = home.command("run");
+    later.env_remove("KESSL_PIN").stdout(Stdio::piped());
+
+    let mut first = serve(first);
+    let mut recovery_key = String::new();
+    BufReader::new(first.process.stdout.take().unwrap())
+        .read_line(&mut recovery_key)
+        .unwrap();
+    assert!(
+        recovery_key.starts_with("AGE-SECRET-KEY-PQ-1"),
+        "{recovery_key}"
+    );
+    assert!(home.data().join("kessl/default/vault/meta.age").is_file());
+    let token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    assert_eq!(status_of(&first, &token), r#"{"locked":false}"#);
+    drop(first);
+
+    let mut later = serve(later);
+    assert_eq!(status_of(&later, &token), r#"{"locked":true}"#);
+    let unlocked = ureq::post(format!("http://{}/v1/unlock", later.address))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(format!(r#"{{"pin":"{PIN}"}}"#))
+        .unwrap();
+    assert_eq!(unlocked.status(), 204);
+    assert_eq!(status_of(&later, &token), r#"{"locked":false}"#);
+
+    let mut printed = later.process.stdout.take().unwrap();
+    drop(later);
+    let mut recovery_key_again = String::new();
+    printed.read_to_string(&mut recovery_key_again).unwrap();
+    assert_eq!(recovery_key_again, "", "the recovery key shows only once");
+}
+
+#[test]
+fn with_no_vault_and_no_way_to_get_a_pin_run_and_init_stop_with_one_line_that_names_init() {
+    let home = Home::new();
+
+    for name in ["run", "init"] {
+        let stopped = home.command(name).env_remove("KESSL_PIN").output().unwrap();
+
+        let reason = String::from_utf8(stopped.stderr).unwrap();
+        assert!(!stopped.status.success(), "{name}");
+        assert_eq!(reason.lines().count(), 1, "{name}: {reason}");
+        assert!(reason.contains("`kessl-server init`"), "{name}: {reason}");
+        assert_eq!(stopped.stdout, b"", "{name}");
+    }
+    assert!(!home.config().exists());
+    assert!(!home.data().exists());
+}
+
+#[test]
+fn a_pin_under_4_characters_makes_no_vault_and_no_folder() {
+    let home = Home::new();
+
+    for name in ["run", "init"] {
+        let short = home.command(name).env("KESSL_PIN", "123").output().unwrap();
+
+        let reason = String::from_utf8_lossy(&short.stderr);
+        assert!(!short.status.success(), "{name}");
+        assert!(reason.contains("4 characters"), "{name}: {reason}");
+    }
+    assert!(!home.config().exists());
+    assert!(!home.data().exists());
+}
+
+#[test]
+fn a_wrong_pin_in_the_variable_stops_run() {
+    let home = Home::new();
+    home.init(&[]);
+
+    let wrong = home
+        .command("run")
+        .env("KESSL_PIN", "4321")
+        .output()
+        .unwrap();
+
+    let reason = String::from_utf8_lossy(&wrong.stderr);
+    assert!(!wrong.status.success());
+    assert!(reason.contains("the PIN is wrong"), "{reason}");
 }
