@@ -14,6 +14,7 @@ use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
+use kessl_core::api::ClientAccess;
 use kessl_core::client::Address;
 use kessl_core::settings::{Program, Setting};
 use kessl_core::vault::KeyPair;
@@ -98,7 +99,7 @@ fn serve(mut command: Command, runtime: &Path, vault: &str) -> Running {
 
 /// Pairs a new client with a running server over the socket of its vault, as a client on this
 /// machine does on its first request, and gives its client token.
-fn pair(server: &Running, access: &str) -> String {
+fn pair(server: &Running, access: ClientAccess) -> String {
     kessl_core::client::pair_here(&server.address, "test", access, Duration::from_secs(10))
         .unwrap()
         .token
@@ -156,7 +157,7 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     );
 
     let server = run(folder.path(), &dir, &store);
-    let authorization = format!("Bearer {}", pair(&server, "full"));
+    let authorization = format!("Bearer {}", pair(&server, ClientAccess::Full));
     let status = server
         .get("/v1/status")
         .header("Authorization", &authorization)
@@ -311,8 +312,8 @@ fn two_vault_names_get_separate_folders_keys_tokens_and_entries() {
 
     let default = home.run("default", &[]);
     let work = home.run("work", &[]);
-    let default_token = pair(&default, "full");
-    let work_token = pair(&work, "full");
+    let default_token = pair(&default, ClientAccess::Full);
+    let work_token = pair(&work, ClientAccess::Full);
     let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
     let created = work
         .post("/v1/entries")
@@ -369,7 +370,7 @@ fn the_user_at_the_server_adds_lists_and_removes_a_client_of_a_running_server() 
     let sign_token = kessl_core::client::pair(&url, Duration::from_secs(10))
         .unwrap()
         .token;
-    let full_token = pair(&server, "full");
+    let full_token = pair(&server, ClientAccess::Full);
 
     assert_eq!(status_of(&server, &sign_token), r#"{"locked":false}"#);
     let refused = server
@@ -560,8 +561,8 @@ fn run_listens_on_the_socket_of_its_vault_in_a_folder_that_only_its_user_can_ope
     let mode = fs::metadata(&folder).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700, "{mode:o}");
 
-    let default_token = pair(&default, "full");
-    let work_token = pair(&work, "full");
+    let default_token = pair(&default, ClientAccess::Full);
+    let work_token = pair(&work, ClientAccess::Full);
     assert_eq!(status_of(&work, &work_token), r#"{"locked":false}"#);
     assert_eq!(status_of(&default, &default_token), r#"{"locked":false}"#);
     let refused = default
@@ -605,7 +606,7 @@ fn run_listens_on_a_tcp_address_only_with_the_flag_listen() {
     home.init(&[]);
 
     let on_the_socket = home.run("default", &[]);
-    let token = pair(&on_the_socket, "full");
+    let token = pair(&on_the_socket, ClientAccess::Full);
     assert_eq!(status_of(&on_the_socket, &token), r#"{"locked":false}"#);
     assert_eq!(tcp_listeners_of(&on_the_socket.process), 0);
     drop(on_the_socket);
@@ -638,7 +639,7 @@ fn a_second_server_of_a_vault_stops_and_a_server_after_a_kill_takes_the_socket()
     let home = Home::new();
     home.init(&[]);
     let first = home.run("default", &[]);
-    let token = pair(&first, "full");
+    let token = pair(&first, ClientAccess::Full);
 
     let second = home.command("run").output().unwrap();
     let reason = String::from_utf8_lossy(&second.stderr);
@@ -690,7 +691,7 @@ fn a_data_home_with_the_marks_of_a_url_in_its_name_holds_each_vault_in_its_own_f
     }
 
     let server = home.run("default", &[]);
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
     let entry = r#"{"site":"example.com","name":"alice","secret":{"kind":"note","text":"a note"}}"#;
     let created = server
         .post("/v1/entries")
@@ -721,7 +722,7 @@ fn run_with_no_vault_makes_one_and_listens_unlocked_and_a_later_run_starts_locke
         "{recovery_key}"
     );
     assert!(home.data().join("kessl/default/vault/meta.age").is_file());
-    let token = pair(&first, "full");
+    let token = pair(&first, ClientAccess::Full);
     assert_eq!(status_of(&first, &token), r#"{"locked":false}"#);
     drop(first);
 
@@ -815,7 +816,7 @@ fn run_takes_the_idle_time_from_the_flag_then_the_variable_then_ten_minutes() {
         let server = serve(command, &home.runtime(), "default");
         // The storage keeps the clients, so the client that paired with the first server is a
         // client of each later one.
-        let token = token.get_or_insert_with(|| pair(&server, "full"));
+        let token = token.get_or_insert_with(|| pair(&server, ClientAccess::Full));
 
         let status: Value = serde_json::from_str(&status_of(&server, token)).unwrap();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -876,7 +877,7 @@ fn run_locks_an_idle_server_with_its_timer_when_no_request_comes() {
     let mut command = home.command("run");
     command.args(["--lock-after", "1s"]).stderr(Stdio::piped());
     let mut server = serve(command, &home.runtime(), "default");
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
 
     let notes = BufReader::new(server.process.stderr.take().unwrap());
     let (send, notes_of_server) = mpsc::channel();
@@ -960,7 +961,7 @@ fn a_second_server_serves_the_vault_of_the_first_after_add_server() {
     home.init(&[]);
     let store = format!("file://{}", home.data().join("kessl/default").display());
     let first = home.run("default", &[]);
-    let first_token = pair(&first, "full");
+    let first_token = pair(&first, ClientAccess::Full);
     add_note(&first, &first_token, "before");
 
     let join = home
@@ -1150,7 +1151,7 @@ fn a_locked_server_asks_for_the_pin_with_the_pinentry_program_and_answers_the_sa
     home.init(&[]);
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
     assert_eq!(status_of(&server, &token), r#"{"locked":true}"#);
 
     pinentry.answers(1, "D 4321\nOK\n");
@@ -1189,7 +1190,7 @@ fn a_pin_with_a_percent_sign_comes_whole_from_the_pinentry_program() {
     assert!(init.status.success());
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
 
     // The data of a long answer comes in more than one line, and a `%` comes as `%25`.
     pinentry.answers(1, "# a comment\nD 50%25\nD  of 4\nOK\n");
@@ -1204,7 +1205,7 @@ fn a_prompt_that_the_user_cancels_gives_423_and_no_second_prompt_at_once() {
     home.init(&[]);
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
 
     pinentry.answers(1, "ERR 83886179 Operation cancelled <Pinentry>\n");
     let canceled = every_entry(&server, &token);
@@ -1226,7 +1227,7 @@ fn with_no_pinentry_program_run_says_so_once_and_a_locked_server_answers_423() {
     let home = Home::new();
     home.init(&[]);
     let server = run_locked(&home, Path::new("no-such-pinentry"));
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
 
     for _ in 0..2 {
         let (status, body) = every_entry(&server, &token);
@@ -1249,7 +1250,7 @@ fn a_client_that_gives_up_takes_the_pinentry_program_away() {
     home.init(&[]);
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
 
     let gave_up = server
         .get("/v1/entries")
@@ -1302,7 +1303,7 @@ fn the_pinentry_program_names_each_new_service_key_also_on_an_unlocked_server() 
     home.init(&[]);
     let pinentry = FakePinentry::new();
     let server = run_locked(&home, &pinentry.program());
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
     let unlocked = server
         .post("/v1/unlock")
         .header("Authorization", format!("Bearer {token}"))
@@ -1398,7 +1399,7 @@ fn init_and_run_take_the_folder_from_the_variable_and_the_storage_from_its_confi
     let mut command = home.command("run");
     command.env("KESSL_DIR", &own);
     let server = serve(command, &home.runtime(), "default");
-    let client_token = pair(&server, "full");
+    let client_token = pair(&server, ClientAccess::Full);
     assert_eq!(status_of(&server, &client_token), r#"{"locked":false}"#);
 }
 
@@ -1565,7 +1566,7 @@ fn recover_makes_a_vault_usable_in_a_folder_with_no_server_key() {
     let home = Home::new();
     let recovery_key = home.init(&[]);
     let old_server = home.run("default", &[]);
-    let token = pair(&old_server, "full");
+    let token = pair(&old_server, ClientAccess::Full);
     add_note(&old_server, &token, "alice");
     drop(old_server);
     let new_dir = home.folder.path().join("new/machine");
@@ -1609,7 +1610,7 @@ fn rotate_replaces_the_server_key_and_the_old_one_opens_nothing_and_the_clients_
     let dir = home.config().join("kessl/default");
     let old_server_key = fs::read(dir.join("server.key")).unwrap();
     let old_server = home.run("default", &[]);
-    let token = pair(&old_server, "full");
+    let token = pair(&old_server, ClientAccess::Full);
     add_note(&old_server, &token, "alice");
     drop(old_server);
 
@@ -1671,7 +1672,7 @@ fn rotate_and_recover_keep_the_slot_of_a_second_server() {
     assert!(recover.status.success(), "{}", error_of(&recover));
 
     let first = home.run("default", &[]);
-    let token = pair(&first, "full");
+    let token = pair(&first, ClientAccess::Full);
     add_note(&first, &token, "alice");
     drop(first);
     let second = home.run("second", &["--store", &store]);
@@ -1735,7 +1736,7 @@ fn pin_changes_the_pin_of_the_vault_and_keeps_the_server_key() {
     assert_eq!(mode_of(&file), 0o600);
     assert!(!dir.join("server.key.new").exists());
     let server = run_with_pin(&home, &dir, "a second pin");
-    let token = pair(&server, "full");
+    let token = pair(&server, ClientAccess::Full);
     assert_eq!(status_of(&server, &token), r#"{"locked":false}"#);
 }
 
@@ -1789,7 +1790,7 @@ fn two_servers_on_two_storages_see_the_entries_of_each_other_after_a_copy() {
     let added = home.command("add-server").arg(&recipient).output().unwrap();
     assert!(added.status.success());
     let first = home.run("default", &[]);
-    let first_token = pair(&first, "full");
+    let first_token = pair(&first, ClientAccess::Full);
     add_note(&first, &first_token, "of the first");
 
     let copy = || {
@@ -1802,7 +1803,7 @@ fn two_servers_on_two_storages_see_the_entries_of_each_other_after_a_copy() {
     let first_copy = copy();
     let second = home.run("second", &["--store", &other_store]);
     // A copy takes the files of the vault and no client, so each storage has its own clients.
-    let second_token = pair(&second, "full");
+    let second_token = pair(&second, ClientAccess::Full);
     let of_second = entries_of_example_com(&second, &second_token);
     add_note(&second, &second_token, "of the second");
     let second_copy = copy();

@@ -14,9 +14,9 @@ mod error;
 mod pairing;
 mod socket;
 
-pub use connection::{Client, Connection, Request};
+pub use connection::{Client, Connection};
 pub use error::Error;
-pub use pairing::{Pairing, pair, pair_here, pairing_file, pairing_url};
+pub use pairing::{Pairing, pair, pair_here, pairing_file};
 
 use std::fmt;
 use std::path::PathBuf;

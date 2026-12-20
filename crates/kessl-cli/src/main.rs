@@ -20,10 +20,17 @@ use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kessl_core::client::{Address, Client, Connection, Pairing, Request};
+use kessl_core::api::{
+    self, ClientAccess, Code, Derivation, DerivedKey, ErrorCode, Generated, Listed, MadeServiceKey,
+    NewClient, NewEntry, NewServiceKey, PairingCode, Replacement, ShownEntry, ShownSecret, Status,
+    Unlock,
+};
+use kessl_core::client::{Address, Client, Connection, Pairing};
 use kessl_core::settings::{Environment, Machine, Program, Setting, Source};
+use kessl_core::vault::{Algorithm, CharacterSet, Recipe, Secret, ServiceKey};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use qrcode::render::unicode::Dense1x2;
 use serde_json::{Value, json};
@@ -137,8 +144,8 @@ enum ClientsCommand {
 
         /// What the client may ask: `full` is every request, and `sign` is only the requests of a
         /// security key
-        #[arg(long, value_parser = ["full", "sign"])]
-        access: String,
+        #[arg(long, value_enum)]
+        access: ClientAccessFlag,
 
         /// The address of the server as the new client reaches it [default: the TCP address that
         /// this client uses]
@@ -166,9 +173,34 @@ enum ServiceKeyCommands {
 
 #[derive(Clone, Copy, ValueEnum)]
 #[value(rename_all = "snake_case")]
+enum ClientAccessFlag {
+    Full,
+    Sign,
+}
+
+impl From<ClientAccessFlag> for ClientAccess {
+    fn from(access: ClientAccessFlag) -> Self {
+        match access {
+            ClientAccessFlag::Full => Self::Full,
+            ClientAccessFlag::Sign => Self::Sign,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
 enum Access {
     Read,
     Write,
+}
+
+impl From<Access> for kessl_core::vault::Access {
+    fn from(access: Access) -> Self {
+        match access {
+            Access::Read => Self::Read,
+            Access::Write => Self::Write,
+        }
+    }
 }
 
 /// The kind of the secret on the standard input, and the fields that the kind needs.
@@ -195,8 +227,26 @@ struct Fields {
     counter: Option<u64>,
 
     /// The hash of a `totp` or `hotp` code [default: sha1]
-    #[arg(long, value_parser = ["sha1", "sha256", "sha512"])]
-    algorithm: Option<String>,
+    #[arg(long, value_enum)]
+    algorithm: Option<AlgorithmFlag>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum AlgorithmFlag {
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+impl From<AlgorithmFlag> for Algorithm {
+    fn from(algorithm: AlgorithmFlag) -> Self {
+        match algorithm {
+            AlgorithmFlag::Sha1 => Self::Sha1,
+            AlgorithmFlag::Sha256 => Self::Sha256,
+            AlgorithmFlag::Sha512 => Self::Sha512,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -222,8 +272,8 @@ struct RecipeFlags {
     length: Option<usize>,
 
     /// The sets of `characters`, with commas between [default: every set]
-    #[arg(long, value_delimiter = ',', value_parser = ["lowercase", "uppercase", "digits", "symbols"])]
-    sets: Vec<String>,
+    #[arg(long, value_delimiter = ',', value_enum)]
+    sets: Vec<SetFlag>,
 
     /// The pattern of `mask`, such as `?u?l?l-?d?d`
     #[arg(long)]
@@ -236,6 +286,26 @@ struct RecipeFlags {
     /// The text between the words of `phrase` [default: -]
     #[arg(long)]
     separator: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum SetFlag {
+    Lowercase,
+    Uppercase,
+    Digits,
+    Symbols,
+}
+
+impl From<SetFlag> for CharacterSet {
+    fn from(set: SetFlag) -> Self {
+        match set {
+            SetFlag::Lowercase => Self::Lowercase,
+            SetFlag::Uppercase => Self::Uppercase,
+            SetFlag::Digits => Self::Digits,
+            SetFlag::Symbols => Self::Symbols,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -361,7 +431,7 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
                     access,
                     address,
                 }),
-        } => add_client(&server, &name, &access, address),
+        } => add_client(&server, &name, access.into(), address),
         Commands::Clients {
             command: Some(ClientsCommand::Rm { client }),
         } => remove_client(&server, &client),
@@ -484,31 +554,23 @@ fn pair(url: &str, settings: &Machine) -> Result<Answer, Failure> {
 }
 
 fn list_clients(server: &Connection) -> Result<Answer, Failure> {
-    let clients = server.request(Request::Get, "/v1/clients")?;
+    let clients: Vec<api::Client> = server.get("/v1/clients")?;
 
     let lines: Vec<String> = clients
-        .as_array()
-        .into_iter()
-        .flatten()
+        .iter()
         .map(|client| {
-            let field = |name: &str| client[name].as_str().unwrap_or_default();
-            let state = match client["paired"].is_null() {
-                true => "waiting",
-                false => "paired",
+            let state = match client.paired {
+                Some(_) => "paired",
+                None => "waiting",
             };
 
-            format!(
-                "{}\t{}\t{}\t{state}",
-                field("id"),
-                field("name"),
-                field("access")
-            )
+            format!("{}\t{}\t{}\t{state}", client.id, client.name, client.access)
         })
         .collect();
 
     Ok(Answer {
         text: lines.join("\n"),
-        json: clients,
+        json: json!(clients),
     })
 }
 
@@ -517,7 +579,7 @@ fn list_clients(server: &Connection) -> Result<Answer, Failure> {
 fn add_client(
     server: &Connection,
     name: &str,
-    access: &str,
+    access: ClientAccess,
     address: Option<String>,
 ) -> Result<Answer, Failure> {
     // A client on the machine of the server pairs itself over the socket, so a pairing URL is
@@ -532,11 +594,14 @@ fn add_client(
             return Err(Failure::usage(reason));
         }
     };
-    let body = json!({"name": name, "access": access});
-    let mut client = server.request(Request::Post(Some(&body)), "/v1/clients")?;
+    let body = NewClient {
+        name: name.to_owned(),
+        access,
+    };
+    let made: PairingCode = server.post("/v1/clients", &body)?;
 
-    let code = client["code"].as_str().unwrap_or_default();
-    let url = kessl_core::client::pairing_url(&address, code);
+    let url = api::pairing_url(&address, &made.code);
+    let mut client = json!(made);
     client["url"] = json!(url);
 
     if io::stderr().is_terminal() {
@@ -553,30 +618,25 @@ fn add_client(
 
 fn remove_client(server: &Connection, name: &str) -> Result<Answer, Failure> {
     let found = find_client(server, name)?;
-    let path = format!(
-        "/v1/clients/{}",
-        encoded(found["id"].as_str().unwrap_or_default())
-    );
-    server.request(Request::Delete, &path)?;
+    server.delete(&format!("/v1/clients/{}", encoded(&found.id)))?;
 
     Ok(Answer {
         text: String::new(),
-        json: found,
+        json: json!(found),
     })
 }
 
 /// The client with this id, or the one client with this name.
-fn find_client(server: &Connection, text: &str) -> Result<Value, Failure> {
-    let listed = server.request(Request::Get, "/v1/clients")?;
-    let clients = listed.as_array().map(Vec::as_slice).unwrap_or_default();
+fn find_client(server: &Connection, text: &str) -> Result<api::Client, Failure> {
+    let clients: Vec<api::Client> = server.get("/v1/clients")?;
 
-    if let Some(client) = clients.iter().find(|client| client["id"] == text) {
+    if let Some(client) = clients.iter().find(|client| client.id == text) {
         return Ok(client.clone());
     }
 
-    let named: Vec<&Value> = clients
+    let named: Vec<&api::Client> = clients
         .iter()
-        .filter(|client| client["name"] == text)
+        .filter(|client| client.name == text)
         .collect();
     match named.as_slice() {
         [] => {
@@ -585,10 +645,7 @@ fn find_client(server: &Connection, text: &str) -> Result<Value, Failure> {
         }
         [client] => Ok((*client).clone()),
         several => {
-            let ids: Vec<String> = several
-                .iter()
-                .filter_map(|client| client["id"].as_str().map(str::to_owned))
-                .collect();
+            let ids: Vec<String> = several.iter().map(|client| client.id.clone()).collect();
             let reason = format!(
                 "{} clients have the name {text}. Pick one by its id: {}",
                 ids.len(),
@@ -604,14 +661,17 @@ fn find_client(server: &Connection, text: &str) -> Result<Value, Failure> {
 }
 
 fn status(server: &Connection) -> Result<Answer, Failure> {
-    let status = server.request(Request::Get, "/v1/status")?;
-    let text = match (status["locked"].as_bool(), status["locks_at"].as_u64()) {
-        (Some(true), _) => "locked".to_owned(),
-        (_, Some(locks_at)) => format!("unlocked\tlocks in {}", time_until(locks_at)),
-        _ => "unlocked".to_owned(),
+    let status: Status = server.get("/v1/status")?;
+    let text = match (status.locked, status.locks_at) {
+        (true, _) => "locked".to_owned(),
+        (false, Some(locks_at)) => format!("unlocked\tlocks in {}", time_until(locks_at)),
+        (false, None) => "unlocked".to_owned(),
     };
 
-    Ok(Answer { text, json: status })
+    Ok(Answer {
+        text,
+        json: json!(status),
+    })
 }
 
 /// The time from now until a time in seconds since the Unix epoch, such as `9m 58s`.
@@ -624,7 +684,7 @@ fn time_until(time: u64) -> humantime::FormattedDuration {
 }
 
 fn lock(server: &Connection) -> Result<Answer, Failure> {
-    server.request(Request::Post(None), "/v1/lock")?;
+    server.post_empty::<()>("/v1/lock")?;
 
     Ok(Answer {
         text: String::new(),
@@ -637,14 +697,13 @@ fn lock(server: &Connection) -> Result<Answer, Failure> {
 fn unlock(server: &Connection) -> Result<Answer, Failure> {
     let from_variable = env::var(PIN_VARIABLE).ok().filter(|pin| !pin.is_empty());
 
-    match send_unlock(server, from_variable.as_deref()) {
-        Err(failure) if failure.code == "pin_needed" && from_variable.is_none() => {
-            let pin = pin_from_input()?;
-            send_unlock(server, Some(&pin))?;
+    match send_unlock(server, from_variable.clone()) {
+        Err(failure)
+            if failure.code == ErrorCode::PinNeeded.as_str() && from_variable.is_none() =>
+        {
+            send_unlock(server, Some(pin_from_input()?))?;
         }
-        answer => {
-            answer?;
-        }
+        answer => answer?,
     }
 
     Ok(Answer {
@@ -653,10 +712,14 @@ fn unlock(server: &Connection) -> Result<Answer, Failure> {
     })
 }
 
-fn send_unlock(server: &Connection, pin: Option<&str>) -> Result<Value, Failure> {
-    let body = pin.map(|pin| json!({"pin": pin}));
+/// Sends `POST /v1/unlock`: with the PIN, or with no body for a vault with no PIN.
+fn send_unlock(server: &Connection, pin: Option<String>) -> Result<(), Failure> {
+    match pin {
+        Some(pin) => server.post("/v1/unlock", &Unlock { pin: Some(pin) })?,
+        None => server.post_empty("/v1/unlock")?,
+    }
 
-    Ok(server.request(Request::Post(body.as_ref()), "/v1/unlock")?)
+    Ok(())
 }
 
 /// The PIN from a standard input that is piped, else from a prompt without echo.
@@ -682,66 +745,76 @@ fn list(server: &Connection, site: Option<String>) -> Result<Answer, Failure> {
         Some(site) => format!("/v1/entries?site={}", encoded(&site)),
         None => "/v1/entries".to_owned(),
     };
-    let entries = server.request(Request::Get, &path)?;
+    let entries: Vec<Listed> = server.get(&path)?;
 
     let lines: Vec<String> = entries
-        .as_array()
-        .into_iter()
-        .flatten()
+        .iter()
         .map(|entry| {
-            let field = |name: &str| entry[name].as_str().unwrap_or_default();
-
             format!(
                 "{}/{}\t{}\t{}",
-                field("site"),
-                field("name"),
-                field("kind"),
-                field("id")
+                entry.site, entry.name, entry.kind, entry.id
             )
         })
         .collect();
 
     Ok(Answer {
         text: lines.join("\n"),
-        json: entries,
+        json: json!(entries),
     })
 }
 
 fn show(server: &Connection, name: &str, as_json: bool) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
-    let entry = server.request(Request::Get, &entry_path(&found))?;
+    let entry: ShownEntry = server.get(&entry_path(&found))?;
 
-    let secret = &entry["secret"];
-    let field = match secret["kind"].as_str() {
-        Some("note") => "text",
-        Some("api_key" | "totp" | "hotp") => "key",
-        Some("password") => "password",
-        Some("seed") => "seed",
-        _ => "",
-    };
     // Without `--json`, a kind with no value that a client can read is a failure: a passkey.
-    let text = match secret[field].as_str() {
-        Some(value) => value.to_owned(),
-        None if as_json => String::new(),
-        None => {
+    let text = match (value_of(&entry.secret), as_json) {
+        (Some(value), _) => value,
+        (None, true) => String::new(),
+        (None, false) => {
             let reason = "the server gives no secret value of this kind: `--json` shows the entry";
             return Err(Failure::new(FAILED, "no_value", reason));
         }
     };
 
-    Ok(Answer { text, json: entry })
+    Ok(Answer {
+        text,
+        json: json!(entry),
+    })
+}
+
+/// The one field of a secret that `show` prints, and that `add` and `set` read: the text, the
+/// key, the password, or the bytes in base64. A passkey that the server shows has none.
+fn value_of(secret: &ShownSecret) -> Option<String> {
+    let ShownSecret::Value(secret) = secret else {
+        return None;
+    };
+
+    let value = match secret {
+        Secret::Note { text } => text.clone(),
+        Secret::ApiKey { key } | Secret::Totp { key, .. } | Secret::Hotp { key, .. } => key.clone(),
+        Secret::Password { password, .. } => password.clone(),
+        Secret::Passkey { credential } => BASE64_STANDARD.encode(credential),
+        Secret::Seed { seed } => BASE64_STANDARD.encode(seed),
+    };
+
+    Some(value)
 }
 
 fn add(server: &Connection, name: &str, fields: Fields, as_json: bool) -> Result<Answer, Failure> {
     let (site, name) = site_and_name(name)?;
     let secret = secret_from_input(fields, as_json)?;
 
-    let body = json!({"site": site, "name": name, "secret": secret});
-    let entry = server.request(Request::Post(Some(&body)), "/v1/entries")?;
+    let body = NewEntry {
+        site: site.to_owned(),
+        name: name.to_owned(),
+        secret,
+    };
+    let entry: Listed = server.post("/v1/entries", &body)?;
 
     Ok(Answer {
-        text: entry["id"].as_str().unwrap_or_default().to_owned(),
-        json: entry,
+        text: entry.id.clone(),
+        json: json!(entry),
     })
 }
 
@@ -749,33 +822,36 @@ fn set(server: &Connection, name: &str, fields: Fields, as_json: bool) -> Result
     let found = find_entry(server, name)?;
     let secret = secret_from_input(fields, as_json)?;
 
-    let body = json!({"name": found["name"], "secret": secret});
-    let entry = server.request(Request::Put(&body), &entry_path(&found))?;
+    let body = Replacement {
+        name: found.name.clone(),
+        secret,
+    };
+    let entry: Listed = server.put(&entry_path(&found), &body)?;
 
     Ok(Answer {
         text: String::new(),
-        json: entry,
+        json: json!(entry),
     })
 }
 
 fn remove(server: &Connection, name: &str) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
-    server.request(Request::Delete, &entry_path(&found))?;
+    server.delete(&entry_path(&found))?;
 
     Ok(Answer {
         text: String::new(),
-        json: found,
+        json: json!(found),
     })
 }
 
 fn code(server: &Connection, name: &str) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
     let path = format!("{}/code", entry_path(&found));
-    let answer = server.request(Request::Post(None), &path)?;
+    let answer: Code = server.post_empty(&path)?;
 
     Ok(Answer {
-        text: answer["code"].as_str().unwrap_or_default().to_owned(),
-        json: answer,
+        text: answer.code.clone(),
+        json: json!(answer),
     })
 }
 
@@ -787,22 +863,25 @@ fn derive(
 ) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
     let path = format!("{}/derive", entry_path(&found));
-    let body = json!({"context": context, "length": length});
-    let answer = server.request(Request::Post(Some(&body)), &path)?;
+    let body = Derivation {
+        context: context.to_owned(),
+        length,
+    };
+    let answer: DerivedKey = server.post(&path, &body)?;
 
     Ok(Answer {
-        text: answer["key"].as_str().unwrap_or_default().to_owned(),
-        json: answer,
+        text: answer.key.clone(),
+        json: json!(answer),
     })
 }
 
 fn generate(server: &Connection, flags: RecipeFlags) -> Result<Answer, Failure> {
     let recipe = recipe_from_flags(flags)?;
-    let answer = server.request(Request::Post(Some(&recipe)), "/v1/generate")?;
+    let answer: Generated = server.post("/v1/generate", &recipe)?;
 
     Ok(Answer {
-        text: answer["value"].as_str().unwrap_or_default().to_owned(),
-        json: answer,
+        text: answer.value.clone(),
+        json: json!(answer),
     })
 }
 
@@ -812,65 +891,57 @@ fn generate(server: &Connection, flags: RecipeFlags) -> Result<Answer, Failure> 
 /// with no prompt answers `pin_needed`, and then the PIN comes from a piped standard input or a
 /// prompt without echo, never from `KESSL_PIN`, because the user types it for each key.
 fn add_service_key(server: &Connection, name: &str, access: Access) -> Result<Answer, Failure> {
-    let access = match access {
-        Access::Read => "read",
-        Access::Write => "write",
+    let mut body = NewServiceKey {
+        name: name.to_owned(),
+        access: access.into(),
+        pin: None,
     };
-    let mut body = json!({"name": name, "access": access});
-    let made = server.request(Request::Post(Some(&body)), "/v1/service-keys");
+    let made = server.post::<MadeServiceKey>("/v1/service-keys", &body);
     let made = match made.map_err(Failure::from) {
-        Err(failure) if failure.code == "pin_needed" => {
-            body["pin"] = json!(pin_from_input()?);
-            server.request(Request::Post(Some(&body)), "/v1/service-keys")?
+        Err(failure) if failure.code == ErrorCode::PinNeeded.as_str() => {
+            body.pin = Some(pin_from_input()?);
+            server.post("/v1/service-keys", &body)?
         }
         made => made?,
     };
 
     Ok(Answer {
-        text: made["key"].as_str().unwrap_or_default().to_owned(),
-        json: made,
+        text: made.key.clone(),
+        json: json!(made),
     })
 }
 
 fn list_service_keys(server: &Connection) -> Result<Answer, Failure> {
-    let keys = server.request(Request::Get, "/v1/service-keys")?;
+    let keys: Vec<ServiceKey> = server.get("/v1/service-keys")?;
 
     let lines: Vec<String> = keys
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|key| {
-            let field = |name: &str| key[name].as_str().unwrap_or_default();
-
-            format!("{}\t{}\t{}", field("name"), field("access"), field("id"))
-        })
+        .iter()
+        .map(|key| format!("{}\t{}\t{}", key.name, key.access, key.id))
         .collect();
 
     Ok(Answer {
         text: lines.join("\n"),
-        json: keys,
+        json: json!(keys),
     })
 }
 
 /// Removes the service key with this id, else the one with this name.
 fn remove_service_key(server: &Connection, name: &str) -> Result<Answer, Failure> {
-    let keys = server.request(Request::Get, "/v1/service-keys")?;
-    let keys = keys.as_array().map(Vec::as_slice).unwrap_or_default();
-    let with = |field: &str| keys.iter().find(|key| key[field] == name);
-    let Some(found) = with("id").or_else(|| with("name")) else {
+    let keys: Vec<ServiceKey> = server.get("/v1/service-keys")?;
+    let found = keys
+        .iter()
+        .find(|key| key.id == name)
+        .or_else(|| keys.iter().find(|key| key.name == name));
+    let Some(found) = found else {
         let reason = format!("the vault has no service key {name}");
         return Err(Failure::new(NOT_FOUND, "not_found", reason));
     };
 
-    let id = found["id"].as_str().unwrap_or_default();
-    server.request(
-        Request::Delete,
-        &format!("/v1/service-keys/{}", encoded(id)),
-    )?;
+    server.delete(&format!("/v1/service-keys/{}", encoded(&found.id)))?;
 
     Ok(Answer {
         text: String::new(),
-        json: found.clone(),
+        json: json!(found),
     })
 }
 
@@ -884,27 +955,25 @@ fn site_and_name(text: &str) -> Result<(&str, &str), Failure> {
     }
 }
 
-fn entry_path(entry: &Value) -> String {
-    let field = |name: &str| encoded(entry[name].as_str().unwrap_or_default());
-
-    format!("/v1/entries/{}/{}", field("site"), field("id"))
+fn entry_path(entry: &Listed) -> String {
+    format!(
+        "/v1/entries/{}/{}",
+        encoded(&entry.site),
+        encoded(&entry.id)
+    )
 }
 
 /// The entry of `<site>/<name>` or of `<site>/<id>`, without its secret.
-fn find_entry(server: &Connection, text: &str) -> Result<Value, Failure> {
+fn find_entry(server: &Connection, text: &str) -> Result<Listed, Failure> {
     let (site, name) = site_and_name(text)?;
     let path = format!("/v1/entries?site={}", encoded(site));
-    let of_site = server.request(Request::Get, &path)?;
-    let entries = of_site.as_array().map(Vec::as_slice).unwrap_or_default();
+    let entries: Vec<Listed> = server.get(&path)?;
 
-    if let Some(entry) = entries.iter().find(|entry| entry["id"] == name) {
+    if let Some(entry) = entries.iter().find(|entry| entry.id == name) {
         return Ok(entry.clone());
     }
 
-    let named: Vec<&Value> = entries
-        .iter()
-        .filter(|entry| entry["name"] == name)
-        .collect();
+    let named: Vec<&Listed> = entries.iter().filter(|entry| entry.name == name).collect();
     match named.as_slice() {
         [] => {
             let reason = format!("the vault holds no entry {text}");
@@ -912,10 +981,7 @@ fn find_entry(server: &Connection, text: &str) -> Result<Value, Failure> {
         }
         [entry] => Ok((*entry).clone()),
         several => {
-            let ids: Vec<String> = several
-                .iter()
-                .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
-                .collect();
+            let ids: Vec<String> = several.iter().map(|entry| entry.id.clone()).collect();
             let reason = format!(
                 "{} entries of {site} have the name {name}. Pick one with {site}/<id>: {}",
                 ids.len(),
@@ -930,8 +996,8 @@ fn find_entry(server: &Connection, text: &str) -> Result<Value, Failure> {
     }
 }
 
-/// The secret from the standard input: a full secret as JSON with `--json`, or the value of the
-/// kind of `--kind` with its fields.
+/// The secret from the standard input as JSON: with `--json` the JSON of the input as it is, for
+/// the server to read, or else the secret of the kind of `--kind` with its fields.
 fn secret_from_input(fields: Fields, as_json: bool) -> Result<Value, Failure> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
@@ -970,36 +1036,52 @@ fn secret_from_input(fields: Fields, as_json: bool) -> Result<Value, Failure> {
     refuse_other_flags("this kind", &given, taken)?;
 
     let digits = fields.digits.unwrap_or(6);
-    let algorithm = fields.algorithm.unwrap_or_else(|| "sha1".to_owned());
+    let algorithm = fields.algorithm.map_or(Algorithm::Sha1, Algorithm::from);
     let secret = match kind {
-        Kind::Note => json!({"kind": "note", "text": value}),
-        Kind::ApiKey => json!({"kind": "api_key", "key": value}),
-        Kind::Password => {
-            json!({"kind": "password", "username": fields.username, "password": value})
-        }
-        Kind::Totp => json!({
-            "kind": "totp",
-            "key": value,
-            "digits": digits,
-            "period": fields.period.unwrap_or(30),
-            "algorithm": algorithm,
-        }),
-        Kind::Hotp => json!({
-            "kind": "hotp",
-            "key": value,
-            "digits": digits,
-            "counter": fields.counter.unwrap_or(0),
-            "algorithm": algorithm,
-        }),
-        Kind::Passkey => json!({"kind": "passkey", "credential": value}),
-        Kind::Seed => json!({"kind": "seed", "seed": value}),
+        Kind::Note => Secret::Note {
+            text: value.to_owned(),
+        },
+        Kind::ApiKey => Secret::ApiKey {
+            key: value.to_owned(),
+        },
+        Kind::Password => Secret::Password {
+            username: fields.username,
+            password: value.to_owned(),
+        },
+        Kind::Totp => Secret::Totp {
+            key: value.to_owned(),
+            digits,
+            period: fields.period.unwrap_or(30),
+            algorithm,
+        },
+        Kind::Hotp => Secret::Hotp {
+            key: value.to_owned(),
+            digits,
+            counter: fields.counter.unwrap_or(0),
+            algorithm,
+        },
+        Kind::Passkey => Secret::Passkey {
+            credential: bytes_of(value, "a credential")?,
+        },
+        Kind::Seed => Secret::Seed {
+            seed: bytes_of(value, "a seed of 32 bytes")?,
+        },
     };
 
-    Ok(secret)
+    Ok(json!(secret))
+}
+
+/// The bytes of a value in base64, as `show` prints them.
+fn bytes_of<T: TryFrom<Vec<u8>>>(value: &str, what: &str) -> Result<T, Failure> {
+    BASE64_STANDARD
+        .decode(value)
+        .ok()
+        .and_then(|bytes| T::try_from(bytes).ok())
+        .ok_or_else(|| Failure::usage(format!("the standard input is no base64 of {what}")))
 }
 
 /// The body of `POST /v1/generate` for the flags of `gen`.
-fn recipe_from_flags(flags: RecipeFlags) -> Result<Value, Failure> {
+fn recipe_from_flags(flags: RecipeFlags) -> Result<Recipe, Failure> {
     let given = [
         ("--length", flags.length.is_some()),
         ("--sets", !flags.sets.is_empty()),
@@ -1019,31 +1101,40 @@ fn recipe_from_flags(flags: RecipeFlags) -> Result<Value, Failure> {
 
     let recipe = match flags.recipe {
         RecipeName::Characters => {
-            let every_set = ["lowercase", "uppercase", "digits", "symbols"].map(str::to_owned);
+            let every_set = [
+                SetFlag::Lowercase,
+                SetFlag::Uppercase,
+                SetFlag::Digits,
+                SetFlag::Symbols,
+            ];
             let sets = match flags.sets.is_empty() {
                 true => every_set.to_vec(),
                 false => flags.sets,
             };
 
-            json!({"recipe": "characters", "length": flags.length.unwrap_or(20), "sets": sets})
+            Recipe::Characters {
+                length: flags.length.unwrap_or(20),
+                sets: sets.into_iter().map(CharacterSet::from).collect(),
+            }
         }
-        RecipeName::Pronounceable => {
-            json!({"recipe": "pronounceable", "length": flags.length.unwrap_or(12)})
-        }
+        RecipeName::Pronounceable => Recipe::Pronounceable {
+            length: flags.length.unwrap_or(12),
+        },
         RecipeName::Mask => {
             let mask = flags
                 .mask
                 .ok_or_else(|| Failure::usage("the recipe mask needs --mask"))?;
 
-            json!({"recipe": "mask", "mask": mask})
+            Recipe::Mask { mask }
         }
-        RecipeName::Phrase => json!({
-            "recipe": "phrase",
-            "words": flags.words.unwrap_or(6),
-            "separator": flags.separator.unwrap_or_else(|| "-".to_owned()),
-        }),
-        RecipeName::Bip39 => json!({"recipe": "bip39", "words": flags.words.unwrap_or(12)}),
-        RecipeName::Uuid => json!({"recipe": "uuid"}),
+        RecipeName::Phrase => Recipe::Phrase {
+            words: flags.words.unwrap_or(6),
+            separator: flags.separator.unwrap_or_else(|| "-".to_owned()),
+        },
+        RecipeName::Bip39 => Recipe::Bip39 {
+            words: flags.words.unwrap_or(12),
+        },
+        RecipeName::Uuid => Recipe::Uuid,
     };
 
     Ok(recipe)

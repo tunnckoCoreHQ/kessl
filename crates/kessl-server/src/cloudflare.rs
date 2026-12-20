@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use kessl_core::api::{ErrorBody, ErrorCode, MadeVault, pairing_url};
 use kessl_core::vault::{KeyPair, Storage, Vault};
-use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tower_service::Service;
@@ -175,14 +175,13 @@ impl VaultServer {
         };
         if !sent_token(request, &init_token) {
             return error(
-                401,
-                "unauthorized",
+                ErrorCode::Unauthorized,
                 "the request has no right token of this route",
             );
         }
         if request.method() != Method::Post {
             let message = "the route does not take this method";
-            return error(405, "method_not_allowed", message);
+            return error(ErrorCode::MethodNotAllowed, message);
         }
         let storage = match self.storage() {
             Ok(storage) => storage,
@@ -194,7 +193,7 @@ impl VaultServer {
         let clients = Clients::new(storage.clone(), Arc::new(WorkerClock));
         let first = match clients.pairing_code(FIRST_CLIENT, ClientAccess::Full).await {
             Ok(first) => first,
-            Err(failure) => return error(500, "internal", &failure.to_string()),
+            Err(failure) => return error(ErrorCode::Internal, &failure.to_string()),
         };
 
         let server_key = KeyPair::generate();
@@ -207,20 +206,20 @@ impl VaultServer {
         match made {
             Ok(_) => {}
             Err(kessl_core::vault::Error::VaultExists) => {
-                return error(409, "vault_exists", "the bucket already holds a vault");
+                return error(ErrorCode::VaultExists, "the bucket already holds a vault");
             }
-            Err(failure) => return error(500, "internal", &failure.to_string()),
+            Err(failure) => return error(ErrorCode::Internal, &failure.to_string()),
         }
 
         let origin = request.url()?.origin().ascii_serialization();
 
-        let keys = json!({
-            "server_key": server_key.to_text(),
-            "recovery_key": recovery_key.to_text(),
-            "pairing_url": format!("{origin}/#{}", first.code),
-        });
+        let made = MadeVault {
+            server_key: server_key.to_text(),
+            recovery_key: recovery_key.to_text(),
+            pairing_url: pairing_url(&origin, &first.code),
+        };
 
-        Ok(Response::from_json(&keys)?.with_status(201))
+        Ok(Response::from_json(&made)?.with_status(201))
     }
 
     fn storage(&self) -> Result<Storage, Missing> {
@@ -260,12 +259,12 @@ fn sent_token(request: &Request, token: &str) -> bool {
 fn not_set_up(Missing(name): Missing) -> worker::Result<Response> {
     let message = format!("the Worker has no secret or binding `{name}`");
 
-    error(503, "not_set_up", &message)
+    error(ErrorCode::NotSetUp, &message)
 }
 
-/// An error in the form of the HTTP API: `{"error": "<code>", "message": "<text>"}`.
-fn error(status: u16, code: &str, message: &str) -> worker::Result<Response> {
-    let body = json!({"error": code, "message": message});
+/// An error answer of the HTTP API, with the status of its code.
+fn error(code: ErrorCode, message: &str) -> worker::Result<Response> {
+    let body = ErrorBody::new(code, message);
 
-    Ok(Response::from_json(&body)?.with_status(status))
+    Ok(Response::from_json(&body)?.with_status(code.status()))
 }

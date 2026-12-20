@@ -27,6 +27,7 @@ bridge = ["dep:kessl-fido", "kessl-fido/bridge"]
 kessl-core = { path = "../kessl-core" }
 kessl-server = { path = "../kessl-server", optional = true }
 
+base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 humantime = "2"
 percent-encoding = "2"

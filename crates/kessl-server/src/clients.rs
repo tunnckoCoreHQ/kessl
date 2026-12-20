@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use futures_util::TryStreamExt;
+use kessl_core::api::{Client, ClientAccess, Paired, PairingCode};
 use kessl_core::vault::Storage;
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStoreExt, PutMode, UpdateVersion};
@@ -29,46 +30,6 @@ const CODE_BYTES: usize = 16;
 const TOKEN_BYTES: usize = 32;
 
 const MAX_NAME_LENGTH: usize = 64;
-
-/// What a paired client may ask of the server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClientAccess {
-    /// Every request.
-    Full,
-    /// Only the requests of a security key and the state of the server, so the secret of no
-    /// entry.
-    Sign,
-}
-
-/// A client as the server lists it: without its token and without its pairing code.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Client {
-    pub id: String,
-    pub name: String,
-    pub access: ClientAccess,
-    /// When the client paired, in seconds since the Unix epoch. `None` while its pairing code
-    /// waits for it.
-    pub paired: Option<u64>,
-    /// When its pairing code ends, in seconds since the Unix epoch. `None` for a paired client.
-    pub expires: Option<u64>,
-}
-
-/// A pairing code, and the client that it pairs.
-#[derive(Serialize)]
-pub struct PairingCode {
-    #[serde(flatten)]
-    pub client: Client,
-    pub code: String,
-}
-
-/// What pairing gives to a new client: its token, which the server does not keep.
-#[derive(Serialize)]
-pub struct Paired {
-    #[serde(flatten)]
-    pub client: Client,
-    pub token: String,
-}
 
 /// One client, and its file. The name of the file gives the id.
 #[derive(Serialize, Deserialize)]
