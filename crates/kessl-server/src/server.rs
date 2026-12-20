@@ -2,12 +2,13 @@
 //! and unlocked state, and the idle lock.
 
 use std::io;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use kessl_vault::{KeyPair, Storage, Vault};
+use kessl_vault::{Access, KeyPair, Storage, Vault};
 use subtle::ConstantTimeEq;
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 use zeroize::Zeroizing;
@@ -75,14 +76,41 @@ pub struct Tokens {
     pub bridge: String,
 }
 
-/// Which of the two tokens a request sent.
-pub(crate) enum Token {
-    Client,
-    Bridge,
+/// What a request sent to say who asks: one of the two tokens, or a service key.
+#[derive(Clone)]
+pub(crate) enum Bearer {
+    ClientToken,
+    BridgeToken,
+    /// A service key, with what it gives and the vault that it opened for this one request.
+    ServiceKey {
+        access: Access,
+        vault: Arc<Vault>,
+    },
 }
 
 /// The server is locked: it holds no server key in memory.
 pub(crate) struct Locked;
+
+/// The vault of one request. It holds the mutex of the unlocked state, so the server answers
+/// one request at a time.
+pub(crate) enum OpenVault<'a> {
+    OfServer(MappedMutexGuard<'a, Vault>),
+    OfServiceKey {
+        vault: &'a Vault,
+        _turn: MutexGuard<'a, Option<Unlocked>>,
+    },
+}
+
+impl Deref for OpenVault<'_> {
+    type Target = Vault;
+
+    fn deref(&self) -> &Vault {
+        match self {
+            Self::OfServer(vault) => vault,
+            Self::OfServiceKey { vault, .. } => vault,
+        }
+    }
+}
 
 /// What an unlocked server holds in memory. A lock drops all of it.
 pub(crate) struct Unlocked {
@@ -385,6 +413,14 @@ impl Server {
         self.inner.clock.now().as_secs()
     }
 
+    /// Counts a use of an entry by a request. A request with a service key is no use by the
+    /// owner, so it does not start the idle time again.
+    pub(crate) fn used_by(&self, bearer: &Bearer) {
+        if !matches!(bearer, Bearer::ServiceKey { .. }) {
+            self.start_idle_time();
+        }
+    }
+
     /// Starts the idle time again. An unlock calls this, and so does each handler after a use of
     /// an entry.
     pub(crate) fn start_idle_time(&self) {
@@ -402,22 +438,51 @@ impl Server {
         Some(last_use.saturating_add(idle_time))
     }
 
-    /// Which of the two tokens a request sent, when it sent one of them.
-    pub(crate) fn which_token(&self, sent: &str) -> Option<Token> {
+    /// What a request sent, when it is one of the two tokens or a service key of the vault.
+    ///
+    /// A service key opens the vault here, with the server key in its own file, for this one
+    /// request. The server stays as it is, locked or unlocked.
+    pub(crate) async fn bearer(&self, sent: &str) -> Result<Option<Bearer>, kessl_vault::Error> {
         let sent_is = |token: &str| bool::from(sent.as_bytes().ct_eq(token.as_bytes()));
-
         if sent_is(&self.inner.tokens.client) {
-            return Some(Token::Client);
+            return Ok(Some(Bearer::ClientToken));
         }
         if sent_is(&self.inner.tokens.bridge) {
-            return Some(Token::Bridge);
+            return Ok(Some(Bearer::BridgeToken));
         }
 
-        None
+        let Ok(service_key) = KeyPair::from_text(sent) else {
+            return Ok(None);
+        };
+        let storage = self.inner.storage.clone();
+        match Vault::open_with_service_key(storage, &service_key).await {
+            Ok((vault, key)) => Ok(Some(Bearer::ServiceKey {
+                access: key.access,
+                vault: Arc::new(vault),
+            })),
+            Err(kessl_vault::Error::NoServiceKey) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
-    /// The opened vault, for one request at a time. A locked server asks its owner for the PIN
-    /// first.
+    /// The vault for a request for an entry, for one request at a time: the vault that the
+    /// service key of the request opened, else the vault of the unlocked server.
+    pub(crate) async fn vault_for<'a>(
+        &'a self,
+        bearer: &'a Bearer,
+    ) -> Result<OpenVault<'a>, Locked> {
+        let Bearer::ServiceKey { vault, .. } = bearer else {
+            return Ok(OpenVault::OfServer(self.vault().await?));
+        };
+
+        Ok(OpenVault::OfServiceKey {
+            vault,
+            _turn: self.inner.unlocked.lock().await,
+        })
+    }
+
+    /// The vault of the unlocked server, for one request at a time. A locked server asks its owner
+    /// for the PIN first.
     pub(crate) async fn vault(&self) -> Result<MappedMutexGuard<'_, Vault>, Locked> {
         let unlocked = self.unlocked_or_ask().await?;
 

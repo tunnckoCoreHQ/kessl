@@ -1,5 +1,5 @@
 //! The command-line client of kessl. It asks a running server over the HTTP API with the client
-//! token. It holds no key and opens no entry.
+//! token, or with the service key of an agent. It opens no entry.
 //!
 //! A secret comes in on the standard input, a value goes out on the standard output alone, and an
 //! error goes to the standard error with its own exit code. Only `unlock` may prompt: for the
@@ -44,7 +44,7 @@ struct Cli {
     #[arg(long, global = true)]
     server: Option<String>,
 
-    /// The file that holds the client token, for when $KESSL_TOKEN holds none [default: client.token in the folder of the vault]
+    /// The file that holds the client token, for when $KESSL_TOKEN holds none [default: client.token in the folder of the vault]. A service key in $KESSL_SERVICE_KEY wins over it
     #[arg(long, global = true)]
     client_token_file: Option<String>,
 
@@ -91,10 +91,37 @@ enum Commands {
     },
     /// Print a new random secret from a recipe
     Gen(RecipeFlags),
+    /// Manage the service keys, which let an agent use the vault while the server is locked
+    ServiceKey {
+        #[command(subcommand)]
+        command: ServiceKeyCommands,
+    },
     /// Print which vault the client uses and why
     Vault,
     /// Print every setting of each of the three programs, with its value and the place it came from
     Settings,
+}
+
+#[derive(Subcommand)]
+enum ServiceKeyCommands {
+    /// Make a service key and print it once: the agent has it in $KESSL_SERVICE_KEY
+    Add {
+        name: String,
+        /// What the key gives: `read`, or `write`, which includes `read`
+        #[arg(long, value_enum, default_value = "read")]
+        access: Access,
+    },
+    /// List the service keys
+    Ls,
+    /// Remove a service key, by its name or its id
+    Rm { name: String },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum Access {
+    Read,
+    Write,
 }
 
 /// The kind of the secret on the standard input, and the fields that the kind needs.
@@ -245,8 +272,11 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
     }
 
     let address = settings.get(Setting::Server)?.text;
-    let client_token = settings::client_token(&settings)?;
-    let server = Server::new(address, &client_token);
+    let token = match settings::service_key() {
+        Some(service_key) => service_key,
+        None => settings::client_token(&settings)?,
+    };
+    let server = Server::new(address, &token);
 
     match cli.command {
         Commands::Status => status(&server),
@@ -264,6 +294,11 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
             length,
         } => derive(&server, &entry, &context, length),
         Commands::Gen(flags) => generate(&server, flags),
+        Commands::ServiceKey { command } => match command {
+            ServiceKeyCommands::Add { name, access } => add_service_key(&server, &name, access),
+            ServiceKeyCommands::Ls => list_service_keys(&server),
+            ServiceKeyCommands::Rm { name } => remove_service_key(&server, &name),
+        },
         Commands::Vault | Commands::Settings => unreachable!("the command asks no server"),
     }
 }
@@ -540,6 +575,60 @@ fn generate(server: &Server, flags: RecipeFlags) -> Result<Answer, Failure> {
     Ok(Answer {
         text: answer["value"].as_str().unwrap_or_default().to_owned(),
         json: answer,
+    })
+}
+
+/// Makes a service key. The server shows the key in this one answer and never again.
+fn add_service_key(server: &Server, name: &str, access: Access) -> Result<Answer, Failure> {
+    let access = match access {
+        Access::Read => "read",
+        Access::Write => "write",
+    };
+    let body = json!({"name": name, "access": access});
+    let made = server.request(Send::Post(Some(&body)), "/v1/service-keys")?;
+
+    Ok(Answer {
+        text: made["key"].as_str().unwrap_or_default().to_owned(),
+        json: made,
+    })
+}
+
+fn list_service_keys(server: &Server) -> Result<Answer, Failure> {
+    let keys = server.request(Send::Get, "/v1/service-keys")?;
+
+    let lines: Vec<String> = keys
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|key| {
+            let field = |name: &str| key[name].as_str().unwrap_or_default();
+
+            format!("{}\t{}\t{}", field("name"), field("access"), field("id"))
+        })
+        .collect();
+
+    Ok(Answer {
+        text: lines.join("\n"),
+        json: keys,
+    })
+}
+
+/// Removes the service key with this id, else the one with this name.
+fn remove_service_key(server: &Server, name: &str) -> Result<Answer, Failure> {
+    let keys = server.request(Send::Get, "/v1/service-keys")?;
+    let keys = keys.as_array().map(Vec::as_slice).unwrap_or_default();
+    let with = |field: &str| keys.iter().find(|key| key[field] == name);
+    let Some(found) = with("id").or_else(|| with("name")) else {
+        let reason = format!("the vault has no service key {name}");
+        return Err(Failure::new(NOT_FOUND, "not_found", reason));
+    };
+
+    let id = found["id"].as_str().unwrap_or_default();
+    server.request(Send::Delete, &format!("/v1/service-keys/{}", encoded(id)))?;
+
+    Ok(Answer {
+        text: String::new(),
+        json: found.clone(),
     })
 }
 

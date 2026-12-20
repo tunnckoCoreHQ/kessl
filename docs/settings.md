@@ -65,8 +65,9 @@ A secret is never a setting, so no key of the config file holds one. Each secret
 | The PIN | `KESSL_PIN` | None |
 | The client token | `KESSL_TOKEN` | The file that `client-token-file` names |
 | The bridge token | None | The file that `bridge-token-file` names |
+| A service key | `KESSL_SERVICE_KEY` | None. The agent keeps it where it chooses. |
 
-The client takes the client token from the file of the flag `--client-token-file`, then from `KESSL_TOKEN`, then from the file that the setting `client-token-file` names.
+The client takes the client token from the file of the flag `--client-token-file`, then from `KESSL_TOKEN`, then from the file that the setting `client-token-file` names. A service key in `KESSL_SERVICE_KEY` wins over all three.
 
 ## The command `kessl settings`
 
@@ -99,3 +100,4 @@ kessl         server             http://127.0.0.1:7400              the flag --s
 ## Changes Log
 
 - 2026-12-20: First version.
+- 2026-12-20: Added the service key to the secrets.

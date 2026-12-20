@@ -30,6 +30,7 @@ thiserror = "2"
 totp-rs = { version = "6", default-features = false, features = ["alloc"] }
 url = "2"
 uuid = "1"
+zeroize = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 async-trait = "0.1"

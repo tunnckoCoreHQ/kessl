@@ -23,3 +23,10 @@ pub(crate) mod base64_bytes {
             .map_err(|_| D::Error::custom("the base64 text has the wrong number of bytes"))
     }
 }
+
+/// True for a text of lowercase hex digits that is not empty: the form of every id.
+pub(crate) fn is_lowercase_hex(text: &str) -> bool {
+    let is_digit = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+
+    !text.is_empty() && text.bytes().all(is_digit)
+}

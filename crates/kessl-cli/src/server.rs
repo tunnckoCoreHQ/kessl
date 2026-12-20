@@ -19,7 +19,7 @@ pub enum Send<'a> {
     Put(&'a Value),
 }
 
-/// A server, as the client reaches it: its address and the client token.
+/// A server, as the client reaches it: its address, and the client token or the service key.
 pub struct Server {
     agent: ureq::Agent,
     address: String,
@@ -27,7 +27,7 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(address: String, client_token: &str) -> Self {
+    pub fn new(address: String, token: &str) -> Self {
         // Without `proxy(None)`, `ureq` takes a proxy from the environment, and that proxy gets
         // the client token, the PIN, and every secret in plain text.
         let config = ureq::Agent::config_builder()
@@ -39,7 +39,7 @@ impl Server {
         Self {
             agent: ureq::Agent::new_with_config(config),
             address,
-            authorization: format!("Bearer {client_token}"),
+            authorization: format!("Bearer {token}"),
         }
     }
 

@@ -21,6 +21,10 @@ pub enum Error {
     InvalidLength,
     #[error("the recipe cannot be made: {0}")]
     InvalidRecipe(&'static str),
+    #[error("the storage holds no such service key")]
+    NoServiceKey,
+    #[error("a service key already has this name")]
+    NameTaken,
     #[error("the text is not a key pair")]
     InvalidKey,
     #[error("the PIN is wrong")]

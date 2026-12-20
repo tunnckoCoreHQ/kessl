@@ -10,6 +10,7 @@ description: Read, store, and generate secrets with the `kessl` command-line cli
 ## Rules
 
 - Never print a secret into the conversation, a log, or a file. Pipe it to the command that needs it: `kessl show example.com/alice | some-command --password-stdin`.
+- The service key in `KESSL_SERVICE_KEY` is a secret too. Never print it, and never pass it to another command.
 - Never put a secret in the arguments of a command. `add` and `set` read it from the standard input.
 - Check the exit code of every command, and stop on a code that the table below tells you to stop on.
 - Use `--json` when you need more than one field. An error with `--json` is `{"error", "message"}` on the standard error.
@@ -34,6 +35,14 @@ An entry is named `<site>/<name>`.
 | Make a random secret | `kessl gen`, with `--recipe characters`, `pronounceable`, `mask`, `phrase`, `bip39`, or `uuid`. Run `kessl gen --help` for the flags of each recipe. |
 | See which vault you use | `kessl vault` prints the vault name and where it comes from |
 
+## With a service key
+
+When the variable `KESSL_SERVICE_KEY` is set, `kessl` sends that service key and needs no owner. The commands for entries work while the server is locked, and no command prompts.
+
+- `kessl status` can print `locked`. Continue: a service key does not need an unlocked server.
+- A service key with the access `read` gives `status`, `ls`, `show`, `code`, `derive`, and `gen`. The access `write` adds `add`, `set`, and `rm`.
+- Do not run `kessl lock`, `kessl unlock`, or `kessl service-key`. A service key gives none of them, and each one fails with the exit code `6`.
+
 ## Exit codes
 
 | Code | Meaning | What to do |
@@ -43,8 +52,8 @@ An entry is named `<site>/<name>`.
 | `2` | Wrong arguments, or no secret on the standard input | Fix the command |
 | `3` | No such entry | Run `kessl ls <site>` to see the names |
 | `4` | More than one entry of the site has the name | The error lists the ids. Use `<site>/<id>`. |
-| `5` | The server is locked, and it showed no prompt or its owner gave the prompt no PIN. It locks itself after its idle time with no use of an entry, so this code can come in the middle of a task. | Stop and ask the user. Do not run `kessl unlock` unless the user asked for it. |
-| `6` | The client token is wrong or missing | Stop and ask the user |
+| `5` | The server is locked, it showed no prompt or its owner gave the prompt no PIN, and you have no service key. It locks itself after its idle time with no use of an entry, so this code can come in the middle of a task. | Stop and ask the user. Do not run `kessl unlock` unless the user asked for it. |
+| `6` | The client token is wrong or missing. With a service key: the owner removed it, or its access does not give the command. | Stop and ask the user |
 | `7` | No server answers | Stop and ask the user to start `kessl-server run` |
 
 ## Which vault

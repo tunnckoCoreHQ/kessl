@@ -11,8 +11,12 @@ use object_store::{ObjectMeta, ObjectStoreExt, PutMode, path::Path};
 use rand::RngExt;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
-use crate::{Error, KeyPair, Secret, Storage, utils::base64_bytes};
+use crate::{
+    Error, KeyPair, Secret, Storage,
+    utils::{base64_bytes, is_lowercase_hex},
+};
 
 const VERSION: u32 = 1;
 const FOLDER: &str = "vault";
@@ -53,8 +57,8 @@ impl<S> Entry<S> {
 /// `S` is the secret of an entry. The storage code takes any secret that turns
 /// to and from JSON, so it knows no kind.
 pub struct Vault<S = Secret> {
-    storage: Storage,
-    server_key: age::pq::Identity,
+    pub(crate) storage: Storage,
+    pub(crate) server_key: age::pq::Identity,
     site_key: [u8; 32],
     recipients: Mutex<Recipients>,
     secrets: PhantomData<fn() -> S>,
@@ -225,7 +229,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
 
     /// The list of recipients of the vault now. Another server can get a slot while this one
     /// runs, so the vault looks at `meta.age` and reads it again when it changed.
-    async fn recipients(&self) -> Result<Arc<[age::pq::Recipient]>, Error> {
+    pub(crate) async fn recipients(&self) -> Result<Arc<[age::pq::Recipient]>, Error> {
         let stored = self.storage.head(&meta_path()).await?.e_tag;
         {
             let known = self.known_recipients();
@@ -281,10 +285,7 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
     }
 
     fn entry_path(&self, site: &str, id: &str) -> Result<Path, Error> {
-        let is_lowercase_hex = id
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-        if id.is_empty() || !is_lowercase_hex {
+        if !is_lowercase_hex(id) {
             return Err(Error::InvalidId);
         }
 
@@ -330,12 +331,15 @@ async fn read_meta(
 
 /// Makes the `age` file of a value: its JSON, encrypted to every recipient.
 /// Each recipient is one slot.
-fn seal<T: Serialize>(recipients: &[age::pq::Recipient], content: &T) -> Result<Vec<u8>, Error> {
+pub(crate) fn seal<T: Serialize>(
+    recipients: &[age::pq::Recipient],
+    content: &T,
+) -> Result<Vec<u8>, Error> {
     let versioned = Versioned {
         version: VERSION,
         content,
     };
-    let json = serde_json::to_vec(&versioned)?;
+    let json = Zeroizing::new(serde_json::to_vec(&versioned)?);
 
     Ok(encrypt(recipients, &json)?)
 }
@@ -355,9 +359,13 @@ fn encrypt(
     Ok(file)
 }
 
-/// Opens an `age` file with the slot of the server key and reads its JSON.
-fn unseal<T: DeserializeOwned>(server_key: &age::pq::Identity, file: &[u8]) -> Result<T, Error> {
-    let json = age::decrypt(server_key, file)?;
+/// Opens an `age` file with the slot of one key and reads its JSON.
+pub(crate) fn unseal<T: DeserializeOwned>(
+    key: &age::pq::Identity,
+    file: &[u8],
+) -> Result<T, Error> {
+    // The JSON of a service key holds the server key, so it is wiped when it is dropped.
+    let json = Zeroizing::new(age::decrypt(key, file)?);
 
     let versioned: Versioned<T> = serde_json::from_slice(&json)?;
     if versioned.version != VERSION {

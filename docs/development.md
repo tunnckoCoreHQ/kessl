@@ -42,7 +42,7 @@ The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Eve
 |-------|---------------------------------------|
 | `crates/kessl-vault/tests/` | The storage `memory:///` and local temp folders |
 | `crates/kessl-settings/tests/` | An `Environment` of the test in the place of the variables of the process, and local temp folders |
-| `crates/kessl-server/tests/api.rs`, `passkey.rs` | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does |
+| `crates/kessl-server/tests/api.rs`, `passkey.rs`, `service_keys.rs` | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does. The tests of the service keys also use a key protection that never unseals, so their locked server never holds the server key. |
 | `crates/kessl-server/tests/prompt.rs` | A key protection, a clock, and a prompt of the test, which gives the answers that the test sends it |
 | `crates/kessl-server/tests/machine.rs` | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing. The tests of the prompt give `--pinentry` a script of the test, which answers `GETPIN` with the lines of a file. |
 | `crates/kessl-server/tests/chain.rs` | The binary `kessl-server` on a temp folder with the same `systemd-creds` of the test, the loop of the bridge on a `Device` in memory, and CTAPHID packets that the test builds as Chromium 159.0.8154.107 sends them. Its tests are the only ones that run the server and the bridge together. |
@@ -138,3 +138,4 @@ The tag tells that a stable release is done. So a stable release that fails befo
 - 2026-12-20: Added the releases: the changesets, the release PR, the nightly, and the stable release.
 - 2026-12-20: Added the tests of the prompt. Every test that runs the binary `kessl-server` has a `pinentry` of the test first on its path, which shows no prompt, so no test shows a prompt of this machine.
 - 2026-12-20: Added the tests of `kessl-settings`, and its check for WebAssembly.
+- 2026-12-20: Added the tests of the service keys.
