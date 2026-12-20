@@ -8,7 +8,7 @@
 //! - [`KeyPair`] is a server key, a recovery key, or a service key.
 //! - [`Vault::add_service_key`] makes a [`ServiceKey`] for an agent, and
 //!   [`Vault::open_with_service_key`] opens the vault with it alone.
-//! - [`replace_server_key`] gives a server a new server key.
+//! - [`replace_server_key`] gives the vault a new server key.
 //! - [`seal_server_key`] seals a server key for its host with a [`KeyProtection`],
 //!   and with the PIN when the vault has one. [`open_server_key`] and
 //!   [`UnsealedServerKey`] open it again.
@@ -32,7 +32,7 @@ mod utils;
 pub use error::Error;
 pub use generator::{CharacterSet, Recipe, generate};
 pub use keys::KeyPair;
-pub use layout::{Copied, Entry, Vault, replace_server_key};
+pub use layout::{Entry, Vault, replace_server_key};
 pub use secret::{Algorithm, Secret};
 pub use server_key::{
     KeyProtection, UnsealedServerKey, check_pin, open_server_key, seal_server_key,

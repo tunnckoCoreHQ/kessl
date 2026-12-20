@@ -11,17 +11,6 @@ pub enum Error {
     VaultExists,
     #[error("the vault has no slot for this key")]
     NoSlot,
-    #[error("the other storage holds another vault")]
-    OtherVault,
-    #[error(
-        "the two storages list other recipients: only this one lists {only_ours:?}, and only the other one lists {only_theirs:?}"
-    )]
-    OtherRecipients {
-        only_ours: Vec<String>,
-        only_theirs: Vec<String>,
-    },
-    #[error("the text is not a recipient")]
-    InvalidRecipient,
     #[error("the vault holds no such entry")]
     NotFound,
     #[error("the vault already holds an entry with this id")]
@@ -54,10 +43,6 @@ pub enum Error {
     Protection(io::Error),
     #[error("the unsealed bytes are no server key")]
     InvalidServerKey,
-    #[error("the key is not the recovery key of the vault")]
-    WrongRecoveryKey,
-    #[error("the vault has more than one server key, so name the recipient of the one to replace: {}", .0.join(", "))]
-    WhichServerKey(Vec<String>),
     #[error("a file of the vault is not valid: {0}")]
     InvalidFile(String),
     #[error("the URL of the storage is not valid: {0}")]

@@ -2,7 +2,9 @@ use crate::common;
 
 use std::io::Write;
 
-use common::{open_with_age, paths, read, recipient, secret_of_every_kind, storages};
+use common::{
+    meta_recipients, open_with_age, paths, read, recipient, secret_of_every_kind, storages,
+};
 use kessl_core::vault::{Entry, Error, KeyPair, Secret, Storage, Vault};
 use object_store::{ObjectStoreExt, path::Path};
 use serde::{Deserialize, Serialize};
@@ -150,10 +152,7 @@ async fn a_deleted_entry_is_gone() {
         vault.put(&alice).await.unwrap();
         vault.put(&bob).await.unwrap();
 
-        vault
-            .delete("example.com", &alice.id, NOW + 60)
-            .await
-            .unwrap();
+        vault.delete("example.com", &alice.id).await.unwrap();
 
         let got = vault.get("example.com", &alice.id).await;
         assert!(matches!(got, Err(Error::NotFound)));
@@ -173,7 +172,7 @@ async fn an_entry_that_is_not_there_is_not_found() {
 
         let got = vault.get("example.com", other_id).await;
         let got_at_other_site = vault.get("bank.example", &entry.id).await;
-        let deleted = vault.delete("example.com", other_id, NOW).await;
+        let deleted = vault.delete("example.com", other_id).await;
 
         assert!(matches!(got, Err(Error::NotFound)));
         assert!(matches!(got_at_other_site, Err(Error::NotFound)));
@@ -194,7 +193,7 @@ async fn an_id_that_is_not_lowercase_hex_is_refused() {
 
             let put = vault.put(&entry).await;
             let got = vault.get("example.com", id).await;
-            let deleted = vault.delete("example.com", id, NOW).await;
+            let deleted = vault.delete("example.com", id).await;
 
             assert!(matches!(put, Err(Error::InvalidId)), "put {id:?}");
             assert!(matches!(got, Err(Error::InvalidId)), "get {id:?}");
@@ -236,7 +235,7 @@ async fn an_entry_file_is_in_the_folder_of_its_site_hash() {
         let meta = json!({
             "version": 1,
             "site_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-            "recipients": [recipient(&server_key), recipient(&KeyPair::generate())],
+            "recipients": meta_recipients(&server_key, &KeyPair::generate()),
         });
         write_with_age(&storage, "vault/meta.age", &server_key, &meta).await;
         let vault: Vault = Vault::open(storage.clone(), &server_key).await.unwrap();
@@ -285,28 +284,23 @@ async fn an_entry_file_opens_with_the_recovery_key_alone_through_plain_age() {
 }
 
 #[tokio::test]
-async fn every_file_has_a_slot_for_each_recipient_of_the_vault() {
+async fn every_file_has_a_slot_for_the_server_key_and_one_for_the_recovery_key() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
         let server_key = KeyPair::generate();
         let recovery_key = KeyPair::generate();
-        let second_server_key = KeyPair::generate();
         let meta = json!({
             "version": 1,
             "site_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-            "recipients": [
-                recipient(&server_key),
-                recipient(&recovery_key),
-                recipient(&second_server_key),
-            ],
+            "recipients": meta_recipients(&server_key, &recovery_key),
         });
         write_with_age(&storage, "vault/meta.age", &server_key, &meta).await;
         let vault: Vault = Vault::open(storage.clone(), &server_key).await.unwrap();
         vault.put(&password("example.com", "alice")).await.unwrap();
         let entry_path = entry_paths(&storage).await.remove(0);
 
-        for key_pair in [&server_key, &recovery_key, &second_server_key] {
+        for key_pair in [&server_key, &recovery_key] {
             let opened = open_with_age(&storage, &entry_path, key_pair).await;
 
             assert_eq!(opened["name"], "alice");
@@ -422,7 +416,7 @@ async fn every_kind_goes_the_same_way_through_the_storage() {
         );
 
         for entry in &entries {
-            vault.delete("example.com", &entry.id, NOW).await.unwrap();
+            vault.delete("example.com", &entry.id).await.unwrap();
         }
         assert_eq!(vault.list_all().await.unwrap(), []);
     }
@@ -471,7 +465,7 @@ async fn the_secret_of_every_kind_has_the_json_of_the_contract() {
             let opened = open_with_age(&storage, &entry_path, &recovery_key).await;
 
             assert_eq!(&opened["secret"], expected);
-            vault.delete("example.com", &entry.id, NOW).await.unwrap();
+            vault.delete("example.com", &entry.id).await.unwrap();
         }
     }
 }
@@ -513,7 +507,7 @@ async fn a_file_of_a_version_that_the_vault_does_not_know_is_refused() {
             json!({
                 "version": version,
                 "site_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-                "recipients": [recipient(&server_key), recipient(&KeyPair::generate())],
+                "recipients": meta_recipients(&server_key, &KeyPair::generate()),
             })
         };
 
@@ -572,7 +566,7 @@ async fn a_new_kind_needs_no_change_in_the_storage_code() {
         assert_eq!(vault.list("shop.example").await.unwrap(), entries);
         assert_eq!(vault.list_all().await.unwrap(), entries);
 
-        vault.delete("shop.example", &entry.id, NOW).await.unwrap();
+        vault.delete("shop.example", &entry.id).await.unwrap();
         assert_eq!(vault.list_all().await.unwrap(), []);
     }
 }

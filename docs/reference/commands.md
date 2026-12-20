@@ -89,15 +89,12 @@ These commands run a server on the Linux machine of the CLI. They need the part 
 | --- | --- |
 | `kessl server init` | Makes the vault: asks for a new PIN twice, and prints the recovery key once |
 | `kessl server run` | Listens on the socket of the vault. With no vault, it makes one first. |
-| `kessl server join` | Makes the server key of a second server, and prints its recipient |
-| `kessl server add-server <recipient>` | Gives the server key of another server a slot in every file |
-| `kessl server copy <url>` | Makes the storage of the server and another storage hold the same files |
-| `kessl server recover [--replace <recipient>]` | Gives the server a new server key, with the recovery key |
+| `kessl server recover` | Gives the server a new server key, with the recovery key |
 | `kessl server rotate` | Gives the server a new server key, with the PIN |
 | `kessl server pin` | Gives the vault a new PIN |
 | `kessl server clients` | Lists, adds, and removes paired clients, with no running server |
 
-The pages [Run a server on Linux](../guide/server-linux.md), [Two servers](../guide/servers.md), and [A new server key](../guide/new-key.md) say how to use them.
+The pages [Run a server on Linux](../guide/server-linux.md) and [A new server key](../guide/new-key.md) say how to use them.
 
 ## The bridge
 

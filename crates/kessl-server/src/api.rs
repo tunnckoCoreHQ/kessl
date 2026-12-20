@@ -471,7 +471,7 @@ async fn replace_entry(
         return Err(invalid_passkey());
     }
 
-    // Another server can change the entry between the read and the write. Then the vault
+    // Another writer can change the entry between the read and the write. Then the vault
     // refuses the write, and the replacement goes on the entry as it is now.
     let entry = loop {
         let mut entry = vault.get(&site, &id).await?;
@@ -498,7 +498,7 @@ async fn delete_entry(
 ) -> Result<StatusCode, ApiError> {
     let vault = server.vault_for(&bearer).await?;
 
-    vault.delete(&site, &id, server.now()).await?;
+    vault.delete(&site, &id).await?;
     server.used_by(&bearer);
 
     Ok(StatusCode::NO_CONTENT)

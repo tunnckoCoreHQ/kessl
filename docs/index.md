@@ -35,7 +35,6 @@ The local server and the bridge are optional parts of the CLI, and the binary of
 | Let an agent read secrets with no person there | [Service keys](guide/service-keys.md) |
 | Log in to websites with the passkeys of the vault | [The bridge](guide/bridge.md) |
 | Keep more than one vault | [Vaults](guide/vaults.md) |
-| Keep one vault on two servers | [Two servers](guide/servers.md) |
 | Replace the server key or the PIN | [A new server key](guide/new-key.md) |
 | Start the server with the session of the user | [systemd](guide/systemd.md) or [NixOS](guide/nixos.md) |
 | Know what each key and each token gives | [Security](reference/security.md) |

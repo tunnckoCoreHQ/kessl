@@ -2,10 +2,9 @@ use crate::common;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use common::{
-    StopsAfter, open_with_age, opens, paths, read, recipient, secret_of_every_kind, storages,
+    StopsAfter, meta_recipients, open_with_age, opens, paths, read, secret_of_every_kind, storages,
 };
 use kessl_core::vault::{Entry, Error, KeyPair, Storage, Vault, replace_server_key};
-use serde_json::json;
 use tempfile::TempDir;
 
 #[tokio::test]
@@ -93,7 +92,7 @@ async fn the_meta_file_opens_with_the_recovery_key_alone_through_plain_age() {
         assert_eq!(site_key.len(), 32);
         assert_eq!(
             meta["recipients"],
-            json!([recipient(&server_key), recipient(&recovery_key)])
+            meta_recipients(&server_key, &recovery_key)
         );
         assert_eq!(meta.as_object().unwrap().len(), 3);
     }
@@ -139,13 +138,6 @@ async fn make_vault_with_entries(storage: &Storage, server_key: &KeyPair, recove
     }
 }
 
-/// Gives a second server key a slot in every file of a vault.
-async fn add_server_key(storage: &Storage, server_key: &KeyPair, second_key: &KeyPair) {
-    let vault: Vault = Vault::open(storage.clone(), server_key).await.unwrap();
-
-    vault.add_recipient(&second_key.recipient()).await.unwrap();
-}
-
 /// The entries that a server key opens, in the order of their ids.
 async fn entries_of(storage: &Storage, server_key: &KeyPair) -> Vec<Entry> {
     let vault: Vault = Vault::open(storage.clone(), server_key).await.unwrap();
@@ -171,80 +163,37 @@ async fn files_of(storage: &Storage) -> Vec<(String, Vec<u8>)> {
 }
 
 #[tokio::test]
-async fn the_recovery_key_gives_the_only_server_a_new_server_key() {
+async fn the_recovery_key_and_the_old_server_key_each_give_the_vault_a_new_server_key() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
         let old_key = KeyPair::generate();
         let recovery_key = KeyPair::generate();
-        let new_key = KeyPair::generate();
+        let recovered_key = KeyPair::generate();
+        let rotated_key = KeyPair::generate();
         make_vault_with_entries(&storage, &old_key, &recovery_key).await;
         let entries = entries_of(&storage, &old_key).await;
         let files = files_of(&storage).await;
 
-        replace_server_key(&storage, &recovery_key, None, &new_key)
+        replace_server_key(&storage, &recovery_key, &recovered_key)
+            .await
+            .unwrap();
+        replace_server_key(&storage, &recovered_key, &rotated_key)
             .await
             .unwrap();
 
-        assert_eq!(entries_of(&storage, &new_key).await, entries);
+        assert_eq!(entries_of(&storage, &rotated_key).await, entries);
         assert_eq!(files_of(&storage).await.len(), files.len());
         for (path, _) in &files {
             assert!(!opens(&storage, path, &old_key).await, "{path}");
+            assert!(!opens(&storage, path, &recovered_key).await, "{path}");
             assert!(opens(&storage, path, &recovery_key).await, "{path}");
         }
         let meta = open_with_age(&storage, "vault/meta.age", &recovery_key).await;
         assert_eq!(
             meta["recipients"],
-            json!([recipient(&new_key), recipient(&recovery_key)])
+            meta_recipients(&rotated_key, &recovery_key)
         );
-    }
-}
-
-#[tokio::test]
-async fn a_new_server_key_keeps_the_slots_of_the_recovery_key_and_of_the_other_servers() {
-    let folder = TempDir::new().unwrap();
-
-    for storage in storages(&folder) {
-        let first_key = KeyPair::generate();
-        let recovery_key = KeyPair::generate();
-        let second_key = KeyPair::generate();
-        let new_key = KeyPair::generate();
-        make_vault_with_entries(&storage, &first_key, &recovery_key).await;
-        add_server_key(&storage, &first_key, &second_key).await;
-        let entries = entries_of(&storage, &second_key).await;
-
-        let replaced_by_itself = KeyPair::generate();
-        replace_server_key(&storage, &second_key, None, &replaced_by_itself)
-            .await
-            .unwrap_err();
-        replace_server_key(
-            &storage,
-            &second_key,
-            Some(&second_key.recipient()),
-            &replaced_by_itself,
-        )
-        .await
-        .unwrap();
-        replace_server_key(
-            &storage,
-            &recovery_key,
-            Some(&first_key.recipient()),
-            &new_key,
-        )
-        .await
-        .unwrap();
-
-        for server_key in [&new_key, &replaced_by_itself] {
-            assert_eq!(entries_of(&storage, server_key).await, entries);
-        }
-        for (path, _) in files_of(&storage).await {
-            assert!(!opens(&storage, &path, &first_key).await, "{path}");
-            assert!(!opens(&storage, &path, &second_key).await, "{path}");
-            assert!(opens(&storage, &path, &recovery_key).await, "{path}");
-        }
-        let meta = open_with_age(&storage, "vault/meta.age", &recovery_key).await;
-        let in_their_slots = [&new_key, &recovery_key, &replaced_by_itself].map(recipient);
-        assert_eq!(meta["recipients"], json!(in_their_slots));
     }
 }
 
@@ -262,7 +211,7 @@ async fn a_run_that_stops_halfway_loses_no_file_and_a_second_run_finishes() {
         let files = files_of(&storage).await;
 
         let stopping = StopsAfter::writes(3, &storage);
-        let stopped = replace_server_key(&stopping, &old_key, None, &first_key).await;
+        let stopped = replace_server_key(&stopping, &old_key, &first_key).await;
 
         assert!(matches!(stopped, Err(Error::Storage(_))));
         for (path, _) in &files {
@@ -270,17 +219,12 @@ async fn a_run_that_stops_halfway_loses_no_file_and_a_second_run_finishes() {
         }
         let shut_out: Result<Vault, Error> = Vault::open(storage.clone(), &old_key).await;
         assert!(matches!(shut_out, Err(Error::NoSlot)));
-        let stale = replace_server_key(&storage, &old_key, None, &second_key).await;
+        let stale = replace_server_key(&storage, &old_key, &second_key).await;
         assert!(matches!(stale, Err(Error::NoSlot)));
 
-        replace_server_key(
-            &storage,
-            &recovery_key,
-            Some(&first_key.recipient()),
-            &second_key,
-        )
-        .await
-        .unwrap();
+        replace_server_key(&storage, &recovery_key, &second_key)
+            .await
+            .unwrap();
 
         assert_eq!(entries_of(&storage, &second_key).await, entries);
         for (path, _) in &files {
@@ -292,31 +236,17 @@ async fn a_run_that_stops_halfway_loses_no_file_and_a_second_run_finishes() {
 }
 
 #[tokio::test]
-async fn a_key_that_may_not_replace_the_server_key_changes_no_file() {
+async fn a_key_with_no_slot_changes_no_file() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
-        let first_key = KeyPair::generate();
-        let second_key = KeyPair::generate();
-        make_vault_with_entries(&storage, &first_key, &KeyPair::generate()).await;
-        add_server_key(&storage, &first_key, &second_key).await;
+        make_vault_with_entries(&storage, &KeyPair::generate(), &KeyPair::generate()).await;
         let files = files_of(&storage).await;
-        let first = first_key.recipient();
-        let new_key = KeyPair::generate();
 
-        let no_slot = replace_server_key(&storage, &KeyPair::generate(), None, &new_key).await;
-        let other_server = replace_server_key(&storage, &second_key, Some(&first), &new_key).await;
-        let not_a_server =
-            replace_server_key(&storage, &first_key, Some("age1pq1x"), &new_key).await;
-        let which_one = replace_server_key(&storage, &first_key, None, &new_key).await;
+        let no_slot =
+            replace_server_key(&storage, &KeyPair::generate(), &KeyPair::generate()).await;
 
         assert!(matches!(no_slot, Err(Error::NoSlot)));
-        assert!(matches!(other_server, Err(Error::WrongRecoveryKey)));
-        assert!(matches!(not_a_server, Err(Error::NoSlot)));
-        let Err(Error::WhichServerKey(server_keys)) = which_one else {
-            panic!("{which_one:?}");
-        };
-        assert_eq!(server_keys, [first, second_key.recipient()]);
         assert_eq!(files_of(&storage).await, files);
     }
 }
@@ -328,7 +258,7 @@ async fn a_storage_with_no_vault_gets_no_new_server_key() {
     for storage in storages(&folder) {
         let recovery_key = KeyPair::generate();
 
-        let refused = replace_server_key(&storage, &recovery_key, None, &KeyPair::generate()).await;
+        let refused = replace_server_key(&storage, &recovery_key, &KeyPair::generate()).await;
 
         assert!(matches!(refused, Err(Error::NoVault)));
         assert_eq!(files_of(&storage).await, []);

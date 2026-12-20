@@ -21,7 +21,7 @@ _Avoid_: Bot, service account
 ### The vault
 
 **Vault**:
-The set of encrypted entries that a server holds.
+The set of encrypted entries that a server holds. A vault has one server.
 _Avoid_: Store, database, keychain
 
 **Vault name**:
@@ -47,14 +47,6 @@ _Avoid_: Domain, service, relying party, folder
 **Site hash**:
 The keyed hash of a site that names the folder of its entries, so the storage shows no site name.
 
-**Copy**:
-The work that makes two storages of one vault hold the same files. Of two files of one entry, the later one wins.
-_Avoid_: Sync, replication
-
-**Delete mark**:
-The file that a deleted entry leaves at its path, with the time of the delete. A copy from another storage does not bring an older file of the entry back over it.
-_Avoid_: Tombstone
-
 **Slot**:
 A copy of the entry key of one entry, sealed to one key holder. Any one slot opens the entry.
 _Avoid_: Recipient stanza, share
@@ -66,7 +58,7 @@ The key that encrypts one entry. Each entry has its own, and each slot holds a c
 _Avoid_: File key, data key
 
 **Server key**:
-The key pair that gives a server its slot in every entry. Each server has its own.
+The key pair that gives the server of a vault its slot in every entry of that vault. Each vault has its own.
 _Avoid_: Master key, vault key
 
 **Recovery key**:
@@ -74,7 +66,7 @@ A key pair that the user keeps offline. It has a slot in every entry, so it open
 _Avoid_: Backup key, master key
 
 **Recipient**:
-The public text of a server key or of the recovery key. The vault keeps the list of its recipients, and every file has one slot for each of them.
+The public text of a server key or of the recovery key. A vault keeps its two recipients, and every file has one slot for each of them.
 _Avoid_: Public key
 
 **Client token**:

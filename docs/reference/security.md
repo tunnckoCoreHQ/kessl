@@ -7,7 +7,7 @@ description: What each key, token, and copy of the storage gives to whoever hold
 The vault has three layers of keys, and each secret around it gives less than the one before. This page says what each one gives to whoever holds it.
 
 1. Each entry file has its own entry key, which `age` makes new for that file.
-2. Each entry file has one slot for the server key of each server and one for the recovery key. A slot is a copy of the entry key, and any one slot opens the entry.
+2. Each entry file has one slot for the server key and one for the recovery key. A slot is a copy of the entry key, and any one slot opens the entry.
 3. On a Linux machine, the PIN and the machine together open the server key. The recovery key has no PIN, and you keep it offline.
 
 ## What each secret gives
@@ -32,7 +32,7 @@ On Cloudflare Workers, a secret of the Worker holds the server key with no PIN. 
 
 ## A service key
 
-The storage holds one file for each service key, `service-keys/<id>.age`, and that file holds the server key, encrypted to the service key. So a locked server answers a request with a service key and stays locked. The access is a rule of the HTTP API, not of the encryption. Whoever holds a service key and a copy of the storage opens that file with `age` and has the server key. Remove a service key that leaked. A new server key stops every service key of that server too.
+The storage holds one file for each service key, `service-keys/<id>.age`, and that file holds the server key, encrypted to the service key. So a locked server answers a request with a service key and stays locked. The access is a rule of the HTTP API, not of the encryption. Whoever holds a service key and a copy of the storage opens that file with `age` and has the server key. Remove a service key that leaked. A new server key stops every service key too.
 
 ## What a copy of the storage shows
 

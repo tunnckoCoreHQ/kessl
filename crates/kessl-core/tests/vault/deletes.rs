@@ -1,10 +1,9 @@
-//! A delete leaves a mark at the path of the entry.
+//! A delete removes the file of the entry.
 
 use crate::common;
 
-use common::{open_with_age, paths, storages};
+use common::{paths, storages};
 use kessl_core::vault::{Entry, Error, KeyPair, Secret, Storage, Vault};
-use serde_json::json;
 use tempfile::TempDir;
 
 const NOW: u64 = 1766188800;
@@ -26,34 +25,30 @@ async fn entry_paths(storage: &Storage) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_deleted_entry_leaves_a_mark_with_its_site_its_id_and_the_time_of_the_delete() {
+async fn a_delete_removes_the_file_of_the_entry_and_no_other_file() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
-        let recovery_key = KeyPair::generate();
-        let vault: Vault = Vault::create(storage.clone(), &KeyPair::generate(), &recovery_key)
-            .await
-            .unwrap();
-        let entry = note("a note");
-        vault.put(&entry).await.unwrap();
-        let entry_path = entry_paths(&storage).await.remove(0);
+        let vault: Vault =
+            Vault::create(storage.clone(), &KeyPair::generate(), &KeyPair::generate())
+                .await
+                .unwrap();
+        let deleted = note("deleted");
+        vault.put(&deleted).await.unwrap();
+        let deleted_path = entry_paths(&storage).await.remove(0);
+        let kept = note("kept");
+        vault.put(&kept).await.unwrap();
+        let mut kept_paths = entry_paths(&storage).await;
+        kept_paths.retain(|path| *path != deleted_path);
 
-        vault
-            .delete("example.com", &entry.id, NOW + 60)
-            .await
-            .unwrap();
+        vault.delete("example.com", &deleted.id).await.unwrap();
 
-        let mark = open_with_age(&storage, &entry_path, &recovery_key).await;
-        assert_eq!(entry_paths(&storage).await, [entry_path]);
-        assert_eq!(
-            mark,
-            json!({"version": 1, "id": entry.id, "site": "example.com", "deleted": NOW + 60})
-        );
+        assert_eq!(entry_paths(&storage).await, kept_paths);
     }
 }
 
 #[tokio::test]
-async fn a_marked_entry_is_not_found_and_is_in_no_list() {
+async fn a_deleted_entry_is_not_found_and_is_in_no_list() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
@@ -65,10 +60,10 @@ async fn a_marked_entry_is_not_found_and_is_in_no_list() {
         vault.put(&deleted).await.unwrap();
         vault.put(&kept).await.unwrap();
 
-        vault.delete("example.com", &deleted.id, NOW).await.unwrap();
+        vault.delete("example.com", &deleted.id).await.unwrap();
 
         let got = vault.get("example.com", &deleted.id).await;
-        let again = vault.delete("example.com", &deleted.id, NOW).await;
+        let again = vault.delete("example.com", &deleted.id).await;
         assert!(matches!(got, Err(Error::NotFound)));
         assert!(matches!(again, Err(Error::NotFound)));
         assert_eq!(
@@ -80,9 +75,9 @@ async fn a_marked_entry_is_not_found_and_is_in_no_list() {
 }
 
 /// A passkey keeps its id, the hex of its credential id. So a passkey that the user deleted
-/// and adds again comes to the path of its mark.
+/// and adds again comes to the path that its first file had.
 #[tokio::test]
-async fn a_new_entry_with_the_id_of_a_deleted_one_takes_the_place_of_its_mark() {
+async fn a_new_entry_with_the_id_of_a_deleted_one_is_stored() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
@@ -91,11 +86,10 @@ async fn a_new_entry_with_the_id_of_a_deleted_one_takes_the_place_of_its_mark() 
             .unwrap();
         let first = note("the first time");
         vault.put(&first).await.unwrap();
-        vault.delete("example.com", &first.id, NOW).await.unwrap();
+        vault.delete("example.com", &first.id).await.unwrap();
 
         let mut again = note("the second time");
         again.id = first.id.clone();
-        again.updated = NOW + 60;
         vault.put(&again).await.unwrap();
 
         let same_id = vault.put(&again).await;
@@ -105,7 +99,7 @@ async fn a_new_entry_with_the_id_of_a_deleted_one_takes_the_place_of_its_mark() 
 }
 
 #[tokio::test]
-async fn a_delete_reads_again_an_entry_that_another_writer_changed() {
+async fn a_change_of_an_entry_that_another_writer_deleted_is_refused() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
@@ -118,59 +112,12 @@ async fn a_delete_reads_again_an_entry_that_another_writer_changed() {
         first.put(&entry).await.unwrap();
         let mut changed = second.get("example.com", &entry.id).await.unwrap();
 
-        first.delete("example.com", &entry.id, NOW).await.unwrap();
+        first.delete("example.com", &entry.id).await.unwrap();
         changed.name = "changed after the delete".to_owned();
         let lost = second.put(&changed).await;
 
-        assert!(matches!(lost, Err(Error::Changed)));
+        assert!(matches!(lost, Err(Error::Changed)), "{lost:?}");
         assert_eq!(second.list_all().await.unwrap(), []);
-    }
-}
-
-/// A server with a clock that is ahead wrote the entry. The mark still counts as the later one.
-#[tokio::test]
-async fn a_mark_is_never_older_than_the_entry_that_it_deletes() {
-    let folder = TempDir::new().unwrap();
-
-    for storage in storages(&folder) {
-        let recovery_key = KeyPair::generate();
-        let vault: Vault = Vault::create(storage.clone(), &KeyPair::generate(), &recovery_key)
-            .await
-            .unwrap();
-        let mut ahead = note("written by a clock that is ahead");
-        ahead.updated = NOW + 300;
-        vault.put(&ahead).await.unwrap();
-        let entry_path = entry_paths(&storage).await.remove(0);
-
-        vault.delete("example.com", &ahead.id, NOW).await.unwrap();
-
-        let mark = open_with_age(&storage, &entry_path, &recovery_key).await;
-        assert_eq!(mark["deleted"], NOW + 300);
-    }
-}
-
-#[tokio::test]
-async fn an_entry_that_takes_the_place_of_a_mark_is_later_than_the_mark() {
-    let folder = TempDir::new().unwrap();
-
-    for storage in storages(&folder) {
-        let vault: Vault = Vault::create(storage, &KeyPair::generate(), &KeyPair::generate())
-            .await
-            .unwrap();
-        let first = note("the first time");
-        vault.put(&first).await.unwrap();
-        vault
-            .delete("example.com", &first.id, NOW + 300)
-            .await
-            .unwrap();
-
-        let mut again = note("added again by a clock that is behind");
-        again.id = first.id.clone();
-        vault.put(&again).await.unwrap();
-
-        let stored = vault.get("example.com", &first.id).await.unwrap();
-        assert_eq!(stored.updated, NOW + 301);
-        assert_eq!(stored.name, again.name);
     }
 }
 
@@ -202,7 +149,7 @@ async fn an_entry_of_a_kind_that_the_vault_does_not_know_can_be_deleted() {
         let vault: Vault = Vault::open(storage, &server_key).await.unwrap();
 
         let got = vault.get("example.com", &entry.id).await;
-        vault.delete("example.com", &entry.id, NOW).await.unwrap();
+        vault.delete("example.com", &entry.id).await.unwrap();
 
         assert!(matches!(got, Err(Error::InvalidFile(reason)) if reason.contains("future")));
         assert!(matches!(

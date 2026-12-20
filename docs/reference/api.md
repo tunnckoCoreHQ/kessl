@@ -55,7 +55,7 @@ Any other request gets `401` with `unauthorized`, such as a request with no toke
 - An entry without its secret is `{"id", "site", "name", "kind", "created", "updated"}`. With its secret, it has `secret` in place of `kind`, and the secret holds the `kind` and its fields, as the page [Kinds](kinds.md) gives them. A passkey gives `{"kind": "passkey"}` and no credential.
 - A client is `{"id", "name", "access", "paired", "expires"}`. A paired client has `paired`. A client that did not pair yet has `expires`, the end of its pairing code, ten minutes after the request.
 - A pairing with `{"name", "access"}` and no code works only over the socket, which only the account of the server can open.
-- A `DELETE` of an entry leaves a delete mark, so a copy from another storage does not bring the entry back.
+- A `DELETE` of an entry removes its file from the storage.
 - The server shows a service key only in the answer that makes it.
 - A server on Cloudflare Workers adds `POST /v1/init`, which makes the vault. The page [Run a server on Cloudflare Workers](../guide/server-workers.md) gives it.
 

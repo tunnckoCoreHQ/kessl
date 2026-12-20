@@ -10,9 +10,9 @@ const MAX_DERIVED_KEY_LENGTH: usize = 255 * 32;
 
 impl Vault<Secret> {
     /// The current code of a `totp` entry, or the next code of a `hotp` entry.
-    /// A `hotp` entry gets its new counter stored. When another server took a code of the
-    /// entry at the same moment, the vault reads the counter again, so no two requests get
-    /// the code of one counter. `now` is the seconds since the Unix epoch.
+    /// A `hotp` entry gets its new counter stored. When another writer changed the entry at the
+    /// same moment, the vault reads the counter again, so no two requests get the code of one
+    /// counter. `now` is the seconds since the Unix epoch.
     pub async fn code(&self, site: &str, id: &str, now: u64) -> Result<String, Error> {
         loop {
             let mut entry = self.get(site, id).await?;

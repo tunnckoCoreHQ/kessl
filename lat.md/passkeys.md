@@ -26,8 +26,8 @@ Chromium decides how a login goes from what a security key reports and from what
 - The security key has no security key PIN and reports user verification that is always on. So a browser asks for no PIN, and the PRF output of a passkey never changes. See [[0003-an-unlocked-server-answers-without-asking]].
 - It stays silent for a login that asks for user presence and finds no passkey, and for the touch request of Chromium. An answer there would end the login for every security key of the computer. See [[0007-a-security-key-that-nobody-touched-says-nothing]].
 - A probe gets `NoCredentials` at once. Chromium probes when a website lists two or more passkeys, because the security key reports no `maxCredentialCountInList`.
-- The use counter of a passkey is always zero. See [[0004-passkey-use-counters-are-always-zero]].
-- A new passkey is marked as able to be backed up, because the recovery key and a second server open it.
+- The use counter of a passkey is always zero, because a copy of the vault from before some logins would make it go down. See [[0004-passkey-use-counters-are-always-zero]] and [[0027-a-vault-has-one-server]].
+- A new passkey is marked as able to be backed up, because the recovery key opens it with `age` alone, and the user copies the files of the vault.
 - A login with several passkeys of one site answers with the newest one, and the browser reads the others with `getNextAssertion`. The creation time of a passkey comes from its request, because the library reads no clock.
 - The security key runs `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`, and the key agreement of `hmac-secret`. It refuses every other request, so a browser cannot reset the vault.
 

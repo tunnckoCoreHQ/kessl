@@ -8,8 +8,8 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use common::{Client, PIN, Plain, TestHost, is_hex};
-use kessl_core::vault::{KeyPair, UnsealedServerKey, Vault};
-use kessl_server::{ClientAccess, Error, KeyProtection, Opener, Server, Via};
+use kessl_core::vault::{KeyPair, UnsealedServerKey};
+use kessl_server::{ClientAccess, Error, KeyProtection, Server, Via};
 use serde_json::{Value, json};
 
 const HALF_AN_HOUR: u64 = 30 * 60;
@@ -33,8 +33,8 @@ impl Machine {
         Self { host, token }
     }
 
-    /// The same storage and client with another sealed server key: a second server, or the
-    /// server after a recovery. The paired clients stay, because the storage keeps them.
+    /// The same storage and client with another sealed server key: the server after a recovery
+    /// or a rotation. The paired clients stay, because the storage keeps them.
     fn with_server_key(&self, sealed_server_key: Vec<u8>) -> Self {
         Self {
             host: TestHost {
@@ -69,9 +69,10 @@ impl Machine {
     async fn stored_secret(&self, site: &str, id: &str) -> Value {
         let server_key = std::str::from_utf8(&self.host.sealed_server_key).unwrap();
         let server_key = KeyPair::from_text(server_key).unwrap();
-        let vault: Vault = Vault::open(self.host.storage.clone(), &server_key)
-            .await
-            .unwrap();
+        let vault: kessl_core::vault::Vault =
+            kessl_core::vault::Vault::open(self.host.storage.clone(), &server_key)
+                .await
+                .unwrap();
 
         json!(vault.get(site, id).await.unwrap().secret)
     }
@@ -1226,81 +1227,6 @@ async fn a_server_stays_unlocked_until_its_whole_idle_time_is_over() {
     assert!(server.lock_if_idle().await, "one second after the unlock");
 }
 
-fn note(name: &str) -> Value {
-    json!({"site": "example.com", "name": name, "secret": {"kind": "note", "text": "a note"}})
-}
-
-/// What the command `add-server` does on the machine of a server that holds the vault.
-async fn add_server(machine: &Machine, recipient: &str) {
-    let server_key = kessl_server::open_server_key(&Plain, &machine.host.sealed_server_key, None);
-    let vault: Vault = Vault::open(machine.host.storage.clone(), &server_key.unwrap())
-        .await
-        .unwrap();
-
-    vault.add_recipient(recipient).await.unwrap();
-}
-
-#[tokio::test]
-async fn a_second_server_serves_the_vault_after_the_first_gives_its_server_key_a_slot() {
-    let first = Machine::init().await;
-    let first_client = first.run().await;
-    let (_, before) = first_client.post("/v1/entries", note("before")).await;
-
-    let joined = kessl_server::join(&Plain, None).unwrap();
-    let second = first.with_server_key(joined.sealed_server_key);
-    let (no_slot, _) = second.server(None);
-    let unlocked = no_slot.unlock(None).await;
-    assert!(matches!(
-        unlocked,
-        Err(kessl_server::Error::Vault(kessl_core::vault::Error::NoSlot))
-    ));
-
-    add_server(&first, &joined.recipient).await;
-    let (status, after) = first_client.post("/v1/entries", note("after")).await;
-    assert_eq!(status, StatusCode::CREATED, "the first server did not stop");
-
-    let second_client = second.run().await;
-    let (status, listed) = second_client.get("/v1/entries").await;
-    let mut names: Vec<&str> = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["name"].as_str().unwrap())
-        .collect();
-    names.sort_unstable();
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(names, ["after", "before"]);
-    for entry in [&before, &after] {
-        let path = format!("/v1/entries/example.com/{}", entry["id"].as_str().unwrap());
-        let (status, got) = second_client.get(&path).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(got["secret"]["text"], "a note");
-    }
-
-    let (status, _) = second_client
-        .post("/v1/entries", note("of the second"))
-        .await;
-    let (_, listed) = first_client.get("/v1/entries").await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(listed.as_array().unwrap().len(), 3);
-}
-
-#[tokio::test]
-async fn a_second_server_has_a_server_key_of_its_own() {
-    let first = Machine::init().await;
-    let joined = kessl_server::join(&Plain, Some("1234")).unwrap();
-
-    let unsealed = UnsealedServerKey::unseal(&Plain, &joined.sealed_server_key).unwrap();
-    assert!(unsealed.has_pin());
-    let server_key = unsealed.open(Some("1234")).unwrap();
-    assert_eq!(server_key.recipient(), joined.recipient);
-    assert!(joined.recipient.starts_with("age1pq1"));
-
-    let first_key =
-        kessl_server::open_server_key(&Plain, &first.host.sealed_server_key, None).unwrap();
-    assert_ne!(server_key.to_text(), first_key.to_text());
-}
-
 /// A protection that cannot seal, as a machine with no TPM.
 struct NoSeal;
 
@@ -1315,11 +1241,8 @@ impl KeyProtection for NoSeal {
 }
 
 /// The recovery key of a new machine as the opener of a recovery.
-fn recovery(text: &str) -> Opener {
-    Opener::RecoveryKey {
-        key: KeyPair::from_text(text).unwrap(),
-        replaces: None,
-    }
+fn recovery(text: &str) -> KeyPair {
+    KeyPair::from_text(text).unwrap()
 }
 
 #[tokio::test]
@@ -1330,23 +1253,20 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
     let note = json!({"site": "example.com", "name": "todo", "secret": {"kind": "note", "text": "a note"}});
     let (_, entry) = old.run().await.post("/v1/entries", note).await;
 
-    let new_key = KeyPair::generate();
     let opener = recovery(&recovery_key);
     let not_sealed =
-        kessl_server::replace_server_key(storage.clone(), &NoSeal, opener, &new_key, None).await;
+        kessl_server::replace_server_key(storage.clone(), &NoSeal, &opener, None).await;
     assert!(matches!(not_sealed, Err(Error::Protection(_))));
-    let opener = recovery(&recovery_key);
     let short_pin =
-        kessl_server::replace_server_key(storage.clone(), &Plain, opener, &new_key, Some("123"))
-            .await;
+        kessl_server::replace_server_key(storage.clone(), &Plain, &opener, Some("123")).await;
     assert!(matches!(short_pin, Err(Error::ShortPin)));
     assert_eq!(old.run().await.get("/v1/entries").await.1, json!([entry]));
 
-    let opener = recovery(&recovery_key);
-    let recovered =
-        kessl_server::replace_server_key(storage.clone(), &Plain, opener, &new_key, Some(PIN))
-            .await
-            .unwrap();
+    let recovered = kessl_server::replace_server_key(storage.clone(), &Plain, &opener, Some(PIN))
+        .await
+        .unwrap();
+    let new_key =
+        kessl_server::open_server_key(&Plain, &recovered.sealed_server_key, Some(PIN)).unwrap();
 
     let recovered = old.with_server_key(recovered.sealed_server_key);
     let (server, client) = recovered.server(None);
@@ -1359,9 +1279,7 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
         Err(Error::Vault(kessl_core::vault::Error::NoSlot))
     ));
 
-    let rotated_key = KeyPair::generate();
-    let opener = Opener::ServerKey(new_key);
-    let rotated = kessl_server::replace_server_key(storage, &Plain, opener, &rotated_key, None)
+    let rotated = kessl_server::replace_server_key(storage, &Plain, &new_key, None)
         .await
         .unwrap();
     let rotated = recovered.with_server_key(rotated.sealed_server_key);
@@ -1380,13 +1298,11 @@ async fn a_recovery_and_a_rotation_give_a_new_server_key_and_the_old_one_opens_n
 async fn a_text_that_is_no_recovery_key_of_the_vault_recovers_nothing() {
     let machine = Machine::init().await;
     let other_key = KeyPair::generate().to_text();
-    let new_key = KeyPair::generate();
 
     let wrong_key = kessl_server::replace_server_key(
         machine.host.storage.clone(),
         &Plain,
-        recovery(&other_key),
-        &new_key,
+        &recovery(&other_key),
         None,
     )
     .await;
