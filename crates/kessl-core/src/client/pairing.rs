@@ -1,7 +1,6 @@
 //! The pairing of a client with a server: the pairing URL, the request that sends its pairing
 //! code, and the file where the client keeps what pairing gave it.
 
-use std::env;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -11,42 +10,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::client::Address;
-use crate::settings::{Setting, Source, Value};
+use crate::client::connection::{Request, exchange};
+use crate::client::{Address, Error};
+use crate::settings::{Machine, Setting, Source, Value};
 
 /// The folder of the pairings under the config home. It is not the folder of a server, so a
 /// client needs no server on its machine.
 const FOLDER: &str = "kessl-client";
-
-/// What can go wrong when a client pairs, or reads and writes its pairing.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    /// The text quotes no part of the URL, because the URL holds the pairing code.
-    #[error(
-        "the text is no pairing URL: a pairing URL is the address of the server, then `#` and the pairing code"
-    )]
-    Url,
-
-    #[error("cannot reach the server at {address}: {reason}")]
-    NotReachable { address: String, reason: String },
-
-    /// The server answered with an error of its HTTP API.
-    #[error("{message}")]
-    Refused {
-        status: u16,
-        code: String,
-        message: String,
-    },
-
-    #[error("the answer of the server at {address} is no pairing")]
-    Answer { address: String },
-
-    #[error("HOME is not set, so the client has no folder for its pairing")]
-    NoHome,
-
-    #[error("the pairing in {} cannot be used: {reason}", path.display())]
-    File { path: PathBuf, reason: String },
-}
 
 /// What a client keeps of its pairing with a server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,10 +33,11 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    /// The pairing that a program keeps for the server of a vault, and its file, or `None` when
-    /// the program did not pair. A machine that names no home folder keeps no pairing.
-    pub fn kept(program: &str, vault: &str) -> Result<Option<(Self, PathBuf)>, Error> {
-        let Ok(file) = pairing_file(program, vault) else {
+    /// The pairing that the program of `settings` keeps for the server of its vault, and its
+    /// file, or `None` when the program did not pair. A machine that names no home folder keeps
+    /// no pairing.
+    pub fn kept(settings: &Machine) -> Result<Option<(Self, PathBuf)>, Error> {
+        let Ok(file) = pairing_file(settings) else {
             return Ok(None);
         };
 
@@ -138,18 +109,22 @@ impl Pairing {
     }
 }
 
-/// The file where a program keeps its pairing with the server of a vault:
+/// The file where the program of `settings` keeps its pairing with the server of its vault:
 /// `$XDG_CONFIG_HOME/kessl-client/<vault>/<program>.json`, or the same under `$HOME/.config`.
-pub fn pairing_file(program: &str, vault: &str) -> Result<PathBuf, Error> {
-    let config_home = match env::var_os("XDG_CONFIG_HOME").filter(|folder| !folder.is_empty()) {
+pub fn pairing_file(settings: &Machine) -> Result<PathBuf, Error> {
+    let variables = &settings.environment().variables;
+    let config_home = match variables
+        .get("XDG_CONFIG_HOME")
+        .filter(|folder| !folder.is_empty())
+    {
         Some(folder) => PathBuf::from(folder),
-        None => PathBuf::from(env::var_os("HOME").ok_or(Error::NoHome)?).join(".config"),
+        None => PathBuf::from(variables.get("HOME").ok_or(Error::NoHome)?).join(".config"),
     };
 
     Ok(config_home
         .join(FOLDER)
-        .join(vault)
-        .join(format!("{program}.json")))
+        .join(&settings.vault().text)
+        .join(format!("{}.json", settings.program().name())))
 }
 
 /// The pairing URL of a pairing code: the address of the server, then `/#` and the code. A
@@ -186,47 +161,21 @@ pub fn pair_here(
 
 /// Sends one request of pairing, and gives the pairing that its answer holds, with no address.
 fn send(address: &Address, body: serde_json::Value, timeout: Duration) -> Result<Pairing, Error> {
-    let not_reachable = |error: ureq::Error| Error::NotReachable {
-        address: address.to_string(),
-        reason: error.to_string(),
-    };
-
-    // Without `proxy(None)`, `ureq` takes a proxy from the environment, and that proxy gets the
-    // pairing code and the client token in plain text.
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .http_status_as_error(false)
-        .proxy(None)
-        .build();
-    let mut answer = address
-        .agent(config)
-        .post(address.url("/v1/pair"))
-        .header("Content-Type", "application/json")
-        .send(body.to_string())
-        .map_err(not_reachable)?;
-    let status = answer.status().as_u16();
-    let text = answer.body_mut().read_to_string().map_err(not_reachable)?;
-    let body: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-
-    if status != 200 {
-        let message = match body["message"].as_str() {
-            Some(message) => message.to_owned(),
-            None => format!("the server answered with the status {status}"),
-        };
-
-        return Err(Error::Refused {
-            status,
-            code: body["error"].as_str().unwrap_or("failed").to_owned(),
-            message,
-        });
-    }
+    let agent = address.client_agent(timeout);
+    let answer = exchange(
+        &agent,
+        address,
+        None,
+        Request::Post(Some(&body)),
+        "/v1/pair",
+    )?;
 
     let field = |name: &str| {
         let no_pairing = || Error::Answer {
             address: address.to_string(),
         };
 
-        body[name]
+        answer[name]
             .as_str()
             .map(str::to_owned)
             .ok_or_else(no_pairing)

@@ -15,7 +15,7 @@ Each page covers one part of kessl and stays short. A page explains a reason or 
 - [[overview]]: what kessl is for, the crates, and the rules between them
 - [[server]]: why the server library takes its machine from a host, and how it locks
 - [[storage]]: why the vault is one file for each entry, and how two writers share it
-- [[clients]]: how a client finds a server and pairs with it
+- [[clients]]: how a client finds a server, picks its token, and pairs with it
 - [[settings]]: why one module owns the settings, and how a Linux machine finds the folders
 - [[passkeys]]: the bridge, the server, and what a browser needs from a security key
 - [[webassembly]]: what compiles for Cloudflare Workers, and why

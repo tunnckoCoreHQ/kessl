@@ -1,6 +1,6 @@
 # Clients
 
-A client holds no slot and opens no entry. It holds the address of a server and a client token. This page says how the CLI and the bridge find a server, and why a pairing is safe.
+A client holds no slot and opens no entry. It holds the address of a server and a client token. This page says how the CLI and the bridge find a server and pick their token, and why a pairing is safe.
 
 ## The address of a server
 
@@ -10,9 +10,22 @@ A client takes the setting `server` first, then the address of its pairing, then
 - The crate `ureq` has no transport over a Unix socket, so [[crates/kessl-core/src/client/socket.rs]] gives it one on the traits of `ureq::unversioned`. Those traits can change in a minor version of `ureq`.
 - Each request connects to the socket again, so no request goes to a server that stopped. The transport gives `ureq` a shutdown handle, so a cancel of the browser closes a call over the socket as it closes one over TCP.
 
+## The token of a client
+
+One module picks the token of the CLI and of the bridge, and pairs over the socket when there is none, in [[crates/kessl-core/src/client/connection.rs#Client]]. So the two programs cannot drift apart.
+
+- The client token of a pairing goes only to the server of that pairing. A flag that names another server gets no token of the pairing, so the token never leaves for a server that the user did not pair with.
+- A client with no token pairs itself only when its address is the socket. With a URL it stops and names `kessl pair <url>` or `kessl bridge pair <url>`, because the server refuses a pairing with no code over the network.
+- [[crates/kessl-core/src/client/connection.rs#Client#new]] reads no token file, and [[crates/kessl-core/src/client/connection.rs#Client#connect]] reads it. So the bridge prints the address of its server before a token file that is not there stops it.
+- The service key and `KESSL_TOKEN` come from the `Environment` of the settings, not from the process. So a test gives its own variables, as it does for the settings.
+- Every error answer of the HTTP API decodes in one place, for the requests of the CLI and for the pairing. So both give the same status, code, and message for the same answer.
+- The bridge takes only the address and the token. Each call of the bridge needs an agent of its own, because a cancel shuts that agent down and must end that call alone.
+
 ## No HTTP proxy
 
-The CLI and the bridge turn off the proxy of `ureq`, and so does the pairing. TCP has no TLS yet, so an HTTP proxy would get the pairing code, the client token, the PIN, and every secret in plain text.
+Every agent of a client comes from [[crates/kessl-core/src/client.rs#Address#client_agent]], which turns off the proxy of `ureq`. TCP has no TLS yet, so an HTTP proxy would get the pairing code, the client token, the PIN, and every secret in plain text.
+
+The CLI, each call of the bridge, and the pairing take their agent there.
 
 ## Pairing
 
