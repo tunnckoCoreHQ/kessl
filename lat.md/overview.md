@@ -29,7 +29,7 @@ Cargo checks the dependencies between crates, but not between the modules of one
 
 - The module `vault` of `kessl-core` has no HTTP, starts no process, and takes the current time from its caller. Only its `use` lines keep `ureq` out of it.
 - The module `settings` reads no file and no variable, but in its file `machine.rs`, which builds only for Unix. So a Worker takes the same names from its own variables.
-- The module `client` builds only for Unix and knows one route of the HTTP API, `POST /v1/pair`.
+- The module `client` builds only for Unix. It sends the requests of the CLI and of the bridge, and it knows one route of the HTTP API of its own, `POST /v1/pair`.
 - The router and the state of the server open no socket and read no file, clock, variable, or terminal. Only the modules `machine` and `cloudflare` of `kessl-server` do, and each gives those parts to the router as values.
 - The passkey logic has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller.
 - The CLI talks to a server only through the HTTP API, and the bridge only through `POST /v1/pair` and `POST /v1/ctap`. So any host serves them.

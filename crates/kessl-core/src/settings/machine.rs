@@ -136,6 +136,17 @@ impl Machine {
         &self.vault
     }
 
+    /// The program that these settings are for.
+    pub(crate) fn program(&self) -> Program {
+        self.program
+    }
+
+    /// The variables and the current folder that these settings came from. The module `client`
+    /// reads the secrets of a client there, which are no settings.
+    pub(crate) fn environment(&self) -> &Environment {
+        &self.environment
+    }
+
     /// The value of a setting: from its flag, then its variable, then the config file, then
     /// its default.
     pub fn get(&self, setting: Setting) -> Result<Value, Error> {

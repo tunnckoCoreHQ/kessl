@@ -12,10 +12,8 @@
 #[cfg(all(feature = "bridge", target_os = "linux"))]
 mod bridge_command;
 mod failure;
-mod server;
 #[cfg(feature = "server")]
 mod server_command;
-mod settings;
 
 use std::env;
 use std::io::{self, IsTerminal};
@@ -24,15 +22,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kessl_core::client::{Address, Pairing};
+use kessl_core::client::{Address, Client, Connection, Pairing, Request};
 use kessl_core::settings::{Environment, Machine, Program, Setting, Source};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use qrcode::render::unicode::Dense1x2;
 use serde_json::{Value, json};
 
-use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, NOT_REACHABLE, USAGE};
-use crate::server::{Send, Server, TIMEOUT, encoded};
+use crate::failure::{FAILED, Failure, MORE_THAN_ONE, NOT_FOUND, USAGE};
 
 const PIN_VARIABLE: &str = "KESSL_PIN";
+
+/// A locked server asks its user for the PIN before it answers, so the client waits as long as
+/// the bridge does.
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The CLI of kessl: it asks a running server, and every command works in a pipe
 #[derive(Parser)]
@@ -324,20 +326,11 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
     let settings = Machine::load(Program::Client, flags, environment)?;
     let command = match cli.command {
         Commands::Vault => return Ok(which_vault(settings.vault())),
-        Commands::Pair { url } => return pair(&url, &settings.vault().text),
+        Commands::Pair { url } => return pair(&url, &settings),
         command => command,
     };
 
-    // Without a runtime folder, the default socket has no place, and no server answers.
-    let vault = &settings.vault().text;
-    let kept = Pairing::kept(settings::PROGRAM, vault)?;
-    let address = Address::of(&settings, kept.as_ref())
-        .map_err(|error| Failure::new(NOT_REACHABLE, "not_reachable", error.to_string()))?;
-    let token = match settings::service_key() {
-        Some(service_key) => service_key,
-        None => settings::client_token(&settings, kept.as_ref(), &address, vault)?,
-    };
-    let server = Server::new(address, &token);
+    let server = Client::new(&settings)?.connect(TIMEOUT)?;
 
     match command {
         Commands::Status => status(&server),
@@ -406,9 +399,7 @@ fn every_setting(
         let settings = Machine::load(program, flags.to_vec(), environment.clone())?;
         let kept = match program {
             Program::Server => None,
-            Program::Bridge | Program::Client => {
-                Pairing::kept(program.name(), &settings.vault().text)?
-            }
+            Program::Bridge | Program::Client => Pairing::kept(&settings)?,
         };
 
         for (setting, value) in settings.every() {
@@ -474,8 +465,8 @@ fn source_as_json(source: &Source) -> (&'static str, Option<&std::path::Path>) {
 
 /// Pairs this client: sends the pairing code of the URL to its server, and keeps the address of
 /// the server and the client token under the vault name.
-fn pair(url: &str, vault: &str) -> Result<Answer, Failure> {
-    let file = kessl_core::client::pairing_file(settings::PROGRAM, vault)?;
+fn pair(url: &str, settings: &Machine) -> Result<Answer, Failure> {
+    let file = kessl_core::client::pairing_file(settings)?;
 
     let pairing = kessl_core::client::pair(url, TIMEOUT)?;
     pairing.write(&file)?;
@@ -492,8 +483,8 @@ fn pair(url: &str, vault: &str) -> Result<Answer, Failure> {
     })
 }
 
-fn list_clients(server: &Server) -> Result<Answer, Failure> {
-    let clients = server.request(Send::Get, "/v1/clients")?;
+fn list_clients(server: &Connection) -> Result<Answer, Failure> {
+    let clients = server.request(Request::Get, "/v1/clients")?;
 
     let lines: Vec<String> = clients
         .as_array()
@@ -524,7 +515,7 @@ fn list_clients(server: &Server) -> Result<Answer, Failure> {
 /// Asks for a pairing code for a new client, and gives it as a pairing URL. A standard error
 /// that is a terminal also gets the URL as a QR code, for a phone.
 fn add_client(
-    server: &Server,
+    server: &Connection,
     name: &str,
     access: &str,
     address: Option<String>,
@@ -542,7 +533,7 @@ fn add_client(
         }
     };
     let body = json!({"name": name, "access": access});
-    let mut client = server.request(Send::Post(Some(&body)), "/v1/clients")?;
+    let mut client = server.request(Request::Post(Some(&body)), "/v1/clients")?;
 
     let code = client["code"].as_str().unwrap_or_default();
     let url = kessl_core::client::pairing_url(&address, code);
@@ -560,13 +551,13 @@ fn add_client(
     })
 }
 
-fn remove_client(server: &Server, name: &str) -> Result<Answer, Failure> {
+fn remove_client(server: &Connection, name: &str) -> Result<Answer, Failure> {
     let found = find_client(server, name)?;
     let path = format!(
         "/v1/clients/{}",
         encoded(found["id"].as_str().unwrap_or_default())
     );
-    server.request(Send::Delete, &path)?;
+    server.request(Request::Delete, &path)?;
 
     Ok(Answer {
         text: String::new(),
@@ -575,8 +566,8 @@ fn remove_client(server: &Server, name: &str) -> Result<Answer, Failure> {
 }
 
 /// The client with this id, or the one client with this name.
-fn find_client(server: &Server, text: &str) -> Result<Value, Failure> {
-    let listed = server.request(Send::Get, "/v1/clients")?;
+fn find_client(server: &Connection, text: &str) -> Result<Value, Failure> {
+    let listed = server.request(Request::Get, "/v1/clients")?;
     let clients = listed.as_array().map(Vec::as_slice).unwrap_or_default();
 
     if let Some(client) = clients.iter().find(|client| client["id"] == text) {
@@ -612,8 +603,8 @@ fn find_client(server: &Server, text: &str) -> Result<Value, Failure> {
     }
 }
 
-fn status(server: &Server) -> Result<Answer, Failure> {
-    let status = server.request(Send::Get, "/v1/status")?;
+fn status(server: &Connection) -> Result<Answer, Failure> {
+    let status = server.request(Request::Get, "/v1/status")?;
     let text = match (status["locked"].as_bool(), status["locks_at"].as_u64()) {
         (Some(true), _) => "locked".to_owned(),
         (_, Some(locks_at)) => format!("unlocked\tlocks in {}", time_until(locks_at)),
@@ -632,8 +623,8 @@ fn time_until(time: u64) -> humantime::FormattedDuration {
     humantime::format_duration(Duration::from_secs(time.saturating_sub(now)))
 }
 
-fn lock(server: &Server) -> Result<Answer, Failure> {
-    server.request(Send::Post(None), "/v1/lock")?;
+fn lock(server: &Connection) -> Result<Answer, Failure> {
+    server.request(Request::Post(None), "/v1/lock")?;
 
     Ok(Answer {
         text: String::new(),
@@ -643,7 +634,7 @@ fn lock(server: &Server) -> Result<Answer, Failure> {
 
 /// Unlocks the server. It reads or asks for a PIN only when the variable holds none and the
 /// server says that the vault needs one.
-fn unlock(server: &Server) -> Result<Answer, Failure> {
+fn unlock(server: &Connection) -> Result<Answer, Failure> {
     let from_variable = env::var(PIN_VARIABLE).ok().filter(|pin| !pin.is_empty());
 
     match send_unlock(server, from_variable.as_deref()) {
@@ -662,10 +653,10 @@ fn unlock(server: &Server) -> Result<Answer, Failure> {
     })
 }
 
-fn send_unlock(server: &Server, pin: Option<&str>) -> Result<Value, Failure> {
+fn send_unlock(server: &Connection, pin: Option<&str>) -> Result<Value, Failure> {
     let body = pin.map(|pin| json!({"pin": pin}));
 
-    server.request(Send::Post(body.as_ref()), "/v1/unlock")
+    Ok(server.request(Request::Post(body.as_ref()), "/v1/unlock")?)
 }
 
 /// The PIN from a standard input that is piped, else from a prompt without echo.
@@ -686,12 +677,12 @@ fn pin_from_input() -> Result<String, Failure> {
     Ok(pin.to_owned())
 }
 
-fn list(server: &Server, site: Option<String>) -> Result<Answer, Failure> {
+fn list(server: &Connection, site: Option<String>) -> Result<Answer, Failure> {
     let path = match site {
         Some(site) => format!("/v1/entries?site={}", encoded(&site)),
         None => "/v1/entries".to_owned(),
     };
-    let entries = server.request(Send::Get, &path)?;
+    let entries = server.request(Request::Get, &path)?;
 
     let lines: Vec<String> = entries
         .as_array()
@@ -716,9 +707,9 @@ fn list(server: &Server, site: Option<String>) -> Result<Answer, Failure> {
     })
 }
 
-fn show(server: &Server, name: &str, as_json: bool) -> Result<Answer, Failure> {
+fn show(server: &Connection, name: &str, as_json: bool) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
-    let entry = server.request(Send::Get, &entry_path(&found))?;
+    let entry = server.request(Request::Get, &entry_path(&found))?;
 
     let secret = &entry["secret"];
     let field = match secret["kind"].as_str() {
@@ -741,12 +732,12 @@ fn show(server: &Server, name: &str, as_json: bool) -> Result<Answer, Failure> {
     Ok(Answer { text, json: entry })
 }
 
-fn add(server: &Server, name: &str, fields: Fields, as_json: bool) -> Result<Answer, Failure> {
+fn add(server: &Connection, name: &str, fields: Fields, as_json: bool) -> Result<Answer, Failure> {
     let (site, name) = site_and_name(name)?;
     let secret = secret_from_input(fields, as_json)?;
 
     let body = json!({"site": site, "name": name, "secret": secret});
-    let entry = server.request(Send::Post(Some(&body)), "/v1/entries")?;
+    let entry = server.request(Request::Post(Some(&body)), "/v1/entries")?;
 
     Ok(Answer {
         text: entry["id"].as_str().unwrap_or_default().to_owned(),
@@ -754,12 +745,12 @@ fn add(server: &Server, name: &str, fields: Fields, as_json: bool) -> Result<Ans
     })
 }
 
-fn set(server: &Server, name: &str, fields: Fields, as_json: bool) -> Result<Answer, Failure> {
+fn set(server: &Connection, name: &str, fields: Fields, as_json: bool) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
     let secret = secret_from_input(fields, as_json)?;
 
     let body = json!({"name": found["name"], "secret": secret});
-    let entry = server.request(Send::Put(&body), &entry_path(&found))?;
+    let entry = server.request(Request::Put(&body), &entry_path(&found))?;
 
     Ok(Answer {
         text: String::new(),
@@ -767,9 +758,9 @@ fn set(server: &Server, name: &str, fields: Fields, as_json: bool) -> Result<Ans
     })
 }
 
-fn remove(server: &Server, name: &str) -> Result<Answer, Failure> {
+fn remove(server: &Connection, name: &str) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
-    server.request(Send::Delete, &entry_path(&found))?;
+    server.request(Request::Delete, &entry_path(&found))?;
 
     Ok(Answer {
         text: String::new(),
@@ -777,10 +768,10 @@ fn remove(server: &Server, name: &str) -> Result<Answer, Failure> {
     })
 }
 
-fn code(server: &Server, name: &str) -> Result<Answer, Failure> {
+fn code(server: &Connection, name: &str) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
     let path = format!("{}/code", entry_path(&found));
-    let answer = server.request(Send::Post(None), &path)?;
+    let answer = server.request(Request::Post(None), &path)?;
 
     Ok(Answer {
         text: answer["code"].as_str().unwrap_or_default().to_owned(),
@@ -788,11 +779,16 @@ fn code(server: &Server, name: &str) -> Result<Answer, Failure> {
     })
 }
 
-fn derive(server: &Server, name: &str, context: &str, length: usize) -> Result<Answer, Failure> {
+fn derive(
+    server: &Connection,
+    name: &str,
+    context: &str,
+    length: usize,
+) -> Result<Answer, Failure> {
     let found = find_entry(server, name)?;
     let path = format!("{}/derive", entry_path(&found));
     let body = json!({"context": context, "length": length});
-    let answer = server.request(Send::Post(Some(&body)), &path)?;
+    let answer = server.request(Request::Post(Some(&body)), &path)?;
 
     Ok(Answer {
         text: answer["key"].as_str().unwrap_or_default().to_owned(),
@@ -800,9 +796,9 @@ fn derive(server: &Server, name: &str, context: &str, length: usize) -> Result<A
     })
 }
 
-fn generate(server: &Server, flags: RecipeFlags) -> Result<Answer, Failure> {
+fn generate(server: &Connection, flags: RecipeFlags) -> Result<Answer, Failure> {
     let recipe = recipe_from_flags(flags)?;
-    let answer = server.request(Send::Post(Some(&recipe)), "/v1/generate")?;
+    let answer = server.request(Request::Post(Some(&recipe)), "/v1/generate")?;
 
     Ok(Answer {
         text: answer["value"].as_str().unwrap_or_default().to_owned(),
@@ -815,16 +811,17 @@ fn generate(server: &Server, flags: RecipeFlags) -> Result<Answer, Failure> {
 /// The user confirms the key with the PIN. A server with a prompt asks for it there. A server
 /// with no prompt answers `pin_needed`, and then the PIN comes from a piped standard input or a
 /// prompt without echo, never from `KESSL_PIN`, because the user types it for each key.
-fn add_service_key(server: &Server, name: &str, access: Access) -> Result<Answer, Failure> {
+fn add_service_key(server: &Connection, name: &str, access: Access) -> Result<Answer, Failure> {
     let access = match access {
         Access::Read => "read",
         Access::Write => "write",
     };
     let mut body = json!({"name": name, "access": access});
-    let made = match server.request(Send::Post(Some(&body)), "/v1/service-keys") {
+    let made = server.request(Request::Post(Some(&body)), "/v1/service-keys");
+    let made = match made.map_err(Failure::from) {
         Err(failure) if failure.code == "pin_needed" => {
             body["pin"] = json!(pin_from_input()?);
-            server.request(Send::Post(Some(&body)), "/v1/service-keys")?
+            server.request(Request::Post(Some(&body)), "/v1/service-keys")?
         }
         made => made?,
     };
@@ -835,8 +832,8 @@ fn add_service_key(server: &Server, name: &str, access: Access) -> Result<Answer
     })
 }
 
-fn list_service_keys(server: &Server) -> Result<Answer, Failure> {
-    let keys = server.request(Send::Get, "/v1/service-keys")?;
+fn list_service_keys(server: &Connection) -> Result<Answer, Failure> {
+    let keys = server.request(Request::Get, "/v1/service-keys")?;
 
     let lines: Vec<String> = keys
         .as_array()
@@ -856,8 +853,8 @@ fn list_service_keys(server: &Server) -> Result<Answer, Failure> {
 }
 
 /// Removes the service key with this id, else the one with this name.
-fn remove_service_key(server: &Server, name: &str) -> Result<Answer, Failure> {
-    let keys = server.request(Send::Get, "/v1/service-keys")?;
+fn remove_service_key(server: &Connection, name: &str) -> Result<Answer, Failure> {
+    let keys = server.request(Request::Get, "/v1/service-keys")?;
     let keys = keys.as_array().map(Vec::as_slice).unwrap_or_default();
     let with = |field: &str| keys.iter().find(|key| key[field] == name);
     let Some(found) = with("id").or_else(|| with("name")) else {
@@ -866,7 +863,10 @@ fn remove_service_key(server: &Server, name: &str) -> Result<Answer, Failure> {
     };
 
     let id = found["id"].as_str().unwrap_or_default();
-    server.request(Send::Delete, &format!("/v1/service-keys/{}", encoded(id)))?;
+    server.request(
+        Request::Delete,
+        &format!("/v1/service-keys/{}", encoded(id)),
+    )?;
 
     Ok(Answer {
         text: String::new(),
@@ -891,10 +891,10 @@ fn entry_path(entry: &Value) -> String {
 }
 
 /// The entry of `<site>/<name>` or of `<site>/<id>`, without its secret.
-fn find_entry(server: &Server, text: &str) -> Result<Value, Failure> {
+fn find_entry(server: &Connection, text: &str) -> Result<Value, Failure> {
     let (site, name) = site_and_name(text)?;
     let path = format!("/v1/entries?site={}", encoded(site));
-    let of_site = server.request(Send::Get, &path)?;
+    let of_site = server.request(Request::Get, &path)?;
     let entries = of_site.as_array().map(Vec::as_slice).unwrap_or_default();
 
     if let Some(entry) = entries.iter().find(|entry| entry["id"] == name) {
@@ -1058,4 +1058,9 @@ fn refuse_other_flags(what: &str, given: &[(&str, bool)], taken: &[&str]) -> Res
     }
 
     Ok(())
+}
+
+/// One part of a path or of a query, with every other character than a letter or a digit encoded.
+fn encoded(text: &str) -> String {
+    utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
 }

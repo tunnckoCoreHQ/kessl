@@ -1,27 +1,21 @@
-//! The command `kessl bridge`: the settings of the bridge, the command `pair`, the pairing, the
-//! address of the server, and the device on `/dev/uhid`. The loop of the bridge is in the
-//! crate `kessl-fido`, in `kessl_fido::bridge`.
+//! The command `kessl bridge`: the settings of the bridge, the command `pair`, and the device on
+//! `/dev/uhid`. The connection to the server is in `kessl_core::client`, and the loop of the bridge
+//! is in the crate `kessl-fido`, in `kessl_fido::bridge`.
 
 use std::convert::Infallible;
 use std::error::Error;
-use std::fs;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{Args, Subcommand};
-use kessl_core::client::{Address, Pairing};
+use kessl_core::client::Client;
 use kessl_core::settings::{Environment, Machine, Program, Setting};
 use kessl_fido::bridge::{self, Server};
 
 /// A locked server asks its user for the PIN before it answers, so the bridge waits as long as
 /// a person needs to type one. The keepalive packets keep the browser waiting in that time.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The name of the bridge among the pairings that the clients of its user keep, and its name as
-/// a client of a server that it pairs with over the socket. The pairings that bridges keep have
-/// this name, so it stays the same when the name of the command changes. See ADR-0021.
-const PROGRAM: &str = "kessl-bridge";
 
 /// The flags of `kessl bridge`. A flag here takes the place of the global flag of `kessl` with
 /// the same name, so `kessl bridge` takes the settings of the bridge and no setting of the CLI.
@@ -92,7 +86,7 @@ pub fn main(flags: Flags) -> ExitCode {
 /// the server and the client token under the vault name.
 fn pair(url: &str, flags: &Flags) -> Result<(), Box<dyn Error>> {
     let settings = settings_of(flags)?;
-    let file = kessl_core::client::pairing_file(PROGRAM, &settings.vault().text)?;
+    let file = kessl_core::client::pairing_file(&settings)?;
 
     let pairing = kessl_core::client::pair(url, SERVER_TIMEOUT)?;
     pairing.write(&file)?;
@@ -106,57 +100,18 @@ fn pair(url: &str, flags: &Flags) -> Result<(), Box<dyn Error>> {
 
 fn run(flags: Flags) -> Result<Infallible, Box<dyn Error>> {
     let settings = settings_of(&flags)?;
-    let vault = &settings.vault().text;
-    let kept = Pairing::kept(PROGRAM, vault)?;
+    let client = Client::new(&settings)?;
+    eprintln!("kessl bridge: the server is {}", client.address());
 
-    let address = Address::of(&settings, kept.as_ref())?;
-    eprintln!("kessl bridge: the server is {address}");
+    let connection = client.connect(SERVER_TIMEOUT)?;
+    if connection.paired_now() {
+        eprintln!("kessl bridge: paired over the socket, with the access sign");
+    }
+    let server = Server::new(connection.address(), connection.token(), SERVER_TIMEOUT);
 
-    // The setting has no default, so it has a value only when a flag, a variable, or the config
-    // file gives one.
-    // The client token of a pairing goes only to the server of that pairing.
-    let paired_here = kept.filter(|(pairing, _)| match (&pairing.server, &address) {
-        (Some(server), Address::Url(url)) => server == url,
-        (None, Address::Socket(_)) => true,
-        _ => false,
-    });
-    let client_token = match (settings.get(Setting::BridgeTokenFile), paired_here) {
-        (Ok(file), _) => fs::read_to_string(&file.text)
-            .map_err(|error| {
-                format!(
-                    "cannot read the client token of the bridge in {}: {error}",
-                    file.text
-                )
-            })?
-            .trim()
-            .to_owned(),
-        (Err(_), Some((pairing, _))) => pairing.token,
-        (Err(_), None) => pair_here(&address, vault)?,
-    };
-    let server = Server::new(&address, &client_token, SERVER_TIMEOUT);
-
-    let device = bridge::make_device(vault)?;
+    let device = bridge::make_device(&settings.vault().text)?;
 
     bridge::run(device, server).map_err(Into::into)
-}
-
-/// Pairs the bridge with the server of its own user, over the socket of the vault, with the
-/// access `sign` and no pairing code, and keeps the pairing. A bridge that reaches its server
-/// over the network pairs with a pairing URL.
-fn pair_here(address: &Address, vault: &str) -> Result<String, Box<dyn Error>> {
-    let Address::Socket(_) = address else {
-        let reason = format!(
-            "the bridge is not paired with the server at {address}: `kessl bridge pair <url>` pairs it"
-        );
-        return Err(reason.into());
-    };
-    let file = kessl_core::client::pairing_file(PROGRAM, vault)?;
-
-    let pairing = kessl_core::client::pair_here(address, PROGRAM, "sign", SERVER_TIMEOUT)?;
-    pairing.write(&file)?;
-    eprintln!("kessl bridge: paired over the socket, with the access sign");
-
-    Ok(pairing.token)
 }
 
 /// The settings of the bridge on this machine.

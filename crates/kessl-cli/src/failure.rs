@@ -70,12 +70,18 @@ impl From<kessl_core::client::Error> for Failure {
         let message = error.to_string();
         match error {
             Error::Url => Self::usage(message),
-            Error::NotReachable { .. } => Self::new(NOT_REACHABLE, "not_reachable", message),
+            // Without a runtime folder, the default socket has no place, and no server answers.
+            Error::NoAddress(_) | Error::NotReachable { .. } => {
+                Self::new(NOT_REACHABLE, "not_reachable", message)
+            }
             Error::Refused { status, code, .. } => {
                 Self::new(exit_of(status, &code), &code, message)
             }
             Error::Answer { .. } => Self::new(FAILED, "failed", message),
-            Error::NoHome | Error::File { .. } => Self::new(WRONG_TOKEN, "no_token", message),
+            Error::NoHome
+            | Error::File { .. }
+            | Error::TokenFile { .. }
+            | Error::NotPaired { .. } => Self::new(WRONG_TOKEN, "no_token", message),
         }
     }
 }

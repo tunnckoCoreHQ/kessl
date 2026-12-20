@@ -83,7 +83,7 @@ pub fn make_device(vault: &str) -> Result<UhidDevice> {
 /// The server as the bridge holds it: its address and the client token.
 pub struct Server {
     address: Address,
-    config: ureq::config::Config,
+    timeout: Duration,
     url: String,
     authorization: String,
 }
@@ -103,16 +103,9 @@ struct Call {
 impl Server {
     /// A call that takes longer than `timeout` counts as no answer.
     pub fn new(address: &Address, client_token: &str, timeout: Duration) -> Self {
-        // Without `proxy(None)`, `ureq` takes a proxy from the environment, and that proxy gets
-        // the client token and every CTAP request in plain text.
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .proxy(None)
-            .build();
-
         Self {
             address: address.clone(),
-            config,
+            timeout,
             url: address.url("/v1/ctap"),
             authorization: format!("Bearer {client_token}"),
         }
@@ -120,7 +113,7 @@ impl Server {
 
     /// Starts the call for one CTAP request.
     fn call(&self, request: &[u8]) -> Call {
-        let agent = self.address.agent(self.config.clone());
+        let agent = self.address.client_agent(self.timeout);
         let (give, answer) = mpsc::channel();
 
         let sender = agent.clone();
