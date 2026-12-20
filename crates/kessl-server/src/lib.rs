@@ -14,7 +14,7 @@ mod session;
 
 pub use clients::{Client, ClientAccess, Clients, Paired, PairingCode};
 pub use clock::Clock;
-pub use prompt::{Answer, Prompt};
+pub use prompt::{Answer, Prompt, Reason};
 pub use protection::KeyProtection;
 pub use server::{
     Error, Init, Joined, Opener, Replaced, Server, Via, check_pin, init, join, open_server_key,

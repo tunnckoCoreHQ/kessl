@@ -43,7 +43,7 @@ The output `nixosModules.default` is the file `nix/module.nix`. Add the flake as
 | The group `fido`, with every user of `programs.kessl.users` | The group that has access to `/dev/uhid` |
 | The udev rule `KERNEL=="uhid", GROUP="fido", MODE="0660"` | The bridge needs read and write access to `/dev/uhid` |
 | The kernel module `uhid` | It makes `/dev/uhid` |
-| The systemd user service `kessl-server` | It runs `kessl-server run`, with the `systemd-creds` of the system on its path. Its path holds no pinentry program, so this server shows no prompt for the PIN. |
+| The systemd user service `kessl-server` | It runs `kessl-server run`, with the `systemd-creds` of the system on its path. Its path holds no pinentry program, so this server shows no prompt for the PIN: `kessl unlock` gives it, and `kessl service-key add` asks for it in its terminal. |
 | The systemd user service `kessl-bridge` | It runs `kessl bridge`, after the server. With no flags, the bridge pairs itself over the socket of the vault on its first start, with the access `sign`, so it holds no client token of the access `full`. |
 | The two binaries on the path of every user of `programs.kessl.users` | For `kessl-server init`, and for the client `kessl` |
 

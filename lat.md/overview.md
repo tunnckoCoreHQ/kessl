@@ -45,14 +45,14 @@ The root `GLOSSARY.md` owns the definition of each term. This list names the ter
 - **Server key** and **recovery key**: the key pairs with a slot in every entry. Each server has its own server key.
 - **Recipient**: the public text of a key pair. A second server gets its slots through its recipient.
 - **Locked** and **unlocked**: the two states of a server.
-- **PIN**: the secret that the owner gives to unlock a server.
+- **PIN**: the secret that the owner gives to unlock a server and to confirm each new service key.
 - **Idle lock**: the lock that a server gives itself when its idle time is over.
-- **Prompt**: what a host shows to the owner to get the PIN, when a request needs an entry and the server is locked.
+- **Prompt**: what a host shows to the owner to get the PIN: when a request needs an entry and the server is locked, and for each new service key.
 - **Bridge**: the client that the computer sees as a security key.
 - **Socket**: the Unix socket where the server of a vault listens for the clients of its user.
 - **Pairing**, **pairing code**, and **pairing URL**: how a client gets its name, its access, and its client token from a server, once.
 - **Client token**: the secret of one paired client, whose access is `full` or `sign`.
-- **Service key** and **access**: the key pair that the owner makes for an agent, and what it gives. A request with a service key gets the entries with no owner there, also while the server is locked.
+- **Service key** and **access**: the key pair that an agent asks for and the owner confirms with the PIN, and what it gives. A request with a service key gets the entries with no owner there, also while the server is locked.
 
 ## Entry points
 
@@ -65,7 +65,7 @@ Each binary has one file where reading starts, and each library module has its p
 | `kessl` | [[crates/kessl-cli/src/main.rs]] | The command-line client: it asks a running server, and every command works in a pipe. The page [[docs/cli.md]] gives its contract. |
 | `kessl bridge` | [[crates/kessl-cli/src/bridge_command.rs]] | Makes the security key on `/dev/uhid` and passes its requests to the server. It pairs itself over the socket, and `kessl bridge pair <url>` pairs it from another machine. The cargo feature `bridge` of `kessl-cli` gives it on Linux, and the feature is on by default. |
 | HTTP API | [[crates/kessl-server/src/api.rs]] | The routes under `/v1`. The page [[docs/api.md]] gives each one. |
-| `kessl_server` | [[crates/kessl-server/src/lib.rs]] | `Server`, `init`, `join`, `replace_server_key`, `Opener`, `open_server_key`, `seal_server_key`, `check_pin`, `Clients`, `ClientAccess`, `Via`, `KeyProtection`, `Clock`, `Prompt`, `Answer`, and the module `passkey` |
+| `kessl_server` | [[crates/kessl-server/src/lib.rs]] | `Server`, `init`, `join`, `replace_server_key`, `Opener`, `open_server_key`, `seal_server_key`, `check_pin`, `Clients`, `ClientAccess`, `Via`, `KeyProtection`, `Clock`, `Prompt`, `Reason`, `Answer`, and the module `passkey` |
 | `kessl_core::vault` | [[crates/kessl-core/src/vault.rs]] | `Vault`, `Copied`, `Entry`, `Secret`, `KeyPair`, `ServiceKey`, `Access`, `Storage`, `Recipe`, `generate`, and `replace_server_key` |
 | `kessl_core::settings` | [[crates/kessl-core/src/settings.rs]] | `Setting`, `Program`, `Value`, `Source`, `ConfigFile`, `Machine`, and `Environment`. The page [[docs/settings.md]] gives the settings. |
 | `kessl_core::client` | [[crates/kessl-core/src/client.rs]] | `Address`, `Pairing`, `pair`, `pair_here`, `pairing_file`, and `pairing_url`. It builds only for Unix. |

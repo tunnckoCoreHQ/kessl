@@ -7,7 +7,7 @@ The command `kessl bridge` runs the bridge, which is a client of its own, with i
 ## Rules of every command
 
 - A command that needs a secret reads it from the standard input, and it fails when the standard input is a terminal or is empty.
-- Only `kessl unlock` may prompt. It asks the server first, and it needs a PIN only when the vault has one. It takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo.
+- Only `kessl unlock` and `kessl service-key add` may prompt. The command `kessl unlock` asks the server first, and it needs a PIN only when the vault has one. It takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo. The section [Service keys](#service-keys) says when `kessl service-key add` asks.
 - A command waits two minutes for the answer of the server. A locked server with a prompt asks its owner for the PIN before it answers, so a command for an entry needs no `kessl unlock` first there. The page [api.md](api.md) says when the server answers `423`.
 - A value goes out on the standard output alone, with one line end after it. An error goes to the standard error, and the standard output stays empty.
 - `--json` gives the answer as JSON on the standard output, and an error as the JSON `{"error", "message"}` on the standard error.
@@ -25,7 +25,7 @@ The constants are in `crates/kessl-cli/src/failure.rs`.
 | `2` | `usage` | The arguments or the standard input are not what the command takes |
 | `3` | `not_found` | The vault holds no such entry, or the server has no such client |
 | `4` | `more_than_one` | More than one entry of the site, or more than one client, has the name. The error lists their ids, and `--json` has them in `ids`. |
-| `5` | `locked` | The server is locked, and no prompt of the server unlocked it |
+| `5` | `locked`, or `not_confirmed` | No PIN came: the server is locked and no prompt of the server unlocked it, or the owner confirmed no new service key |
 | `6` | `unauthorized`, or `no_token` | The server refuses the client token or the service key for this request, or a client that reaches the server over the network is not paired |
 | `7` | `not_reachable` | No server answers at the address, or the client has no runtime folder for the socket and no URL |
 
@@ -48,7 +48,7 @@ An entry is named `<site>/<name>`, split at the first `/`. The function `find_en
 | `kessl code <entry>` | | The next code of a `totp` or `hotp` entry | `{"code": "123456"}` |
 | `kessl derive <entry> <context> [--length 32]` | | The derived key of a `seed` entry, as hex | `{"key": "<hex>"}` |
 | `kessl gen` | | A new random secret | `{"value": "<text>"}` |
-| `kessl service-key add <name> [--access read]` | | The new service key, which the server shows once | `{"id", "name", "access", "created", "key"}` |
+| `kessl service-key add <name> [--access read]` | The PIN, only when the server has no prompt | The new service key, which the server shows once | `{"id", "name", "access", "created", "key"}` |
 | `kessl service-key ls` | | One line for each service key: the name, the access, and the id, with a tab between | The list of the service keys without the keys |
 | `kessl service-key rm <name>` | | | The removed service key without the key |
 | `kessl vault` | | The vault name and where it comes from, with a tab between | `{"vault", "source", "file"}` |
@@ -106,12 +106,13 @@ The page [architecture.md](../lat.md/architecture.md#the-pairing-of-a-client) gi
 
 ## Service keys
 
-A service key lets an agent use the vault with no owner there. The owner makes it, and the agent holds it. The page [api.md](api.md) owns what each access gives.
+A service key lets an agent use the vault with no owner there. The agent asks for it, the owner confirms it with the PIN, and the agent holds it. The page [api.md](api.md) owns what each access gives.
 
-The owner runs these commands with a client of the access `full`, on an unlocked server:
+These commands need a client of the access `full`:
 
 - `kessl service-key add <name>` makes a service key and prints it: a text that starts with `AGE-SECRET-KEY-PQ-1`. The server shows it this one time. `--access` is `read`, the default, or `write`, which includes `read`. A name that a service key already has fails with the exit code `1` and the code `name_taken`.
-- `kessl service-key ls` lists the service keys, the oldest first.
+- Each new key needs the PIN, while the server is locked and while it is unlocked, and the server stays as it is. A server with a prompt asks its owner there, and the command waits for the answer. A cancel, a prompt that did not show, and the third wrong PIN fail with the exit code `5` and the code `not_confirmed`, and in the next 30 seconds the server shows no prompt. A server with no prompt answers `pin_needed`: then the command takes the PIN from a piped standard input, else from a prompt without echo, and sends the request again. It reads no `KESSL_PIN`, because the owner types the PIN for each key. A wrong PIN fails with the exit code `1` and `wrong_pin`. A vault with no PIN needs none, on an unlocked server. See [ADR-0024](../lat.md/adr/0024-every-new-service-key-needs-the-pin-of-the-owner.md).
+- `kessl service-key ls` lists the service keys, the oldest first. It and `rm` need an unlocked server, as a command for an entry does.
 - `kessl service-key rm <name>` removes the service key with this id, else the one with this name. A name that no service key has fails with the exit code `3`.
 
 The agent has the service key in the variable `KESSL_SERVICE_KEY`. Then the client sends the service key in place of the client token, and it reads no client token: not from `--client-token-file`, not from `KESSL_TOKEN`, and not from its pairing, and it pairs itself with no server. So an agent needs only the address of the server and the service key.

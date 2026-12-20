@@ -12,7 +12,7 @@ A server holds the vault in a storage that it reaches through four operations: g
 
 A client holds no slot and opens no entry. Every client pairs with a server once, and then it sends each request with its own client token. The server returns a value, a code, a derived key, or a signature. The access of a client says what its client token is good for: `full` for every request, and `sign` for the requests of a security key and the state of the server. A client on the machine of its server pairs itself over the socket of the vault, with no pairing code. A client on another machine pairs with a pairing URL. The bridge is the first client with the access `sign`: the computer sees it as a security key, and it passes each request of a browser to the server.
 
-An agent is a client that sends a service key in place of a client token. The owner makes the service key once, with the access `read` or `write`. After that the server answers the agent with no owner there, also while it is locked, and it stays locked for every other client.
+An agent is a client that sends a service key in place of a client token. The agent asks for the service key once, with the access `read` or `write`, and the owner confirms it with the PIN. After that the server answers the agent with no owner there, also while it is locked, and it stays locked for every other client.
 
 Every kind of entry goes the same way through the storage and the encryption. A kind decides only what the secret holds and what the server does with it.
 
@@ -23,14 +23,14 @@ Each component has one location and one job. The server library holds the state 
 | Component | Location | Responsibility |
 |-----------|----------|---------------|
 | Vault | [[crates/kessl-core/src/vault.rs]] | Entries, kinds, slots, the storage layout, the service keys, the copy between two storages, the generator, the codes, and the derived keys |
-| Server state | [[crates/kessl-server/src/server.rs]] | `Server`, `init`, `join`, `replace_server_key`, the locked and unlocked state, the idle lock, and what a request sent: the client token of a paired client, or a service key |
+| Server state | [[crates/kessl-server/src/server.rs]] | `Server`, `init`, `join`, `replace_server_key`, the locked and unlocked state, the idle lock, the PIN that confirms a new service key, and what a request sent: the client token of a paired client, or a service key |
 | Paired clients | [[crates/kessl-server/src/clients.rs]] | `Clients`: the list of paired clients in the storage, the pairing codes, the pairing over the socket, and the access of a client token |
 | HTTP API | [[crates/kessl-server/src/api.rs]] | The `axum` router, what each access and each service key is good for, the handlers, and the error codes |
 | Passkey logic | [[crates/kessl-server/src/passkey.rs]] | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
 | Session | [[crates/kessl-server/src/session.rs]] | One CTAP request: load the passkeys of the site, run the request, store, answer |
 | Key protection | [[crates/kessl-server/src/protection.rs]] | The trait `KeyProtection` |
 | Clock | [[crates/kessl-server/src/clock.rs]] | The trait `Clock` |
-| Prompt | [[crates/kessl-server/src/prompt.rs]] | The trait `Prompt` and its `Answer` |
+| Prompt | [[crates/kessl-server/src/prompt.rs]] | The trait `Prompt`, its `Reason`, and its `Answer` |
 | Server binary | [[crates/kessl-server/src/main.rs]] | The commands `init`, `run`, `join`, `add-server`, `recover`, `rotate`, `pin`, `copy`, and `clients`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, the timer of the idle lock, and the listeners: the socket of the vault, and a TCP address |
 | Pinentry | [[crates/kessl-server/src/pinentry.rs]] | `Pinentry`, the prompt of the server binary: it runs a pinentry program |
 | Worker | [[crates/kessl-server/src/cloudflare.rs]] | The startup on Cloudflare Workers, built only for `wasm32-unknown-unknown`: the fetch handler, the Durable Object `VaultServer`, `WorkerSecret`, `WorkerClock`, and the route `POST /v1/init` |
@@ -468,11 +468,12 @@ One operation, `now`, which gives the time since the Unix epoch, with its parts 
 
 ### The prompt
 
-One operation, `ask`, which shows a prompt to the owner and gives an `Answer`: the PIN, or nothing when the owner canceled or no prompt showed.
+One operation, `ask`, which shows a prompt to the owner with a reason and gives an `Answer`: the PIN, or nothing when the owner canceled or no prompt showed.
 
-- **Where**: The trait [[crates/kessl-server/src/prompt.rs#Prompt]], and `Server::ask_owner` in [[crates/kessl-server/src/server.rs]]. The server binary gives [[crates/kessl-server/src/pinentry.rs#Pinentry]].
-- **Why it matters**: `Server::vault` and `Server::unlocked_or_ask` ask the owner when a request needs an entry and the server is locked, so the request goes on after the right PIN. `Server::unlocked` asks nobody. A request holds the mutex `last_refusal` while its prompt shows, so one prompt shows at a time, and the requests that arrive wait for its answer. The owner has three tries for the PIN. When the prompts unlock nothing, the requests get `423`, and the server asks again only after 30 seconds on the clock of the host. A vault with no PIN has no prompt, and a host that gives `None` to `Server::new` has none. The server drops the future of `ask` when the client ends its request, and then the prompt goes away. See [[0011-a-locked-server-asks-its-owner-for-the-pin]].
-- **On a Linux machine**: `Pinentry::find` takes the program of the setting `pinentry`: a path, or a name in a folder of `PATH`. With no such program, the binary gives no prompt and says so in one line at its start. For each prompt it runs the program and talks to it in the Assuan protocol: `SETTITLE`, `SETDESC` with the vault name, `SETPROMPT`, `SETERROR` after a wrong PIN, and `GETPIN`. An `ERR` answer, such as for a cancel, gives no PIN, and the binary prints the reason. The program gets the environment of the server, so it needs the display of the owner there.
+- **Where**: The trait [[crates/kessl-server/src/prompt.rs#Prompt]] and its [[crates/kessl-server/src/prompt.rs#Reason]], `Server::ask_owner` and [[crates/kessl-server/src/server.rs#Server#vault_for_new_service_key]] in [[crates/kessl-server/src/server.rs]]. The server binary gives [[crates/kessl-server/src/pinentry.rs#Pinentry]].
+- **Reasons**: The reason is `Reason::Unlock` when a request needs an entry and the server is locked, or `Reason::NewServiceKey` with the name and the access of a new service key. The prompt says the reason to the owner.
+- **Why it matters**: `Server::vault` and `Server::unlocked_or_ask` ask the owner when a request needs an entry and the server is locked, so the request goes on after the right PIN. `Server::unlocked` asks nobody. `Server::vault_for_new_service_key` asks the owner for each new service key, also while the server is unlocked, and the PIN opens the server key for that one request with no unlock. The function [[crates/kessl-server/src/server.rs#server_key_from_prompt]] shows the prompt for both reasons. A request holds the mutex `last_refusal` while its prompt shows, so one prompt shows at a time, and the requests that arrive wait for its answer. The owner has three tries for the PIN. When the prompts give no PIN that opens the server key, the requests get `423`, or `403` for a new service key, and the server asks again only after 30 seconds on the clock of the host. A vault with no PIN has no prompt, and a host that gives `None` to `Server::new` has none: then a new service key takes the PIN of the request. The server drops the future of `ask` when the client ends its request, and then the prompt goes away. See [[0011-a-locked-server-asks-its-owner-for-the-pin]] and [[0024-every-new-service-key-needs-the-pin-of-the-owner]].
+- **On a Linux machine**: `Pinentry::find` takes the program of the setting `pinentry`: a path, or a name in a folder of `PATH`. With no such program, the binary gives no prompt and says so in one line at its start. For each prompt it runs the program and talks to it in the Assuan protocol: `SETTITLE`, `SETDESC` with the vault name and the reason, `SETPROMPT`, `SETERROR` after a wrong PIN, and `GETPIN`. The text of a new service key gives the access before the name. The function [[crates/kessl-server/src/pinentry.rs#for_assuan]] shows each control character of the name as U+FFFD and sends each `%` as `%25`, so a name cannot add a line or change how the access reads. An `ERR` answer, such as for a cancel, gives no PIN, and the binary prints the reason. The program gets the environment of the server, so it needs the display of the owner there.
 
 ### The locked and unlocked state
 
@@ -504,7 +505,7 @@ What a request sent in its header `Authorization`: the client token of a paired 
 
 - **What**: [[crates/kessl-server/src/server.rs#Bearer]].
 - **Where**: [[crates/kessl-server/src/server.rs#Server#bearer]] makes it, and the middleware [[crates/kessl-server/src/api.rs#require_token]] gives it to the handler. The function [[crates/kessl-server/src/api.rs#service_key_access]] names the requests that a service key may send.
-- **Why it matters**: A handler for an entry asks [[crates/kessl-server/src/server.rs#Server#vault_for]] for its vault. A client token gets the vault of the unlocked state, or `423`. A service key gets the vault that it opened, also while the server is locked. Both hold the one mutex, so the server still answers one request at a time. Every other handler uses the unlocked state only, so no service key reaches it.
+- **Why it matters**: A handler for an entry asks [[crates/kessl-server/src/server.rs#Server#vault_for]] for its vault. A client token gets the vault of the unlocked state, or `423`. A service key gets the vault that it opened, also while the server is locked. The handler of a new service key gets the vault that the PIN opened. All of them hold the one mutex, so the server still answers one request at a time. Every other handler uses the unlocked state only, so no service key reaches it.
 
 ### The security key
 

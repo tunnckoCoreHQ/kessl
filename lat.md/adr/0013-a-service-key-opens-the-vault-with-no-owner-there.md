@@ -13,3 +13,5 @@ A service key is stronger than a lock and weaker than the encryption.
 - A lock does not stop a service key. Only removing its file does, or a new server key, which makes every service key useless.
 - The access limits what the HTTP API gives. It is no limit of the encryption: a service key and a copy of the storage together give the server key, and so every entry.
 - A service key gives no lock, no unlock, no CTAP request, and no request for the service keys themselves. So an agent cannot make a key for itself or for another agent.
+
+[[0024-every-new-service-key-needs-the-pin-of-the-owner|ADR-0024]] adds the PIN of the owner to each new service key: an agent asks for its key, and the owner confirms it.

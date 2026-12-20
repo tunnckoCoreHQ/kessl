@@ -1270,6 +1270,67 @@ fn a_client_that_gives_up_takes_the_pinentry_program_away() {
     assert_eq!(pinentry.runs().len(), 2, "the next request asks at once");
 }
 
+/// The status and the body of a request for a new service key.
+fn new_service_key(server: &Running, client_token: &str, new: &Value) -> (u16, Value) {
+    let mut answer = server
+        .post("/v1/service-keys")
+        .header("Authorization", format!("Bearer {client_token}"))
+        .header("Content-Type", "application/json")
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .send(new.to_string())
+        .unwrap();
+
+    let status = answer.status().as_u16();
+    let body = answer.body_mut().read_to_string().unwrap();
+
+    (status, serde_json::from_str(&body).unwrap())
+}
+
+#[test]
+fn the_pinentry_program_names_each_new_service_key_also_on_an_unlocked_server() {
+    let home = Home::new();
+    home.init(&[]);
+    let pinentry = FakePinentry::new();
+    let server = run_locked(&home, &pinentry.program());
+    let token = pair(&server, "full");
+    let unlocked = server
+        .post("/v1/unlock")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(format!(r#"{{"pin":"{PIN}"}}"#))
+        .unwrap();
+    assert_eq!(unlocked.status(), 204);
+
+    pinentry.answers(1, &format!("D {PIN}\nOK\n"));
+    let new = json!({"name": "claude-code@laptop", "access": "write"});
+    let (status, made) = new_service_key(&server, &token, &new);
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(status_of(&server, &token), r#"{"locked":false}"#);
+
+    // A name cannot add a line to the prompt, and its `%` comes as `%25`.
+    pinentry.answers(2, "ERR 83886179 Operation cancelled <Pinentry>\n");
+    let new = json!({"name": "50%\nread", "access": "read"});
+    let (status, refused) = new_service_key(&server, &token, &new);
+    assert_eq!((status, &refused["error"]), (403, &json!("not_confirmed")));
+
+    let descriptions: Vec<String> = pinentry
+        .commands()
+        .into_iter()
+        .filter(|command| command.starts_with("SETDESC "))
+        .collect();
+    let of_vault =
+        "SETDESC Type the PIN of the vault \"default\" to give an agent a new service key";
+    assert_eq!(
+        descriptions,
+        [
+            format!("{of_vault} with the access write, named \"claude-code@laptop\"."),
+            format!("{of_vault} with the access read, named \"50%25\u{FFFD}read\"."),
+        ]
+    );
+}
+
 #[test]
 fn the_address_to_listen_on_comes_from_the_flag_then_the_variable_then_the_config_file() {
     let home = Home::new();

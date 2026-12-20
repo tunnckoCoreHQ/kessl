@@ -68,7 +68,7 @@ The secret of one paired client, which it sends with each request so the server 
 _Avoid_: API key, password, bridge token
 
 **Service key**:
-A key pair that the owner makes for one agent. It opens the vault for each request that sends it, with no owner there and also while the server is locked.
+A key pair that the owner gives to one agent: the agent asks for it, and the owner confirms it with the PIN when the vault has one. It opens the vault for each request that sends it, with no owner there and also while the server is locked.
 _Avoid_: Agent token, API key, service token, service account
 
 **Access**:
@@ -80,11 +80,11 @@ What seals the server key to the machine for a locked server and unseals it for 
 _Avoid_: Keystore, wrapper
 
 **PIN**:
-The secret that the owner gives to unlock a server: any text of 4 characters or more. The host decides if a vault has a PIN, and then the PIN and the key protection together open the server key.
+The secret that the owner gives to unlock a server and to confirm each new service key: any text of 4 characters or more. The host decides if a vault has a PIN, and then the PIN and the key protection together open the server key.
 _Avoid_: Passphrase, password, master password
 
 **Prompt**:
-What a host shows to the owner to get the PIN, when a request needs an entry and the server is locked. Each host gives its own, and a host with no screen gives none.
+What a host shows to the owner to get the PIN: when a request needs an entry and the server is locked, and for each new service key, also while the server is unlocked. Each host gives its own, and a host with no screen gives none.
 _Avoid_: Dialog, popup, pinentry
 
 **Security key PIN**:
@@ -127,7 +127,7 @@ _Avoid_: Authenticator, token
 The state in which a server holds no server key in memory, so it opens no entry with its own key. A request for an entry with a token makes it show its prompt, and with no prompt it refuses the request. A request with a service key gets its answer and shows no prompt.
 
 **Unlocked**:
-The state in which a server holds its server key in memory and answers without asking the owner.
+The state in which a server holds its server key in memory and answers without asking the owner. A new service key still needs the PIN of the owner when the vault has one.
 
 **Idle time**:
 How long a server stays unlocked with no use of an entry.

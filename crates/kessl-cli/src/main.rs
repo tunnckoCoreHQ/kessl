@@ -2,8 +2,8 @@
 //! token, or with the service key of an agent. It opens no entry.
 //!
 //! A secret comes in on the standard input, a value goes out on the standard output alone, and an
-//! error goes to the standard error with its own exit code. Only `unlock` may prompt: for the
-//! PIN, when it has no other source.
+//! error goes to the standard error with its own exit code. Only `unlock` and `service-key add`
+//! may prompt: for the PIN, when it has no other source.
 //!
 //! The command `kessl bridge` runs the bridge, a client of its own, in `bridge_command`.
 
@@ -142,7 +142,7 @@ enum ClientsCommand {
 
 #[derive(Subcommand)]
 enum ServiceKeyCommands {
-    /// Make a service key and print it once: the agent has it in $KESSL_SERVICE_KEY
+    /// Make a service key, which the owner confirms with the PIN, and print it once: the agent has it in $KESSL_SERVICE_KEY
     Add {
         name: String,
         /// What the key gives: `read`, or `write`, which includes `read`
@@ -798,13 +798,23 @@ fn generate(server: &Server, flags: RecipeFlags) -> Result<Answer, Failure> {
 }
 
 /// Makes a service key. The server shows the key in this one answer and never again.
+///
+/// The owner confirms the key with the PIN. A server with a prompt asks for it there. A server
+/// with no prompt answers `pin_needed`, and then the PIN comes from a piped standard input or a
+/// prompt without echo, never from `KESSL_PIN`, because the owner types it for each key.
 fn add_service_key(server: &Server, name: &str, access: Access) -> Result<Answer, Failure> {
     let access = match access {
         Access::Read => "read",
         Access::Write => "write",
     };
-    let body = json!({"name": name, "access": access});
-    let made = server.request(Send::Post(Some(&body)), "/v1/service-keys")?;
+    let mut body = json!({"name": name, "access": access});
+    let made = match server.request(Send::Post(Some(&body)), "/v1/service-keys") {
+        Err(failure) if failure.code == "pin_needed" => {
+            body["pin"] = json!(pin_from_input()?);
+            server.request(Send::Post(Some(&body)), "/v1/service-keys")?
+        }
+        made => made?,
+    };
 
     Ok(Answer {
         text: made["key"].as_str().unwrap_or_default().to_owned(),

@@ -58,7 +58,7 @@ kessl/
 │   │   │   ├── passkey.rs      # SecurityKey, Passkey: the passkey logic
 │   │   │   ├── session.rs      # One CTAP request against the vault
 │   │   │   ├── protection.rs   # The trait KeyProtection
-│   │   │   ├── prompt.rs       # The trait Prompt
+│   │   │   ├── prompt.rs       # The trait Prompt and its Reason
 │   │   │   ├── pinentry.rs     # Pinentry: the prompt of the binary, with a pinentry program
 │   │   │   ├── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer, the listeners
 │   │   │   ├── cloudflare.rs   # The Worker, only on wasm32: VaultServer, WorkerSecret, WorkerClock, POST /v1/init

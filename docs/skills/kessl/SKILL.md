@@ -41,24 +41,25 @@ Pick the name and the access of the key:
 
 Before you ask, tell the owner in one line what comes:
 
-> kessl can ask you for the PIN of the vault `<vault>` now: type it to give me the service key `claude-code@laptop` with the access `read`, or cancel to refuse.
+> kessl asks you for the PIN of the vault `<vault>` now: type it to give me the service key `claude-code@laptop` with the access `read`, or cancel to refuse.
 
-Then make the key with the command for service keys. Unset `KESSL_SERVICE_KEY` for it, because a service key cannot make another one. The command prints the key once, on its standard output. Send that output into a new file under `umask 077`, and keep the file only when the command succeeds:
+Then make the key with the command for service keys. Unset `KESSL_SERVICE_KEY` for it, because a service key cannot make another one. Give it `/dev/null` as its standard input, so it never waits for a PIN in your terminal. The command prints the key once, on its standard output. Send that output into a new file under `umask 077`, and keep the file only when the command succeeds:
 
 ```sh
 umask 077; mkdir -p "${key_file%/*}"
-env -u KESSL_SERVICE_KEY kessl <command> > "$key_file.new"; code=$?
+env -u KESSL_SERVICE_KEY kessl <command> < /dev/null > "$key_file.new"; code=$?
 if [ "$code" = 0 ]; then mv "$key_file.new" "$key_file"; else rm -f "$key_file.new"; fi; echo "exit $code"
 ```
 
-When kessl asks for the PIN, the prompt shows on the machine of the server, and the command waits up to two minutes for the owner. When kessl asks for no PIN, the key comes at once.
+The server asks the owner for the PIN of each new key in its prompt, on the machine of the server, also while the server is unlocked. The prompt names the key and its access, and the command waits up to two minutes for the owner. The PIN unlocks nothing. A vault with no PIN, such as the vault of a Worker, gives the key at once.
 
 **Done**: the exit code is `0`, and step 1 passes with the new key file. From now on, your key is in the key file. A new key replaces the old one there, and a key with the access `write` also reads.
 
-- `5`: no PIN came. The owner canceled, typed a wrong PIN three times, or the machine of the server has no prompt. Take it as a no. Tell the owner that the task needs the key, and do the part of the task that needs a secret only after the owner says to try again. The server shows no prompt for 30 seconds after a no.
+- `5`: no PIN came. The owner canceled, typed a wrong PIN three times, or the prompt did not show. Take it as a no. Tell the owner that the task needs the key, and do the part of the task that needs a secret only after the owner says to try again. The server shows no prompt for 30 seconds after a no, and a command in that time gets `5` too.
+- `2` with "the standard input holds no PIN": the server has no prompt, so `kessl` asks for the PIN in its own terminal, and you cannot type it. Tell the owner, and ask them to run the same command in their terminal, with its output into your key file under `umask 077`. Then go to step 1.
 - `7`: no server answers, or the owner typed no PIN in two minutes. Tell the owner, and stop.
 - `6`: this client is not paired with the server, as on a machine other than the server's, or the owner removed this client. Tell the owner, and stop.
-- `1` with "a service key already has this name": add `-2` to the name, or the next number that is free, and run the command again.
+- `1` with "a service key already has this name": add `-2` to the name, or the next number that is free. Tell the owner that kessl asks for the PIN again, and run the command again.
 
 ## 3. Read or store a secret
 

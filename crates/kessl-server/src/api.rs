@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::clients::ClientAccess;
 use crate::passkey::Passkey;
-use crate::server::{Bearer, Error, Locked, Server, Unlocked, Via};
+use crate::server::{Bearer, Error, Locked, Refusal, Server, Unlocked, Via};
 use crate::session;
 
 const STATUS_ROUTE: &str = "/v1/status";
@@ -78,6 +78,10 @@ impl From<Error> for ApiError {
             Error::ClientName => (StatusCode::BAD_REQUEST, "invalid_name"),
             Error::WrongCode => (StatusCode::FORBIDDEN, "wrong_code"),
             Error::NoClient => (StatusCode::NOT_FOUND, "not_found"),
+            Error::PinNeeded => (StatusCode::BAD_REQUEST, "pin_needed"),
+            Error::WrongPin => (StatusCode::FORBIDDEN, "wrong_pin"),
+            Error::NotConfirmed => (StatusCode::FORBIDDEN, "not_confirmed"),
+            Error::PinInRequest => (StatusCode::BAD_REQUEST, "bad_request"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
 
@@ -88,6 +92,15 @@ impl From<Error> for ApiError {
 impl From<Locked> for ApiError {
     fn from(_: Locked) -> Self {
         Self::new(StatusCode::LOCKED, "locked", "the server is locked")
+    }
+}
+
+impl From<Refusal> for ApiError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Locked => Locked.into(),
+            Refusal::Error(error) => error.into(),
+        }
     }
 }
 
@@ -157,10 +170,12 @@ enum Pairing {
     Here { name: String, access: ClientAccess },
 }
 
+/// A request for a new service key. A server whose host gives no prompt takes the PIN here.
 #[derive(Deserialize)]
 struct NewServiceKey {
     name: String,
     access: Access,
+    pin: Option<String>,
 }
 
 pub(crate) fn router(server: Server, via: Via) -> Router {
@@ -528,13 +543,18 @@ async fn list_service_keys(State(server): State<Server>) -> Result<Json<Value>, 
     Ok(Json(json!(keys)))
 }
 
-/// Makes a service key and shows it once, in the field `key` of the answer. No file holds it.
+/// Makes a service key that the owner confirmed with the PIN, and shows it once, in the field
+/// `key` of the answer. No file holds it.
+///
+/// It reads the body before it asks the owner, because the prompt names the new key.
 async fn add_service_key(
     State(server): State<Server>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let vault = server.vault().await?;
     let new: NewServiceKey = read_json(&body)?;
+    let vault = server
+        .vault_for_new_service_key(&new.name, new.access, new.pin.as_deref())
+        .await?;
 
     let (made, key) = vault
         .add_service_key(&new.name, new.access, server.now())

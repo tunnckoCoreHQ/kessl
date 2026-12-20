@@ -6,7 +6,7 @@ pub const FAILED: u8 = 1;
 pub const USAGE: u8 = 2;
 pub const NOT_FOUND: u8 = 3;
 pub const MORE_THAN_ONE: u8 = 4;
-pub const LOCKED: u8 = 5;
+pub const NO_PIN: u8 = 5;
 pub const WRONG_TOKEN: u8 = 6;
 pub const NOT_REACHABLE: u8 = 7;
 
@@ -51,12 +51,14 @@ impl From<kessl_core::settings::Error> for Failure {
     }
 }
 
-/// The exit code for an error answer of the server, by its HTTP status.
-pub fn exit_of(status: u16) -> u8 {
-    match status {
-        401 => WRONG_TOKEN,
-        404 => NOT_FOUND,
-        423 => LOCKED,
+/// The exit code for an error answer of the server, by its HTTP status and its code. A locked
+/// server that no prompt unlocked and a new service key that the owner did not confirm have one
+/// exit code: no PIN came.
+pub fn exit_of(status: u16, code: &str) -> u8 {
+    match (status, code) {
+        (401, _) => WRONG_TOKEN,
+        (404, _) => NOT_FOUND,
+        (423, _) | (_, "not_confirmed") => NO_PIN,
         _ => FAILED,
     }
 }
@@ -69,7 +71,9 @@ impl From<kessl_core::client::Error> for Failure {
         match error {
             Error::Url => Self::usage(message),
             Error::NotReachable { .. } => Self::new(NOT_REACHABLE, "not_reachable", message),
-            Error::Refused { status, code, .. } => Self::new(exit_of(status), &code, message),
+            Error::Refused { status, code, .. } => {
+                Self::new(exit_of(status, &code), &code, message)
+            }
             Error::Answer { .. } => Self::new(FAILED, "failed", message),
             Error::NoHome | Error::File { .. } => Self::new(WRONG_TOKEN, "no_token", message),
         }
