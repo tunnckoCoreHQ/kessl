@@ -5,7 +5,7 @@ description: Read, store, and generate secrets with the `kessl` command-line cli
 
 # kessl
 
-`kessl` asks a running kessl server for secrets. Only `kessl unlock` may prompt, for the PIN. A secret comes in on the standard input, and a value goes out on the standard output alone.
+`kessl` asks a running kessl server for secrets. Only `kessl unlock` may prompt, for the PIN. A locked server can ask its owner for the PIN in a window of its own, so a command can wait two minutes. A secret comes in on the standard input, and a value goes out on the standard output alone.
 
 ## Rules
 
@@ -43,7 +43,7 @@ An entry is named `<site>/<name>`.
 | `2` | Wrong arguments, or no secret on the standard input | Fix the command |
 | `3` | No such entry | Run `kessl ls <site>` to see the names |
 | `4` | More than one entry of the site has the name | The error lists the ids. Use `<site>/<id>`. |
-| `5` | The server is locked. It locks itself after its idle time with no use of an entry, so this code can come in the middle of a task. | Stop and ask the user. Do not run `kessl unlock` unless the user asked for it. |
+| `5` | The server is locked, and it showed no prompt or its owner gave the prompt no PIN. It locks itself after its idle time with no use of an entry, so this code can come in the middle of a task. | Stop and ask the user. Do not run `kessl unlock` unless the user asked for it. |
 | `6` | The client token is wrong or missing | Stop and ask the user |
 | `7` | No server answers | Stop and ask the user to start `kessl-server run` |
 

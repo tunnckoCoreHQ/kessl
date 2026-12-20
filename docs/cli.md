@@ -12,6 +12,7 @@ The binary `kessl` is the command-line client, in `crates/kessl-cli`. It asks a 
 
 - A command that needs a secret reads it from the standard input, and it fails when the standard input is a terminal or is empty.
 - Only `kessl unlock` may prompt. It asks the server first, and it needs a PIN only when the vault has one. It takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo.
+- A command waits two minutes for the answer of the server. A locked server with a prompt asks its owner for the PIN before it answers, so a command for an entry needs no `kessl unlock` first there. The page [api.md](api.md) says when the server answers `423`.
 - A value goes out on the standard output alone, with one line end after it. An error goes to the standard error, and the standard output stays empty.
 - `--json` gives the answer as JSON on the standard output, and an error as the JSON `{"error", "message"}` on the standard error.
 - Each kind of failure has its own exit code.
@@ -27,7 +28,7 @@ The constants are in `crates/kessl-cli/src/failure.rs`.
 | `2` | `usage` | The arguments or the standard input are not what the command takes |
 | `3` | `not_found` | The vault holds no such entry |
 | `4` | `more_than_one` | More than one entry of the site has the name. The error lists their ids, and `--json` has them in `ids`. |
-| `5` | `locked` | The server is locked |
+| `5` | `locked` | The server is locked, and no prompt of the server unlocked it |
 | `6` | `unauthorized`, or `no_token` | The server refuses the client token, or the client finds no client token |
 | `7` | `not_reachable` | No server answers at the address |
 
@@ -113,3 +114,4 @@ The file `docs/skills/kessl/SKILL.md` is a skill for an agent that uses the clie
 - 2026-12-20: `kessl unlock` takes the PIN, and it is the only command that may prompt.
 - 2026-12-20: The client uses no HTTP proxy of the environment.
 - 2026-12-20: The command `kessl status` shows the time until the idle lock.
+- 2026-12-20: A command waits two minutes for the server, because a locked server can ask its owner for the PIN first.

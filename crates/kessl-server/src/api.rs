@@ -336,7 +336,7 @@ async fn generate(body: Bytes) -> Result<Json<Value>, ApiError> {
 /// Answers one CTAP request of the bridge: `200` with the status byte, then the CBOR data. When the
 /// security key stays silent, it answers `202` with no body.
 async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, ApiError> {
-    let mut unlocked = server.unlocked().await?;
+    let mut unlocked = server.unlocked_or_ask().await?;
     let Unlocked {
         vault,
         security_key,

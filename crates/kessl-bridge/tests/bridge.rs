@@ -206,6 +206,11 @@ struct Request {
 /// Starts a fake server that gives the same answer to every request. Returns its address and the
 /// requests that it got.
 fn fake_server(status: u16, answer: Vec<u8>) -> (String, Receiver<Request>) {
+    slow_fake_server(Duration::ZERO, status, answer)
+}
+
+/// Starts a fake server that works this long on every request before it gives its answer.
+fn slow_fake_server(work: Duration, status: u16, answer: Vec<u8>) -> (String, Receiver<Request>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let address = format!("http://{}", server.server_addr());
     let (got, requests) = mpsc::channel();
@@ -229,12 +234,32 @@ fn fake_server(status: u16, answer: Vec<u8>) -> (String, Receiver<Request>) {
                 body,
             });
 
+            thread::sleep(work);
             let response = tiny_http::Response::from_data(answer.clone()).with_status_code(status);
             request.respond(response).unwrap();
         }
     });
 
     (address, requests)
+}
+
+/// Starts a server that reads one request and gives no answer. The receiver gets a value when the
+/// bridge closes the connection of that request.
+fn server_that_never_answers() -> (String, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (closed, when_closed) = mpsc::channel();
+
+    thread::spawn(move || {
+        let (mut connection, _) = listener.accept().unwrap();
+        let mut request = [0u8; 1024];
+        // A read gives no byte when the other side closed the connection.
+        while connection.read(&mut request).is_ok_and(|read| read > 0) {}
+
+        let _ = closed.send(());
+    });
+
+    (address, when_closed)
 }
 
 /// The longest CTAP response of 92 packets: the first packet holds 57 bytes of it, and each of
@@ -301,6 +326,87 @@ fn any_answer_of_the_server_but_200_and_202_gives_the_one_byte_0x7f() {
         assert_eq!(answer.cmd, Cmd::Cbor, "the answer for the status {status}");
         assert_eq!(answer.data, [0x7F], "the answer for the status {status}");
     }
+}
+
+#[test]
+fn while_the_server_works_the_bridge_sends_keepalives_and_then_the_answer() {
+    let work = Duration::from_millis(450);
+    let (address, _requests) = slow_fake_server(work, 200, vec![0x00, 0xA0]);
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
+    let sent = Instant::now();
+    let keepalives: Vec<(Instant, Packet)> = (0..3).map(|_| browser.receive_packet()).collect();
+    let answer = browser.receive_after_keepalives();
+
+    let first_pause = keepalives[0].0.duration_since(sent);
+    assert!(
+        first_pause >= Duration::from_millis(100),
+        "the first keepalive came after {first_pause:?}"
+    );
+    for (_, packet) in &keepalives {
+        assert_eq!(packet.cid(), CHANNEL);
+        assert_eq!(packet.cmd(), Some(Cmd::Keepalive));
+        assert_eq!(packet.payload_len(), Some(1));
+        assert_eq!(packet.payload()[0], 0x01, "the security key works");
+    }
+    for pair in keepalives.windows(2) {
+        let pause = pair[1].0.duration_since(pair[0].0);
+        assert!(
+            pause >= Duration::from_millis(100),
+            "the pause was {pause:?}"
+        );
+    }
+    assert_eq!(answer.cid, CHANNEL);
+    assert_eq!(answer.cmd, Cmd::Cbor);
+    assert_eq!(answer.data, [0x00, 0xA0]);
+    assert!(browser.gets_nothing(), "a packet after the answer");
+}
+
+#[test]
+fn a_cancel_of_the_browser_ends_the_call_to_the_server() {
+    let (address, when_closed) = server_that_never_answers();
+    // The bridge waits for this server longer than the test waits, so only the cancel can end
+    // the call in the time of the test.
+    let server = Server::new(&address, BRIDGE_TOKEN, Duration::from_secs(120));
+    let browser = start_bridge(server);
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
+    let (_, keepalive) = browser.receive_packet();
+    browser.send(CHANNEL, Cmd::Cancel, &[]);
+    let canceled = browser.receive_after_keepalives();
+
+    assert_eq!(keepalive.cmd(), Some(Cmd::Keepalive));
+    assert_eq!(canceled.cid, CHANNEL);
+    assert_eq!(canceled.cmd, Cmd::Cbor);
+    assert_eq!(canceled.data, [0x2D]);
+    when_closed
+        .recv_timeout(WAIT)
+        .expect("the bridge kept the call to the server");
+    assert!(browser.gets_nothing(), "a packet after the cancel");
+}
+
+#[test]
+fn every_other_packet_runs_while_the_server_works() {
+    let work = Duration::from_millis(450);
+    let (address, _requests) = slow_fake_server(work, 200, vec![0x00]);
+    let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
+    let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
+
+    browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
+    browser.send(CHANNEL + 1, Cmd::Cancel, &[]);
+    browser.send(BROADCAST_CID, Cmd::Init, &nonce);
+    let init = browser.receive_after_keepalives();
+    let (_, still_works) = browser.receive_packet();
+    let answer = browser.receive_after_keepalives();
+
+    assert_eq!(init.cmd, Cmd::Init);
+    assert_eq!(init.data[..8], nonce);
+    assert_eq!(still_works.cid(), CHANNEL);
+    assert_eq!(still_works.cmd(), Some(Cmd::Keepalive));
+    assert_eq!(answer.cid, CHANNEL);
+    assert_eq!(answer.cmd, Cmd::Cbor);
+    assert_eq!(answer.data, [0x00]);
 }
 
 #[test]
@@ -400,7 +506,7 @@ fn a_server_that_does_not_answer_gives_the_one_byte_0x7f() {
     let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, timeout));
 
     browser.send(CHANNEL, Cmd::Cbor, &[0x04]);
-    let answer = browser.receive();
+    let answer = browser.receive_after_keepalives();
 
     assert_eq!(answer.cmd, Cmd::Cbor);
     assert_eq!(answer.data, [0x7F]);

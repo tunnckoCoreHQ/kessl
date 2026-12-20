@@ -38,8 +38,10 @@ kessl/
 │   │   │   ├── passkey.rs      # SecurityKey, Passkey: the passkey logic
 │   │   │   ├── session.rs      # One CTAP request against the vault
 │   │   │   ├── protection.rs   # The trait KeyProtection
+│   │   │   ├── prompt.rs       # The trait Prompt
+│   │   │   ├── pinentry.rs     # Pinentry: the prompt of the binary, with a pinentry program
 │   │   │   └── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer
-│   │   └── tests/              # api, passkey, chain, and machine (needs a TPM)
+│   │   └── tests/              # api, passkey, prompt, chain, and machine (needs a TPM)
 │   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
 │   │   ├── src/
 │   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
@@ -69,7 +71,7 @@ kessl/
 | `crates/kessl-vault/src/vault.rs` | The storage code. It knows no kind. |
 | `crates/kessl-vault/src/secret.rs` | The kinds. A new kind adds a variant here. |
 | `crates/kessl-vault/src/uses.rs` | What the vault does with a secret: `Vault::code` and `Vault::derive_key` |
-| `crates/kessl-server/src/server.rs` | The state of the server and its one mutex |
+| `crates/kessl-server/src/server.rs` | The state of the server, the mutex of the unlocked state, and the mutex of the prompt |
 | `crates/kessl-server/src/api.rs` | The HTTP API |
 | `crates/kessl-server/src/passkey.rs` | What a browser sees of the security key |
 | `crates/kessl-server/src/session.rs` | The link between the passkey logic and the vault |
@@ -98,3 +100,4 @@ kessl/
 - 2026-12-20: Added the idle lock to `server.rs` and the idle timer to `main.rs`.
 - 2026-12-20: Added `.sampo/` and the action `nightly-version`.
 - 2026-12-20: Added the test `recipients` of the vault.
+- 2026-12-20: Added `prompt.rs`, `pinentry.rs`, and the test `prompt` of the server.

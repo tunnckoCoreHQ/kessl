@@ -94,6 +94,7 @@ impl Machine {
             self.storage.clone(),
             Arc::new(Plain),
             self.clock.clone(),
+            None,
             self.sealed_server_key.clone(),
             self.tokens.clone(),
             idle_time,

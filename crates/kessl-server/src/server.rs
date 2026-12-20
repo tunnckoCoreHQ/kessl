@@ -1,5 +1,5 @@
-//! The state of the server: the storage, the key protection, the clock, the locked and unlocked
-//! state, and the idle lock.
+//! The state of the server: the storage, the key protection, the clock, the prompt, the locked
+//! and unlocked state, and the idle lock.
 
 use std::io;
 use std::sync::Arc;
@@ -13,10 +13,18 @@ use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
 use crate::passkey::SecurityKey;
-use crate::{Clock, KeyProtection};
+use crate::{Answer, Clock, KeyProtection, Prompt};
 
 /// The characters that a PIN has at least.
 const MIN_PIN_LENGTH: usize = 4;
+
+/// The PINs that the owner can try in the prompts of one request. After the last wrong one, the
+/// server gives up as for a prompt that the owner canceled.
+const PIN_TRIES: u32 = 3;
+
+/// The seconds that the server waits before it asks the owner again, after prompts that unlocked
+/// nothing.
+const ASK_AGAIN_AFTER: u64 = 30;
 
 /// What can go wrong when a server makes or opens its vault.
 #[derive(Debug, thiserror::Error)]
@@ -95,6 +103,7 @@ struct Inner {
     storage: Storage,
     protection: Arc<dyn KeyProtection>,
     clock: Arc<dyn Clock>,
+    prompt: Option<Arc<dyn Prompt>>,
     sealed_server_key: Vec<u8>,
     tokens: Tokens,
     idle_time: Option<Duration>,
@@ -102,6 +111,10 @@ struct Inner {
     /// nanoseconds since the Unix epoch.
     last_use: AtomicU64,
     unlocked: Mutex<Option<Unlocked>>,
+    /// The time of the last prompts that unlocked nothing. A request holds this mutex while its
+    /// prompt shows, so one prompt shows at a time, and every other request waits here for its
+    /// answer.
+    last_refusal: Mutex<Option<u64>>,
 }
 
 /// Refuses a PIN under 4 characters. A host checks a new PIN with it before it makes a vault.
@@ -208,11 +221,14 @@ impl Server {
     /// A locked server on a storage, with the sealed server key and the tokens that `init` or `join` left
     /// for it.
     ///
-    /// With an idle time, the server locks itself after that long with no use of an entry.
+    /// With a prompt, a locked server asks its owner for the PIN when a request needs an entry.
+    /// With none, it refuses the request. With an idle time, the server locks itself after that
+    /// long with no use of an entry.
     pub fn new(
         storage: Storage,
         protection: Arc<dyn KeyProtection>,
         clock: Arc<dyn Clock>,
+        prompt: Option<Arc<dyn Prompt>>,
         sealed_server_key: Vec<u8>,
         tokens: Tokens,
         idle_time: Option<Duration>,
@@ -221,11 +237,13 @@ impl Server {
             storage,
             protection,
             clock,
+            prompt,
             sealed_server_key,
             tokens,
             idle_time,
             last_use: AtomicU64::new(0),
             unlocked: Mutex::new(None),
+            last_refusal: Mutex::new(None),
         };
 
         Self {
@@ -247,20 +265,93 @@ impl Server {
             return Ok(());
         }
 
-        let unsealed = Zeroizing::new(
-            self.inner
-                .protection
-                .unseal(&self.inner.sealed_server_key)?,
-        );
+        let unsealed = self.unsealed()?;
         let server_key = server_key_in(&unsealed, pin)?;
-        *unlocked = Some(Unlocked {
-            vault: Vault::open(self.inner.storage.clone(), &server_key).await?,
-            security_key: SecurityKey::new(),
-            has_pin: KeyPair::is_pin_file(&unsealed),
-        });
+        let has_pin = KeyPair::is_pin_file(&unsealed);
+        *unlocked = Some(self.open(&server_key, has_pin).await?);
         self.start_idle_time();
 
         Ok(())
+    }
+
+    /// Asks the owner for the PIN and unlocks the server with it, for a request that needs an
+    /// entry while the server is locked.
+    ///
+    /// The server stays locked when its host gives no prompt, and when the prompts unlock
+    /// nothing. Then it asks again only after 30 seconds.
+    async fn ask_owner(&self) {
+        let Some(prompt) = &self.inner.prompt else {
+            return;
+        };
+
+        // The prompt that this request waited for can have unlocked the server.
+        let mut last_refusal = self.inner.last_refusal.lock().await;
+        if !self.is_locked().await {
+            return;
+        }
+        if last_refusal.is_some_and(|refused| self.now().abs_diff(refused) < ASK_AGAIN_AFTER) {
+            return;
+        }
+
+        if !self.unlock_with(prompt.as_ref()).await {
+            *last_refusal = Some(self.now());
+        }
+    }
+
+    /// Shows the prompt until a PIN opens the vault, and says if one did. It gives up when the
+    /// prompt gives no PIN, after the third wrong PIN, and when the unlock fails for another
+    /// reason.
+    async fn unlock_with(&self, prompt: &dyn Prompt) -> bool {
+        let Ok(unsealed) = self.unsealed() else {
+            return false;
+        };
+        // A vault with no PIN has nothing to ask for.
+        if !KeyPair::is_pin_file(&unsealed) {
+            return false;
+        }
+
+        for tries in 0..PIN_TRIES {
+            let Answer::Pin(pin) = prompt.ask(tries > 0).await else {
+                return false;
+            };
+
+            let server_key = match server_key_in(&unsealed, Some(&pin)) {
+                Ok(server_key) => server_key,
+                Err(Error::WrongPin) => continue,
+                Err(_) => return false,
+            };
+            let Ok(opened) = self.open(&server_key, true).await else {
+                return false;
+            };
+            let mut unlocked = self.inner.unlocked.lock().await;
+            if unlocked.is_none() {
+                *unlocked = Some(opened);
+                self.start_idle_time();
+            }
+
+            return true;
+        }
+
+        false
+    }
+
+    /// The bytes that the key protection sealed: the server key, or its file that the PIN opens.
+    fn unsealed(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let unsealed = self
+            .inner
+            .protection
+            .unseal(&self.inner.sealed_server_key)?;
+
+        Ok(Zeroizing::new(unsealed))
+    }
+
+    /// What an unlocked server holds, made new with the server key.
+    async fn open(&self, server_key: &KeyPair, has_pin: bool) -> Result<Unlocked, Error> {
+        Ok(Unlocked {
+            vault: Vault::open(self.inner.storage.clone(), server_key).await?,
+            security_key: SecurityKey::new(),
+            has_pin,
+        })
     }
 
     /// Drops the server key from memory.
@@ -325,16 +416,29 @@ impl Server {
         None
     }
 
-    /// The opened vault, for one request at a time.
+    /// The opened vault, for one request at a time. A locked server asks its owner for the PIN
+    /// first.
     pub(crate) async fn vault(&self) -> Result<MappedMutexGuard<'_, Vault>, Locked> {
-        let unlocked = self.unlocked().await?;
+        let unlocked = self.unlocked_or_ask().await?;
 
         Ok(MappedMutexGuard::map(unlocked, |unlocked| {
             &mut unlocked.vault
         }))
     }
 
-    /// What the unlocked server holds, for one request at a time.
+    /// What the unlocked server holds, for one request at a time that needs an entry. A locked
+    /// server asks its owner for the PIN first.
+    pub(crate) async fn unlocked_or_ask(&self) -> Result<MappedMutexGuard<'_, Unlocked>, Locked> {
+        if let Ok(unlocked) = self.unlocked().await {
+            return Ok(unlocked);
+        }
+
+        self.ask_owner().await;
+
+        self.unlocked().await
+    }
+
+    /// What the unlocked server holds now, for one request at a time. It asks nobody.
     pub(crate) async fn unlocked(&self) -> Result<MappedMutexGuard<'_, Unlocked>, Locked> {
         MutexGuard::try_map(self.inner.unlocked.lock().await, Option::as_mut).map_err(|_| Locked)
     }

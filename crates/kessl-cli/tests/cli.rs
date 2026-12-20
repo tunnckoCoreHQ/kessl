@@ -44,14 +44,21 @@ static SERVER_BINARY: LazyLock<PathBuf> = LazyLock::new(|| {
     binary
 });
 
-/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM.
+/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM, and with a
+/// `pinentry` that shows no prompt, so a test shows none on the screen of this machine.
 static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-key-protection");
     fs::create_dir_all(&folder).unwrap();
 
-    let script = folder.join("systemd-creds");
-    fs::write(&script, "#!/bin/sh\nexec cat\n").unwrap();
-    fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
+    let programs = [
+        ("systemd-creds", "#!/bin/sh\nexec cat\n"),
+        ("pinentry", "#!/bin/sh\nexit 1\n"),
+    ];
+    for (program, script) in programs {
+        let file = folder.join(program);
+        fs::write(&file, script).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o755)).unwrap();
+    }
 
     folder
 });

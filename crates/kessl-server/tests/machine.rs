@@ -140,14 +140,21 @@ fn init_then_run_serve_a_vault_in_a_temp_folder() {
     assert!(entries.contains(r#""name":"alice""#), "{entries}");
 }
 
-/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM.
+/// A folder with a `systemd-creds` that seals nothing, so a test needs no TPM, and with a
+/// `pinentry` that shows no prompt, so a test shows none on the screen of this machine.
 static NO_KEY_PROTECTION: LazyLock<PathBuf> = LazyLock::new(|| {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-key-protection");
     fs::create_dir_all(&folder).unwrap();
 
-    let script = folder.join("systemd-creds");
-    fs::write(&script, "#!/bin/sh\nexec cat\n").unwrap();
-    fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
+    let programs = [
+        ("systemd-creds", "#!/bin/sh\nexec cat\n"),
+        ("pinentry", "#!/bin/sh\nexit 1\n"),
+    ];
+    for (program, script) in programs {
+        let file = folder.join(program);
+        fs::write(&file, script).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o755)).unwrap();
+    }
 
     folder
 });
@@ -742,4 +749,257 @@ fn add_server_needs_the_pin_of_its_server_and_a_text_that_is_a_recipient() {
     assert!(no_pin.contains("$KESSL_PIN"), "{no_pin}");
     let no_recipient = stopped(home.command("add-server").arg("age1pq1notarecipient"));
     assert!(no_recipient.contains("not a recipient"), "{no_recipient}");
+}
+
+/// A pinentry program of a test, in a folder of its own. It writes its process id to the file
+/// `runs` and each command that it gets to the file `commands`. It answers `GETPIN` with the
+/// lines that the test gives for that run, and it waits for them.
+struct FakePinentry {
+    folder: TempDir,
+}
+
+const FAKE_PINENTRY: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$$" >> "$here/runs"
+run=$(($(wc -l < "$here/runs")))
+
+echo "OK Pleased to meet you"
+while read -r command; do
+    printf '%s\n' "$command" >> "$here/commands"
+    case "$command" in
+        GETPIN)
+            until [ -e "$here/answer-$run" ]; do sleep 0.05; done
+            cat "$here/answer-$run"
+            ;;
+        BYE)
+            echo "OK closing connection"
+            exit 0
+            ;;
+        *)
+            echo OK
+            ;;
+    esac
+done
+"#;
+
+impl FakePinentry {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("pinentry");
+        fs::write(&program, FAKE_PINENTRY).unwrap();
+        fs::set_permissions(&program, Permissions::from_mode(0o755)).unwrap();
+
+        Self { folder }
+    }
+
+    fn program(&self) -> PathBuf {
+        self.folder.path().join("pinentry")
+    }
+
+    /// Gives the lines that one run of the program answers `GETPIN` with. The runs count from 1.
+    fn answers(&self, run: usize, lines: &str) {
+        let answer = self.folder.path().join(format!("answer-{run}"));
+        let written = self.folder.path().join("written");
+
+        // The program reads the file when it is there, so it must be complete then.
+        fs::write(&written, lines).unwrap();
+        fs::rename(&written, &answer).unwrap();
+    }
+
+    fn lines_of(&self, file: &str) -> Vec<String> {
+        let text = fs::read_to_string(self.folder.path().join(file)).unwrap_or_default();
+
+        text.lines().map(str::to_owned).collect()
+    }
+
+    fn commands(&self) -> Vec<String> {
+        self.lines_of("commands")
+    }
+
+    /// The process id of each run of the program.
+    fn runs(&self) -> Vec<String> {
+        self.lines_of("runs")
+    }
+
+    /// Waits until the program has run this many times.
+    fn has_run(&self, times: usize) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.runs().len() < times {
+            assert!(
+                Instant::now() < deadline,
+                "the pinentry program does not run"
+            );
+            sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// A locked server of the vault of this home, with a pinentry program. Its standard error goes
+/// to the file `log` of the home.
+fn run_locked(home: &Home, pinentry: &Path) -> Running {
+    let log = fs::File::create(home.folder.path().join("log")).unwrap();
+    let mut command = home.command("run");
+    command
+        .env_remove("KESSL_PIN")
+        .arg("--pinentry")
+        .arg(pinentry)
+        .stderr(log);
+
+    serve(command)
+}
+
+fn log_of(home: &Home) -> String {
+    fs::read_to_string(home.folder.path().join("log")).unwrap()
+}
+
+/// The status and the body of a request for every entry.
+fn every_entry(server: &Running, client_token: &str) -> (u16, String) {
+    let mut answer = ureq::get(format!("http://{}/v1/entries", server.address))
+        .header("Authorization", format!("Bearer {client_token}"))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .unwrap();
+
+    let status = answer.status().as_u16();
+
+    (status, answer.body_mut().read_to_string().unwrap())
+}
+
+fn client_token_of(home: &Home) -> String {
+    fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap()
+}
+
+#[test]
+fn a_locked_server_asks_for_the_pin_with_the_pinentry_program_and_answers_the_same_request() {
+    let home = Home::new();
+    home.init(&[]);
+    let token = client_token_of(&home);
+    let pinentry = FakePinentry::new();
+    let server = run_locked(&home, &pinentry.program());
+    assert_eq!(status_of(&server, &token), r#"{"locked":true}"#);
+
+    pinentry.answers(1, "D 4321\nOK\n");
+    pinentry.answers(2, &format!("D {PIN}\nOK\n"));
+    let entries = every_entry(&server, &token);
+
+    assert_eq!(entries, (200, "[]".to_owned()));
+    assert_eq!(status_of(&server, &token), r#"{"locked":false}"#);
+    let asks = [
+        "SETTITLE kessl",
+        "SETDESC Type the PIN of the vault \"default\" to unlock the server of kessl.",
+        "SETPROMPT PIN:",
+    ];
+    let wrong_pin = ["SETERROR The PIN is wrong. Try again."];
+    let gets = ["GETPIN", "BYE"];
+    assert_eq!(
+        pinentry.commands(),
+        [&asks[..], &gets, &asks, &wrong_pin, &gets].concat()
+    );
+
+    let log = log_of(&home);
+    let starts_locked =
+        "the server starts locked, and it asks for the PIN when a request needs an entry";
+    assert!(log.contains(starts_locked), "{log}");
+    assert!(!log.contains("no pinentry program"), "{log}");
+}
+
+#[test]
+fn a_pin_with_a_percent_sign_comes_whole_from_the_pinentry_program() {
+    let home = Home::new();
+    let init = home
+        .command("init")
+        .env("KESSL_PIN", "50% of 4")
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    let token = client_token_of(&home);
+    let pinentry = FakePinentry::new();
+    let server = run_locked(&home, &pinentry.program());
+
+    // The data of a long answer comes in more than one line, and a `%` comes as `%25`.
+    pinentry.answers(1, "# a comment\nD 50%25\nD  of 4\nOK\n");
+    let entries = every_entry(&server, &token);
+
+    assert_eq!(entries, (200, "[]".to_owned()));
+}
+
+#[test]
+fn a_prompt_that_the_owner_cancels_gives_423_and_no_second_prompt_at_once() {
+    let home = Home::new();
+    home.init(&[]);
+    let token = client_token_of(&home);
+    let pinentry = FakePinentry::new();
+    let server = run_locked(&home, &pinentry.program());
+
+    pinentry.answers(1, "ERR 83886179 Operation cancelled <Pinentry>\n");
+    let canceled = every_entry(&server, &token);
+    let at_once = every_entry(&server, &token);
+
+    assert_eq!(canceled.0, 423);
+    assert!(canceled.1.contains(r#""error":"locked""#), "{}", canceled.1);
+    assert_eq!(at_once.0, 423);
+    assert_eq!(pinentry.runs().len(), 1, "the program ran again at once");
+    assert_eq!(status_of(&server, &token), r#"{"locked":true}"#);
+
+    let log = log_of(&home);
+    let gave_no_pin = "the prompt gave no PIN: 83886179 Operation cancelled <Pinentry>";
+    assert_eq!(log.matches(gave_no_pin).count(), 1, "{log}");
+}
+
+#[test]
+fn with_no_pinentry_program_run_says_so_once_and_a_locked_server_answers_423() {
+    let home = Home::new();
+    home.init(&[]);
+    let token = client_token_of(&home);
+    let server = run_locked(&home, Path::new("no-such-pinentry"));
+
+    for _ in 0..2 {
+        let (status, body) = every_entry(&server, &token);
+        assert_eq!(status, 423);
+        assert!(body.contains(r#""error":"locked""#), "{body}");
+    }
+
+    let log = log_of(&home);
+    let no_program = "no pinentry program no-such-pinentry, so a locked server asks for no PIN";
+    assert_eq!(log.matches(no_program).count(), 1, "{log}");
+    assert!(
+        log.contains("the server starts locked, and `kessl unlock` unlocks it"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_client_that_gives_up_takes_the_pinentry_program_away() {
+    let home = Home::new();
+    home.init(&[]);
+    let token = client_token_of(&home);
+    let pinentry = FakePinentry::new();
+    let server = run_locked(&home, &pinentry.program());
+
+    let gave_up = ureq::get(format!("http://{}/v1/entries", server.address))
+        .header("Authorization", format!("Bearer {token}"))
+        .config()
+        .timeout_global(Some(Duration::from_millis(500)))
+        .build()
+        .call();
+    assert!(
+        matches!(gave_up, Err(ureq::Error::Timeout(_))),
+        "{gave_up:?}"
+    );
+
+    pinentry.has_run(1);
+    let program = Path::new("/proc").join(&pinentry.runs()[0]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while program.exists() {
+        assert!(Instant::now() < deadline, "the pinentry program still runs");
+        sleep(Duration::from_millis(20));
+    }
+
+    pinentry.answers(2, &format!("D {PIN}\nOK\n"));
+    let entries = every_entry(&server, &token);
+
+    assert_eq!(entries, (200, "[]".to_owned()));
+    assert_eq!(pinentry.runs().len(), 2, "the next request asks at once");
 }
