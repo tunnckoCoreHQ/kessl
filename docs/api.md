@@ -48,15 +48,15 @@ The function `service_key_access` names the requests of a service key by method 
 ### Entries
 
 - An entry without its secret is `{"id", "site", "name", "kind", "created", "updated"}`. An entry with its secret is `{"id", "site", "name", "created", "updated", "secret"}`, and the `secret` has the `kind` and the fields of that kind. The page [architecture.md](architecture.md) lists the kinds. The times are seconds since the Unix epoch.
-- `POST /v1/entries` sets the id and the two times. The id is 32 lowercase hex characters. A passkey gets the lowercase hex of its credential id as its id. The `credential` of a passkey must be a `soft-fido2-ctap` credential of the `site` in the body, or the request gets `400` with `invalid_secret`.
+- `POST /v1/entries` sets the id and the two times. The id is 32 lowercase hex characters. A passkey gets the lowercase hex of its credential id as its id. The `credential` of a passkey must be a `soft-fido2-ctap` credential of the `site` in the body, or the request gets `400` with `invalid_secret`. A passkey that the vault holds already gets `409` with `exists`.
 - `GET /v1/entries/{site}/{id}` gives the secret of every kind but one. For a passkey the secret is `{"kind": "passkey"}`, without the `credential`, because the credential holds the private key.
-- `PUT /v1/entries/{site}/{id}` replaces the name and the secret and sets `updated`. It keeps the id, the site, and `created`. A passkey in the body must be a credential of this site and this id, or the request gets `400` with `invalid_secret`. An entry that the vault does not hold gets `404`.
+- `PUT /v1/entries/{site}/{id}` replaces the name and the secret and sets `updated`. It keeps the id, the site, and `created`. A passkey in the body must be a credential of this site and this id, or the request gets `400` with `invalid_secret`. An entry that the vault does not hold gets `404`. When another server changes the entry at the same moment, the server reads the entry again and replaces it then.
 - `DELETE` of an entry that the vault does not hold gets `404`.
 - An id that is not lowercase hex gets `400` with `invalid_id`.
 
 ### Codes and derived keys
 
-- `POST .../code` on a `hotp` entry gives the code of the stored counter, then stores the counter plus one. On an entry of another kind it gets `400` with `wrong_kind`. A key that is not base32, a code length outside 6 to 8 digits, or a period of zero gets `400` with `invalid_secret`.
+- `POST .../code` on a `hotp` entry gives the code of the stored counter, then stores the counter plus one. Two servers on one storage never give the code of one counter: the server that loses the write reads the counter again. On an entry of another kind it gets `400` with `wrong_kind`. A key that is not base32, a code length outside 6 to 8 digits, or a period of zero gets `400` with `invalid_secret`.
 - `POST .../derive` gives `length` bytes as lowercase hex. A length above 8160 gets `400` with `invalid_length`. An entry of another kind gets `400` with `wrong_kind`.
 
 ### The generator
@@ -141,6 +141,8 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 | `404` | `not_found` | The vault holds no such entry, the storage holds no such service key, or the API has no such route |
 | `405` | `method_not_allowed` | The route does not take this method |
 | `409` | `name_taken` | A service key already has this name |
+| `409` | `exists` | The vault already holds an entry with this id |
+| `409` | `changed` | Another writer changed the entry during the request |
 | `423` | `locked` | The server is locked, and no prompt unlocked it |
 | `500` | `unlock_failed` | The key protection failed, or the vault did not open |
 | `500` | `internal` | Every other error of the vault: the storage, the encryption, or a file that is not valid |
@@ -155,3 +157,4 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 - 2026-12-20: Added the idle lock: every request looks first if the idle time is over, and the status gives `locks_at`.
 - 2026-12-20: A locked server asks its owner for the PIN before it answers `423` to a request for an entry.
 - 2026-12-20: Added the service keys: the three routes for the owner, what a request with a service key gets while the server is locked, and the code `name_taken`.
+- 2026-12-20: Added the codes `exists` and `changed`: the vault writes an entry only when the stored file is still the one that it read.

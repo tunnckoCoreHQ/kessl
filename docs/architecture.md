@@ -81,6 +81,15 @@ A recipient is the public text of a key pair, which `KeyPair::recipient` gives. 
 
 `Vault::open` with a key pair that has no slot gives `Error::NoSlot`.
 
+### Two writers
+
+Two servers can write to one storage, and a command can write beside a server that runs. So the vault writes a file only when the storage still holds the file that it read. The function `write` in `crates/kessl-vault/src/vault.rs` puts a new file with `PutMode::Create` and a changed file with `PutMode::Update` of `object_store`, which names the file that the writer read by its tag and its version.
+
+- An entry that `Vault::get` or a list gave keeps the name of its file. `Vault::put` of that entry gives `Error::Changed` when another writer changed the file since. The caller reads the entry again and repeats its change. `Vault::code` does this for the counter of a `hotp` entry, so two servers never give the code of one counter. The handler `replace_entry` does it for a replacement.
+- `Vault::put` of a new entry gives `Error::Exists` when the path already holds a file. When the list of recipients changes during a write, `Vault::put` writes the file again for the new list, and a file that another writer changed before that second write counts as written.
+- `Vault::add_recipient` writes `meta.age` and every file this way too, and it reads again a file that a server changed at the same moment. So a server can change an entry during the command.
+- A storage must take both kinds of put, and it must give a tag or a version for each file. The storage of the memory and a storage with the S3 API do. `object_store` has no `PutMode::Update` for a local folder, so `Folder` in `crates/kessl-vault/src/storage.rs` gives it on Unix: each write takes a lock of the operating system on the folder, compares the tag of the stored file, and then writes. The lock holds between two processes on one folder. The tag of a local file is its inode, its time, and its size, so `Folder` gives each file that takes the place of another a later time: one microsecond later, or one second later on a file system that keeps whole seconds.
+
 The storage code in `crates/kessl-vault/src/vault.rs` knows no kind: `Vault<S>` takes any secret that turns to and from JSON. The kinds are the variants of `Secret` in `crates/kessl-vault/src/secret.rs`.
 
 ### The file of a service key
@@ -351,3 +360,4 @@ New server:     kessl-server run           → Vault::open with its own server k
 - 2026-12-20: Added the prompt: a locked server asks its owner for the PIN when a request needs an entry, the binary runs a pinentry program, and the bridge sends keepalive packets while its call to the server runs.
 - 2026-12-20: Every program takes its settings from a flag, a variable, the config file, or a default, through the crate `kessl-settings`. The settings moved to `settings.md`.
 - 2026-12-20: Added the service keys: the file of each one beside the vault, the flow of a request with a service key, and the bearer of a request.
+- 2026-12-20: Added the write that knows about another writer: `Error::Changed`, `Error::Exists`, and the lock of a local folder.

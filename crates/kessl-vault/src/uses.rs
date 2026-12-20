@@ -10,35 +10,41 @@ const MAX_DERIVED_KEY_LENGTH: usize = 255 * 32;
 
 impl Vault<Secret> {
     /// The current code of a `totp` entry, or the next code of a `hotp` entry.
-    /// A `hotp` entry gets its new counter stored. `now` is the seconds since
-    /// the Unix epoch.
+    /// A `hotp` entry gets its new counter stored. When another server took a code of the
+    /// entry at the same moment, the vault reads the counter again, so no two requests get
+    /// the code of one counter. `now` is the seconds since the Unix epoch.
     pub async fn code(&self, site: &str, id: &str, now: u64) -> Result<String, Error> {
-        let mut entry = self.get(site, id).await?;
+        loop {
+            let mut entry = self.get(site, id).await?;
 
-        match &mut entry.secret {
-            Secret::Totp {
-                key,
-                digits,
-                period,
-                algorithm,
-            } => code_at(key, *digits, *algorithm, *period, now),
-            Secret::Hotp {
-                key,
-                digits,
-                counter,
-                algorithm,
-            } => {
-                // A TOTP code is the HOTP code of its time step. With a period
-                // of one second, the time step is the counter.
-                let code = code_at(key, *digits, *algorithm, 1, *counter)?;
+            let (key, digits, counter, algorithm) = match &mut entry.secret {
+                Secret::Totp {
+                    key,
+                    digits,
+                    period,
+                    algorithm,
+                } => return code_at(key, *digits, *algorithm, *period, now),
+                Secret::Hotp {
+                    key,
+                    digits,
+                    counter,
+                    algorithm,
+                } => (key, digits, counter, algorithm),
+                _ => return Err(Error::WrongKind),
+            };
 
-                *counter = counter.wrapping_add(1);
-                entry.updated = now;
-                self.put(&entry).await?;
+            // A TOTP code is the HOTP code of its time step. With a period of one second,
+            // the time step is the counter.
+            let code = code_at(key, *digits, *algorithm, 1, *counter)?;
 
-                Ok(code)
+            *counter = counter.wrapping_add(1);
+            entry.updated = now;
+            match self.put(&entry).await {
+                Err(Error::Changed) => continue,
+                stored => stored?,
             }
-            _ => Err(Error::WrongKind),
+
+            return Ok(code);
         }
     }
 

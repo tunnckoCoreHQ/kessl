@@ -81,14 +81,15 @@ async fn a_vault_that_is_opened_again_gets_the_entries_back() {
 }
 
 #[tokio::test]
-async fn a_put_with_the_id_of_an_entry_replaces_that_entry() {
+async fn a_put_of_an_entry_that_the_vault_gave_replaces_that_entry() {
     let folder = TempDir::new().unwrap();
 
     for storage in storages(&folder) {
         let vault = new_vault(&storage).await;
-        let mut entry = password("example.com", "alice");
-        vault.put(&entry).await.unwrap();
+        let new = password("example.com", "alice");
+        vault.put(&new).await.unwrap();
 
+        let mut entry = vault.get("example.com", &new.id).await.unwrap();
         entry.name = "alice at work".to_owned();
         entry.updated = NOW + 60;
         vault.put(&entry).await.unwrap();
