@@ -29,7 +29,13 @@ nix run github:tunnckoCoreHQ/kessl -- --help
 
 ## From source
 
-The file `rust-toolchain.toml` picks the toolchain, so rustup is enough. The binary is `target/release/kessl`.
+kessl is not on crates.io. Cargo installs it from the Git repo, where it builds the branch `master`, the code of the nightly, and puts `kessl` in `~/.cargo/bin`. It needs a stable Rust toolchain. This command turns on the server with passkeys and the bridge:
+
+```sh
+cargo install --locked --git https://github.com/tunnckoCoreHQ/kessl kessl-cli --features server,passkey,bridge
+```
+
+In a clone, the file `rust-toolchain.toml` picks the toolchain, so rustup is enough. The binary is `target/release/kessl`.
 
 ```sh
 cargo build --release -p kessl-cli                                                     # the CLI alone
