@@ -75,7 +75,7 @@ impl Environment {
     }
 }
 
-// @lat: [[architecture#The server on a machine#Settings and folders]]
+// @lat: [[settings#Folders on a Linux machine]]
 /// The settings of one program on a Linux machine.
 pub struct Machine {
     program: Program,

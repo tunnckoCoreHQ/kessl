@@ -8,6 +8,6 @@ On a Linux machine every vault has a PIN: the commands `kessl server init` and `
 
 The host decides if a vault has a PIN, and the server library still makes and opens a server key with none. A server on Cloudflare Workers later protects the server key with a secret of the Worker alone, because no person is there to give a PIN.
 
-A PIN is any text of 4 characters or more, because the owner types it often. It can be this short because the sealed file on another machine gives no way to guess the PIN. On the machine itself, whoever runs as the owner can unseal the file and guess a short PIN, so a longer PIN protects better there.
+A PIN is any text of 4 characters or more, because the user types it often. It can be this short because the sealed file on another machine gives no way to guess the PIN. On the machine itself, whoever runs under the account of the user can unseal the file and guess a short PIN, so a longer PIN protects better there.
 
-We added no new key above the server key: the PIN changes how the server key is kept, so no entry file changes. The recovery key has no PIN, because the owner keeps it offline.
+We added no new key above the server key: the PIN changes how the server key is kept, so no entry file changes. The recovery key has no PIN, because the user keeps it offline.

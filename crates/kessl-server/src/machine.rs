@@ -42,7 +42,7 @@ impl Clock for SystemClock {
     }
 }
 
-// @lat: [[architecture#The server on a machine#The socket of the vault]]
+// @lat: [[server#On a Linux machine]]
 /// Listens on the socket of a vault, in a folder that only the user of the server can open.
 ///
 /// The second value is the lock of the socket, in the file beside it that ends in `.lock`. One

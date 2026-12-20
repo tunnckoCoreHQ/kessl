@@ -222,7 +222,7 @@ async fn lock_if_idle(State(server): State<Server>, request: Request, next: Next
     next.run(request).await
 }
 
-// @lat: [[architecture#Key abstractions#The bearer of a request]]
+// @lat: [[server#The bearer of a request]]
 /// Lets a request through when it sent a client token or a service key that is good for it: a
 /// client with the access `full` for every request, a client with the access `sign` for the
 /// requests in `SIGN_REQUESTS`, and a service key for the requests that `service_key_access`

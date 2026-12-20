@@ -14,7 +14,7 @@ use ureq::unversioned::transport::{
 };
 use ureq::{Agent, Error};
 
-// @lat: [[architecture#Contracts#A client and the address of a server]]
+// @lat: [[clients#The address of a server]]
 /// An agent that sends every request over one socket, whatever host the URL names.
 pub(crate) fn agent(config: Config, socket: PathBuf) -> Agent {
     Agent::with_parts(config, SocketConnector(socket), NoResolver)

@@ -319,7 +319,7 @@ fn is_login_with_presence(request: &[u8]) -> bool {
     })
 }
 
-// @lat: [[architecture#Contracts#What a browser sees]]
+// @lat: [[passkeys#What a browser sees]]
 /// What a browser sees of the security key.
 fn config() -> AuthenticatorConfig {
     let options = AuthenticatorOptions {
@@ -341,7 +341,7 @@ fn config() -> AuthenticatorConfig {
     config
 }
 
-// @lat: [[architecture#Key abstractions#The security key]]
+// @lat: [[server#Locked and unlocked]]
 /// The security key that a browser sees, between two requests.
 ///
 /// It holds what must outlive one request: the key agreement of `hmac-secret`, and the passkeys

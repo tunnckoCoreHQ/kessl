@@ -6,6 +6,6 @@ A security key normally asks for a security key PIN or a touch on each login. Wh
 
 Two requests get no answer at all. See [[0007-a-security-key-that-nobody-touched-says-nothing|ADR-0007]].
 
-A new service key asks the owner for the PIN, also while the server is unlocked. See [[0024-every-new-service-key-needs-the-pin-of-the-owner|ADR-0024]].
+A new service key asks the user for the PIN, also while the server is unlocked. See [[0024-every-new-service-key-needs-the-pin-of-the-user|ADR-0024]].
 
 The consent of one unlock ends after idle time. See [[0009-an-unlocked-server-locks-itself-after-idle-time|ADR-0009]].

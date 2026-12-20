@@ -3,7 +3,7 @@
 use kessl_core::vault::{Entry, Error, Secret, Vault};
 use kessl_fido::passkey::{self, Answer, Passkey, SecurityKey};
 
-// @lat: [[architecture#Key abstractions#The session of a CTAP request]]
+// @lat: [[passkeys#One CTAP request]]
 /// Answers one CTAP request with the answer of the security key, and stores what the request
 /// changed.
 ///
