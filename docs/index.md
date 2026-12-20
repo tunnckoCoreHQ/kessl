@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # Documentation Index
-
-> Last updated: 2026-12-20
 
 This folder holds the documentation of kessl for agents and people. Start with `overview.md`, then pick the page that fits the task.
 
@@ -30,12 +24,3 @@ This folder holds the documentation of kessl for agents and people. Start with `
 | [workers.md](workers.md) | How someone deploys the server and its vault to his own Cloudflare account |
 | [adr/](adr/) | The decisions, one file each |
 | [GLOSSARY.md](../GLOSSARY.md) | The terms |
-
-## Changes Log
-
-- 2026-12-20: First version.
-- 2026-12-20: Added `cli.md`.
-- 2026-12-20: Added `webassembly.md`.
-- 2026-12-20: `development.md` covers the changesets and the releases.
-- 2026-12-20: Added `workers.md`.
-- 2026-12-20: Added `settings.md`.

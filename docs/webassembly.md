@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # WebAssembly
-
-> Last updated: 2026-12-20
 
 This page says which crates compile for the target `wasm32-unknown-unknown` today, and which do not yet. The reason is a server on Cloudflare Workers, where only the storage, the key protection, the clock, and the startup change. This page is not a design of that server. The rule is that no crate blocks it.
 
@@ -48,11 +42,3 @@ A storage of a server on this target must take a put with `PutMode::Create` and 
 
 - **Signed requests to the S3 API.** `object_store` signs each request with a `CryptoProvider`. The two that it has are `aws-lc-rs` and `ring`, and neither is on for this target. Without one, `object_store` gives the error `NotSupported` when it signs. A server on this target must give a `CryptoProvider` to the S3 builder of `object_store`, and `storage_from_url` has no argument for it.
 - **The crates `kessl-bridge`, `kessl-client`, and `kessl-cli`.** They run on the machine of a person, and nothing checks them on this target.
-
-## Changes Log
-
-- 2026-12-20: First version.
-- 2026-12-20: The library of `kessl-server` compiles for this target.
-- 2026-12-20: The crate `kessl-settings` compiles for this target.
-- 2026-12-20: Added what a storage must give for the write that knows about another writer.
-- 2026-12-20: Added the crate `kessl-client` to the crates that nothing checks on this target.

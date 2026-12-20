@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # API
-
-> Last updated: 2026-12-20
 
 The server has one HTTP API with JSON bodies, under `/v1`. Every client uses it, the bridge uses one route of it, and an agent with a service key uses the routes for entries. The router and every handler are in `crates/kessl-server/src/api.rs`.
 
@@ -156,16 +150,3 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 | `423` | `locked` | The server is locked, and no prompt unlocked it |
 | `500` | `unlock_failed` | The key protection failed, or the vault did not open |
 | `500` | `internal` | Every other error of the vault: the storage, the encryption, or a file that is not valid |
-
-## Changes Log
-
-- 2026-12-20: First version, from `crates/kessl-server/src/api.rs`. It takes the HTTP API from `architecture.md`.
-- 2026-12-20: `POST /v1/unlock` takes the PIN, with the codes `pin_needed` and `wrong_pin`.
-- 2026-12-20: `POST /v1/ctap` answers `202` with no body when the security key stays silent.
-- 2026-12-20: The message of `bad_request` quotes no value of the body.
-- 2026-12-20: A server has two tokens. The bridge token is good for `POST /v1/ctap` and `GET /v1/status` only.
-- 2026-12-20: Added the idle lock: every request looks first if the idle time is over, and the status gives `locks_at`.
-- 2026-12-20: A locked server asks its owner for the PIN before it answers `423` to a request for an entry.
-- 2026-12-20: Added the service keys: the three routes for the owner, what a request with a service key gets while the server is locked, and the code `name_taken`.
-- 2026-12-20: Added the codes `exists` and `changed`: the vault writes an entry only when the stored file is still the one that it read.
-- 2026-12-20: The server answers on the socket of its vault, and on a TCP address only with `--listen`.

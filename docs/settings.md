@@ -1,10 +1,4 @@
----
-updated: 2026-12-20
----
-
 # Settings
-
-> Last updated: 2026-12-20
 
 This page gives every setting of `kessl-server`, `kessl-bridge`, and `kessl`: its names, the places that give its value, and the order of those places. The crate `crates/kessl-settings` owns the names and the order, and the three binaries take their settings through it.
 
@@ -97,9 +91,3 @@ kessl         server             http://127.0.0.1:7400              the flag --s
 `Setting`, `Setting::first_given`, `ConfigFile`, and `Value` read no file and no variable of a process, and they compile for `wasm32-unknown-unknown`. A host with no flags and no config file gives `None` for both, and its own lookup of a variable. So a server on Cloudflare Workers takes `KESSL_STORE` from the variables of the Worker with `Setting::Store.first_given(None, lookup, None)`.
 
 `Machine` and `Environment` in `crates/kessl-settings/src/machine.rs` are the host of the three binaries on a Linux machine: the variables of the process, the XDG folders, the config file, and the defaults. That module builds only for Unix.
-
-## Changes Log
-
-- 2026-12-20: First version.
-- 2026-12-20: Added the service key to the secrets.
-- 2026-12-20: `listen` has no default, and the default of `server` is the socket of the vault.
