@@ -41,7 +41,7 @@ So the server answers those requests one at a time. A lock drops the vault and t
 
 The passkey logic is in `kessl-fido`, under the AGPL 3.0, so the server links it only with its cargo feature `passkey`. See [[0026-only-the-code-on-soft-fido2-is-under-the-agpl]].
 
-Without the feature, the server answers `POST /v1/ctap` with `501` and `no_passkeys`, and it asks for no PIN first. It refuses an entry of the kind `passkey` the same way, because it cannot read the credential to check its site and its id.
+Without the feature, the server answers `POST /v1/ctap` with `501` and `no_passkeys`, and it asks for no PIN first. It refuses an entry of the kind `passkey` the same way, because it cannot read the credential to check its site and its id. Both answers come from [[crates/kessl-server/src/passkey.rs]], so the router and the handlers are the same with and without the feature.
 
 ## The prompt
 

@@ -126,24 +126,6 @@ pub struct ShownEntry {
     pub secret: ShownSecret,
 }
 
-impl ShownEntry {
-    pub fn of(entry: Entry) -> Self {
-        let secret = match entry.secret {
-            Secret::Passkey { .. } => ShownSecret::Passkey(OnlyKind::Passkey),
-            secret => ShownSecret::Secret(secret),
-        };
-
-        Self {
-            id: entry.id,
-            site: entry.site,
-            name: entry.name,
-            created: entry.created,
-            updated: entry.updated,
-            secret,
-        }
-    }
-}
-
 /// The secret of an entry as the server shows it: every kind with all its fields, but a passkey
 /// with its kind alone, because the server never gives a credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

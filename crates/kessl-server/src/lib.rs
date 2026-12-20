@@ -12,12 +12,11 @@ mod clock;
 mod cloudflare;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod machine;
+mod passkey;
 #[cfg(not(target_arch = "wasm32"))]
 mod pinentry;
 mod prompt;
 mod server;
-#[cfg(feature = "passkey")]
-mod session;
 
 pub use clients::Clients;
 pub use clock::Clock;
