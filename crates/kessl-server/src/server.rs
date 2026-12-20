@@ -88,6 +88,16 @@ pub(crate) enum Bearer {
     },
 }
 
+/// The way that a request came to the server. Only the host knows it, from the listener that took
+/// the request, so the host gives it to [`Server::router`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// Over the socket of the vault. Only a process of the user of the server can open it.
+    Socket,
+    /// Over the network, such as a TCP address. Everyone who reaches the address can send it.
+    Network,
+}
+
 /// The server is locked: it holds no server key in memory.
 pub(crate) struct Locked;
 
@@ -279,9 +289,10 @@ impl Server {
         }
     }
 
-    /// The router of the HTTP API.
-    pub fn router(&self) -> Router {
-        crate::api::router(self.clone())
+    /// The router of the HTTP API for one listener of the host. Every request of that listener
+    /// comes the same way, and each handler can read that way as `Extension<Via>`.
+    pub fn router(&self, via: Via) -> Router {
+        crate::api::router(self.clone(), via)
     }
 
     /// Unseals the server key and opens the vault with it. An unlocked server stays as it is.

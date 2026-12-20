@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use kessl_server::{Clock, KeyProtection, Server, Tokens};
+use kessl_server::{Clock, KeyProtection, Server, Tokens, Via};
 use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::json;
 use subtle::ConstantTimeEq;
@@ -133,11 +133,11 @@ impl VaultServer {
 
         let server = self.server()?;
         match server.unlock(None).await {
-            Ok(()) => *kept = Some(server.router()),
+            Ok(()) => *kept = Some(server.router(Via::Network)),
             Err(error) => console_error!("kessl: the server starts locked: {error}"),
         }
 
-        Ok(server.router())
+        Ok(server.router(Via::Network))
     }
 
     /// A locked server from the bindings of the Worker.

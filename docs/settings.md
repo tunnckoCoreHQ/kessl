@@ -26,10 +26,10 @@ The function `Setting::first_given` in `crates/kessl-settings/src/setting.rs` ho
 | `vault` | `--vault` | `KESSL_VAULT` | All three | `default`. Before that, the client alone takes the first line of the nearest file `.kessl` from the current folder upward. |
 | `dir` | `--dir` | `KESSL_DIR` | All three | `$XDG_CONFIG_HOME/kessl/<vault>`, or `$HOME/.config/kessl/<vault>` |
 | `store` | `--store` | `KESSL_STORE` | `kessl-server` | `file://$XDG_DATA_HOME/kessl/<vault>`, or `file://$HOME/.local/share/kessl/<vault>` |
-| `listen` | `--listen` | `KESSL_LISTEN` | `kessl-server` | `127.0.0.1:7377` |
+| `listen` | `--listen` | `KESSL_LISTEN` | `kessl-server` | None: the server listens only on the socket of the vault. A value adds a TCP address, which has no TLS yet. |
 | `lock-after` | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server`, and only its command `run` has the flag | `10m` |
 | `pinentry` | `--pinentry` | `KESSL_PINENTRY` | `kessl-server`, and only its command `run` has the flag | `pinentry`: a path, or a name in a folder of `PATH` |
-| `server` | `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The address in the file `server.address` of the folder of the vault, then `http://127.0.0.1:7377` |
+| `server` | `--server` | `KESSL_SERVER` | `kessl-bridge`, `kessl` | The socket of the vault, `$XDG_RUNTIME_DIR/kessl/<vault>.sock`. A value is a TCP address as a URL, which has no TLS yet. |
 | `client-token-file` | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | `client.token` in the folder of the vault |
 | `bridge-token-file` | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl-bridge` | `bridge.token` in the folder of the vault |
 
@@ -38,6 +38,7 @@ The enum `Setting` in `crates/kessl-settings/src/setting.rs` is this table: the 
 - The value of a setting is text. Each program reads the text as what it needs with `Value::parse`, and an error names the place that gave the text.
 - `vault` and `dir` find the config file, so the config file cannot give them.
 - The value of `server` loses a `/` at its end, because the bridge and the client add a path to it.
+- The function `Machine::socket` gives the socket of the vault, for the server and for the default of `server`. Without `XDG_RUNTIME_DIR`, or with an empty one, it gives `Error::NoRuntimeDir`, and `server` has no default. With no value, `listen` gives `Error::OnlySocket`, which the server reads as "the socket alone". See [ADR-0014](adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
 - A variable of kessl or of a home folder that is no UTF-8 text stops the program.
 - A flag that says what one command does is no setting: `--json`, and the flags of `add`, `set`, `gen`, and `derive`.
 
@@ -101,3 +102,4 @@ kessl         server             http://127.0.0.1:7400              the flag --s
 
 - 2026-12-20: First version.
 - 2026-12-20: Added the service key to the secrets.
+- 2026-12-20: `listen` has no default, and the default of `server` is the socket of the vault.

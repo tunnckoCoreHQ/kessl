@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kessl_client::Address;
 use soft_fido2_transport::ctaphid::ErrorCode;
 use soft_fido2_transport::{
     Cmd, CommandHandler, CtapHidHandler, Error, Message, Packet, Result, UhidDevice,
@@ -79,6 +80,7 @@ pub fn make_device(vault: &str) -> Result<UhidDevice> {
 
 /// The server as the bridge holds it: its address and the bridge token.
 pub struct Server {
+    address: Address,
     config: ureq::config::Config,
     url: String,
     authorization: String,
@@ -98,7 +100,7 @@ struct Call {
 
 impl Server {
     /// A call that takes longer than `timeout` counts as no answer.
-    pub fn new(address: &str, bridge_token: &str, timeout: Duration) -> Self {
+    pub fn new(address: &Address, bridge_token: &str, timeout: Duration) -> Self {
         // Without `proxy(None)`, `ureq` takes a proxy from the environment, and that proxy gets
         // the bridge token and every CTAP request in plain text.
         let config = ureq::Agent::config_builder()
@@ -107,15 +109,16 @@ impl Server {
             .build();
 
         Self {
+            address: address.clone(),
             config,
-            url: format!("{address}/v1/ctap"),
+            url: address.url("/v1/ctap"),
             authorization: format!("Bearer {bridge_token}"),
         }
     }
 
     /// Starts the call for one CTAP request.
     fn call(&self, request: &[u8]) -> Call {
-        let agent = ureq::Agent::new_with_config(self.config.clone());
+        let agent = self.address.agent(self.config.clone());
         let (give, answer) = mpsc::channel();
 
         let sender = agent.clone();

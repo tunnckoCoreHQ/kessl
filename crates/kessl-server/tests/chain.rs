@@ -2,8 +2,8 @@
 //! the bridge on a device in memory, with the CTAPHID packets that Chromium 159.0.8154.107 sends.
 
 use std::fs::{self, Permissions};
-use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::LazyLock;
@@ -14,6 +14,7 @@ use std::{env, iter};
 
 use aws_lc_rs::{digest, signature as independent};
 use kessl_bridge::Device;
+use kessl_client::Address;
 use soft_fido2_crypto::ecdh::KeyPair;
 use soft_fido2_crypto::pin_protocol::v2;
 use soft_fido2_ctap::cbor::{self, Value};
@@ -145,10 +146,16 @@ fn command(name: &str, folder: &Path) -> Command {
         .arg(folder.join("config"))
         .arg("--store")
         .arg(format!("file://{}", folder.join("data").display()))
+        .env("XDG_RUNTIME_DIR", folder.join("runtime"))
         .env("PATH", env::join_paths(folders).unwrap())
         .env("KESSL_PIN", "1234");
 
     command
+}
+
+/// The socket of the vault in this folder.
+fn socket_of(folder: &Path) -> PathBuf {
+    folder.join("runtime/kessl/default.sock")
 }
 
 /// Makes the vault in this folder, and returns its bridge token.
@@ -163,31 +170,18 @@ fn init(folder: &Path) -> String {
     fs::read_to_string(folder.join("config/bridge.token")).unwrap()
 }
 
-/// Starts the server of the vault in this folder on an address, and waits until it listens.
-fn run(folder: &Path, address: &str) -> Running {
-    let process = command("run", folder)
-        .args(["--listen", address])
-        .spawn()
-        .unwrap();
+/// Starts the server of the vault in this folder, and waits until it listens on its socket.
+fn run(folder: &Path) -> Running {
+    let process = command("run", folder).spawn().unwrap();
     let running = Running { process };
 
     let deadline = Instant::now() + WAIT;
-    while TcpStream::connect(address).is_err() {
+    while UnixStream::connect(socket_of(folder)).is_err() {
         assert!(Instant::now() < deadline, "the server does not listen");
         sleep(Duration::from_millis(50));
     }
 
     running
-}
-
-fn free_address() -> String {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-
-    format!("127.0.0.1:{port}")
 }
 
 /// The device as the bridge holds it. The other side is a [`Chromium`].
@@ -388,8 +382,8 @@ struct Chromium {
 }
 
 impl Chromium {
-    /// Starts the bridge on a device in memory against the server on this address.
-    fn on_a_bridge(address: &str, bridge_token: &str) -> Self {
+    /// Starts the bridge on a device in memory against the server on this socket.
+    fn on_a_bridge(socket: PathBuf, bridge_token: &str) -> Self {
         let (to_bridge, from_browser) = mpsc::channel();
         let (to_browser, from_bridge) = mpsc::channel();
         let device = DeviceInMemory {
@@ -397,7 +391,7 @@ impl Chromium {
             to_browser,
         };
         let server = kessl_bridge::Server::new(
-            &format!("http://{address}"),
+            &Address::Socket(socket),
             bridge_token.trim(),
             SERVER_TIMEOUT,
         );
@@ -508,9 +502,8 @@ impl Chromium {
 fn a_passkey_made_through_the_bridge_logs_in_with_the_same_prf_output_after_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let bridge_token = init(folder.path());
-    let address = free_address();
-    let server = run(folder.path(), &address);
-    let chromium = Chromium::on_a_bridge(&address, &bridge_token);
+    let server = run(folder.path());
+    let chromium = Chromium::on_a_bridge(socket_of(folder.path()), &bridge_token);
 
     let channel = chromium.open_channel();
     let info = data_of(&chromium.ctap(channel, GET_INFO, None));
@@ -533,7 +526,7 @@ fn a_passkey_made_through_the_bridge_logs_in_with_the_same_prf_output_after_a_re
     assert_eq!(prf_output.len(), 32);
 
     drop(server);
-    let _restarted = run(folder.path(), &address);
+    let _restarted = run(folder.path());
     let (again, prf_output_again) = chromium.log_in(channel);
     assert_eq!(again.id, passkey.id);
     assert!(passkey.signed(&again.auth_data, &again.signature));
@@ -544,9 +537,8 @@ fn a_passkey_made_through_the_bridge_logs_in_with_the_same_prf_output_after_a_re
 fn a_login_for_a_site_with_no_passkey_gets_keepalive_packets_until_chromium_cancels() {
     let folder = tempfile::tempdir().unwrap();
     let bridge_token = init(folder.path());
-    let address = free_address();
-    let _server = run(folder.path(), &address);
-    let chromium = Chromium::on_a_bridge(&address, &bridge_token);
+    let _server = run(folder.path());
+    let chromium = Chromium::on_a_bridge(socket_of(folder.path()), &bridge_token);
 
     let channel = chromium.open_channel();
     let login = map([

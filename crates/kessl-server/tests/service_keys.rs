@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Answer, Clock, KeyProtection, Prompt, Server, Tokens};
+use kessl_server::{Answer, Clock, KeyProtection, Prompt, Server, Tokens, Via};
 use kessl_vault::{KeyPair, Storage};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -110,7 +110,7 @@ impl Machine {
         server.unlock(None).await.unwrap();
 
         Client {
-            router: server.router(),
+            router: server.router(Via::Socket),
             bearer: self.tokens.client.clone(),
         }
     }
@@ -123,7 +123,7 @@ impl Machine {
         assert!(server.is_locked().await);
 
         Client {
-            router: server.router(),
+            router: server.router(Via::Socket),
             bearer: self.tokens.client.clone(),
         }
     }
@@ -566,7 +566,7 @@ async fn a_use_with_a_service_key_does_not_start_the_idle_time_again() {
     );
     server.unlock(Some("1234")).await.unwrap();
     let owner = Client {
-        router: server.router(),
+        router: server.router(Via::Socket),
         bearer: made.tokens.client,
     };
     let of_note = owner.add_entry("todo", note("a note")).await;
@@ -624,7 +624,7 @@ async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server(
     );
     server.unlock(Some("1234")).await.unwrap();
     let owner = Client {
-        router: server.router(),
+        router: server.router(Via::Socket),
         bearer: made.tokens.client,
     };
     let of_note = owner.add_entry("todo", note("a note")).await;

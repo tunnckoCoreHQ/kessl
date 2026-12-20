@@ -10,4 +10,4 @@ repository = "tunnckoCoreHQ/kessl"
 
 [packages]
 # Every crate takes its version from the workspace, so they are one group.
-fixed = [["cargo/kessl-bridge", "cargo/kessl-cli", "cargo/kessl-server", "cargo/kessl-settings", "cargo/kessl-vault", "cargo/kessl-worker"]]
+fixed = [["cargo/kessl-bridge", "cargo/kessl-client", "cargo/kessl-cli", "cargo/kessl-server", "cargo/kessl-settings", "cargo/kessl-vault", "cargo/kessl-worker"]]

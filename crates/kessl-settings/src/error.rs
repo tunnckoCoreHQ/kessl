@@ -23,4 +23,12 @@ pub enum Error {
     /// The machine names no home folder, so a default folder has no place.
     #[error("HOME is not set")]
     NoHome,
+
+    /// The machine names no runtime folder, so the socket of the vault has no place.
+    #[error("XDG_RUNTIME_DIR is not set, so the socket of the vault has no folder")]
+    NoRuntimeDir,
+
+    /// The setting `listen` has no value, which is no error for the server.
+    #[error("no TCP address: the server listens only on the socket of the vault")]
+    OnlySocket,
 }

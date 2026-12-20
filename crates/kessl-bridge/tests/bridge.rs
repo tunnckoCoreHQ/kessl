@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kessl_bridge::{Device, Server};
+use kessl_client::Address;
 use kessl_settings::{Program, Setting};
 use soft_fido2_transport::ctaphid::BROADCAST_CID;
 use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
@@ -206,14 +207,14 @@ struct Request {
 
 /// Starts a fake server that gives the same answer to every request. Returns its address and the
 /// requests that it got.
-fn fake_server(status: u16, answer: Vec<u8>) -> (String, Receiver<Request>) {
+fn fake_server(status: u16, answer: Vec<u8>) -> (Address, Receiver<Request>) {
     slow_fake_server(Duration::ZERO, status, answer)
 }
 
 /// Starts a fake server that works this long on every request before it gives its answer.
-fn slow_fake_server(work: Duration, status: u16, answer: Vec<u8>) -> (String, Receiver<Request>) {
+fn slow_fake_server(work: Duration, status: u16, answer: Vec<u8>) -> (Address, Receiver<Request>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", server.server_addr());
+    let address = Address::Url(format!("http://{}", server.server_addr()));
     let (got, requests) = mpsc::channel();
 
     thread::spawn(move || {
@@ -246,9 +247,9 @@ fn slow_fake_server(work: Duration, status: u16, answer: Vec<u8>) -> (String, Re
 
 /// Starts a server that reads one request and gives no answer. The receiver gets a value when the
 /// bridge closes the connection of that request.
-fn server_that_never_answers() -> (String, Receiver<()>) {
+fn server_that_never_answers() -> (Address, Receiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
+    let address = Address::Url(format!("http://{}", listener.local_addr().unwrap()));
     let (closed, when_closed) = mpsc::channel();
 
     thread::spawn(move || {
@@ -488,7 +489,7 @@ fn two_channels_are_silent_at_once_and_each_ends_with_its_own_cancel() {
 #[test]
 fn a_server_that_is_down_gives_the_one_byte_0x7f() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
+    let address = Address::Url(format!("http://{}", listener.local_addr().unwrap()));
     drop(listener);
     let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, SERVER_TIMEOUT));
 
@@ -502,7 +503,7 @@ fn a_server_that_is_down_gives_the_one_byte_0x7f() {
 #[test]
 fn a_server_that_does_not_answer_gives_the_one_byte_0x7f() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
+    let address = Address::Url(format!("http://{}", listener.local_addr().unwrap()));
     let timeout = Duration::from_millis(100);
     let browser = start_bridge(Server::new(&address, BRIDGE_TOKEN, timeout));
 
@@ -580,7 +581,9 @@ fn the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets() {
 /// The binary with a config home, and with no variable of a setting from the test run.
 fn binary(config_home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kessl-bridge"));
-    command.env("XDG_CONFIG_HOME", config_home);
+    command
+        .env("XDG_CONFIG_HOME", config_home)
+        .env("XDG_RUNTIME_DIR", "/run/user/1000");
     for setting in Setting::ALL {
         command.env_remove(setting.variable());
     }
@@ -727,10 +730,9 @@ fn the_device_is_named_kessl_for_the_default_vault_and_names_every_other_vault()
 }
 
 #[test]
-fn the_server_comes_from_the_flag_then_the_variable_then_the_config_file_then_the_address_file() {
-    let (config_home, folder) = config_home_with_work("address-file");
+fn the_server_comes_from_the_flag_then_the_variable_then_the_config_file_then_the_socket() {
+    let (config_home, folder) = config_home_with_work("socket-of-the-vault");
     let _ = fs::remove_file(folder.join("config.toml"));
-    fs::write(folder.join("server.address"), "http://127.0.0.1:7400\n").unwrap();
     let work = || {
         let mut command = binary(&config_home);
         command.args(["--vault", "work"]);
@@ -738,10 +740,10 @@ fn the_server_comes_from_the_flag_then_the_variable_then_the_config_file_then_th
         command
     };
 
-    let written = why_it_stops(&mut work());
+    let socket = why_it_stops(&mut work());
     assert!(
-        written.contains("the server is http://127.0.0.1:7400\n"),
-        "{written}"
+        socket.contains("the server is /run/user/1000/kessl/work.sock\n"),
+        "{socket}"
     );
 
     fs::write(
@@ -771,8 +773,36 @@ fn the_server_comes_from_the_flag_then_the_variable_then_the_config_file_then_th
 
     let default = why_it_stops(&mut binary(&config_home));
     assert!(
-        default.contains("the server is http://127.0.0.1:7377\n"),
+        default.contains("the server is /run/user/1000/kessl/default.sock\n"),
         "{default}"
+    );
+}
+
+#[test]
+fn the_binary_stops_when_its_user_has_no_runtime_folder_and_no_setting_gives_an_address() {
+    let (config_home, folder) = config_home_with_work("no-runtime-folder");
+    let _ = fs::remove_file(folder.join("config.toml"));
+
+    for runtime_folder in ["", "unset"] {
+        let mut bridge = binary(&config_home);
+        match runtime_folder {
+            "unset" => bridge.env_remove("XDG_RUNTIME_DIR"),
+            folder => bridge.env("XDG_RUNTIME_DIR", folder),
+        };
+        let reason = why_it_stops(&mut bridge);
+
+        assert!(reason.contains("XDG_RUNTIME_DIR is not set"), "{reason}");
+        assert!(!reason.contains("the server is"), "{reason}");
+    }
+
+    let flag = why_it_stops(
+        binary(&config_home)
+            .env_remove("XDG_RUNTIME_DIR")
+            .args(["--server", "http://127.0.0.1:9"]),
+    );
+    assert!(
+        flag.contains("the server is http://127.0.0.1:9\n"),
+        "{flag}"
     );
 }
 

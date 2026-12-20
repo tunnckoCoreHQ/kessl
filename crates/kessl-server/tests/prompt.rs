@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use kessl_server::{Answer, Clock, KeyProtection, Prompt, Server};
+use kessl_server::{Answer, Clock, KeyProtection, Prompt, Server, Via};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -201,11 +201,11 @@ impl Machine {
             prompt,
             clock,
             client: Client {
-                router: server.router(),
+                router: server.router(Via::Socket),
                 token: made.tokens.client,
             },
             bridge: Client {
-                router: server.router(),
+                router: server.router(Via::Socket),
                 token: made.tokens.bridge,
             },
         }

@@ -14,7 +14,7 @@ use serde_json::error::Category;
 use serde_json::{Value, json};
 
 use crate::passkey::Passkey;
-use crate::server::{Bearer, Error, Locked, Server, Unlocked};
+use crate::server::{Bearer, Error, Locked, Server, Unlocked, Via};
 use crate::session;
 
 const STATUS_ROUTE: &str = "/v1/status";
@@ -132,7 +132,7 @@ struct NewServiceKey {
     access: Access,
 }
 
-pub(crate) fn router(server: Server) -> Router {
+pub(crate) fn router(server: Server, via: Via) -> Router {
     let token = middleware::from_fn_with_state(server.clone(), require_token);
     let idle_lock = middleware::from_fn_with_state(server.clone(), lock_if_idle);
 
@@ -158,6 +158,8 @@ pub(crate) fn router(server: Server) -> Router {
         .method_not_allowed_fallback(no_such_method)
         .layer(token)
         .layer(idle_lock)
+        // The last layer runs first, so every other layer and every handler can read the way.
+        .layer(Extension(via))
         .with_state(server)
 }
 

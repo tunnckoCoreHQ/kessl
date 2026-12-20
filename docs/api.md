@@ -8,6 +8,16 @@ updated: 2026-12-20
 
 The server has one HTTP API with JSON bodies, under `/v1`. Every client uses it, the bridge uses one route of it, and an agent with a service key uses the routes for entries. The router and every handler are in `crates/kessl-server/src/api.rs`.
 
+## Where the server answers
+
+The server binary answers the API with plain HTTP on the Unix socket of its vault, `$XDG_RUNTIME_DIR/kessl/<vault name>.sock`. Only the user of the server can open that socket. With `--listen <address>`, the server answers on that TCP address too, and TCP has no TLS yet. The routes, the tokens, and the answers are the same on both. See [ADR-0014](adr/0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked.md).
+
+A request over the socket has a URL with any host, and the server ignores the host:
+
+```sh
+curl --unix-socket "$XDG_RUNTIME_DIR/kessl/default.sock" -H "Authorization: Bearer $token" http://localhost/v1/status
+```
+
 ## Authentication
 
 Every request has the header `Authorization: Bearer <token>`. A server has two tokens, and `kessl_server::init` makes both. The server binary keeps them in the files `client.token` and `bridge.token` of its folder. An agent sends a service key in the same header, in place of a token. The owner makes each service key through this API.
@@ -158,3 +168,4 @@ The message of `bad_request` quotes no value of the body, because a body can hol
 - 2026-12-20: A locked server asks its owner for the PIN before it answers `423` to a request for an entry.
 - 2026-12-20: Added the service keys: the three routes for the owner, what a request with a service key gets while the server is locked, and the code `name_taken`.
 - 2026-12-20: Added the codes `exists` and `changed`: the vault writes an entry only when the stored file is still the one that it read.
+- 2026-12-20: The server answers on the socket of its vault, and on a TCP address only with `--listen`.

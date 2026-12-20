@@ -1,13 +1,14 @@
 //! The startup of the server on a Linux machine: the settings, the storage, the key protection, the
-//! clock, the timer of the idle lock, and the prompt.
+//! clock, the timer of the idle lock, the prompt, and the listeners.
 
 mod pinentry;
 
 use std::error::Error;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::future::IntoFuture;
 use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::str::FromStr;
@@ -15,9 +16,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
-use kessl_server::{Clock, KeyProtection, Prompt, Server, Tokens};
+use kessl_server::{Clock, KeyProtection, Prompt, Server, Tokens, Via};
 use kessl_settings::{Environment, Machine, Program, Setting};
 use kessl_vault::{KeyPair, Storage, Vault};
+use tokio::net::{TcpListener, UnixListener};
 use zeroize::Zeroizing;
 
 use crate::pinentry::Pinentry;
@@ -25,7 +27,6 @@ use crate::pinentry::Pinentry;
 const SERVER_KEY_FILE: &str = "server.key";
 const CLIENT_TOKEN_FILE: &str = "client.token";
 const BRIDGE_TOKEN_FILE: &str = "bridge.token";
-const SERVER_ADDRESS_FILE: &str = "server.address";
 const CREDENTIAL_NAME: &str = "kessl-server-key";
 const PIN_VARIABLE: &str = "KESSL_PIN";
 /// How often the timer of this machine looks if the idle time of the server is over.
@@ -99,7 +100,7 @@ struct Flags {
     #[arg(long)]
     store: Option<String>,
 
-    /// The address to listen on [default: 127.0.0.1:7377]
+    /// A TCP address to listen on too, for a client on another machine. TCP has no TLS yet [default: only the socket $XDG_RUNTIME_DIR/kessl/<VAULT>.sock]
     #[arg(long)]
     listen: Option<String>,
 }
@@ -212,7 +213,12 @@ async fn run(
     let settings = flags.settings(of_run)?;
     let LockAfter(idle_time) = settings.get(Setting::LockAfter)?.parse()?;
     let pinentry = PathBuf::from(settings.get(Setting::Pinentry)?.text);
-    let listen: SocketAddr = settings.get(Setting::Listen)?.parse()?;
+    let listen: Option<SocketAddr> = match settings.get(Setting::Listen) {
+        Ok(address) => Some(address.parse()?),
+        Err(kessl_settings::Error::OnlySocket) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let socket = settings.socket()?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     let storage = open_storage(&settings)?;
 
@@ -260,15 +266,26 @@ async fn run(
         tokio::spawn(idle_timer(server.clone()));
     }
 
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    let address = listener.local_addr()?;
-    fs::write(dir.join(SERVER_ADDRESS_FILE), format!("http://{address}\n"))?;
-    eprintln!("kessl-server: listening on {address}");
-    axum::serve(listener, server.router())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    let (on_socket, _socket_lock) = listen_on_socket(&socket)?;
+    let on_tcp = match listen {
+        Some(address) => Some(listen_on_tcp(address).await?),
+        None => None,
+    };
+
+    let until_ctrl_c = || async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    let socket_serves =
+        axum::serve(on_socket, server.router(Via::Socket)).with_graceful_shutdown(until_ctrl_c());
+    match on_tcp {
+        None => socket_serves.await?,
+        Some(on_tcp) => {
+            let tcp_serves = axum::serve(on_tcp, server.router(Via::Network))
+                .with_graceful_shutdown(until_ctrl_c());
+            tokio::try_join!(socket_serves.into_future(), tcp_serves.into_future())?;
+        }
+    }
 
     Ok(())
 }
@@ -375,6 +392,56 @@ async fn idle_timer(server: Server) {
             eprintln!("kessl-server: the idle time is over, so the server is locked");
         }
     }
+}
+
+/// Listens on the socket of a vault, in a folder that only the user of the server can open.
+///
+/// The second value is the lock of the socket, in the file beside it that ends in `.lock`. One
+/// server of a vault holds it until its process ends. So a socket file with no holder of the lock
+/// is the one of a server that stopped, and the next server removes it.
+fn listen_on_socket(socket: &Path) -> Result<(UnixListener, File), Box<dyn Error>> {
+    let folder = socket.parent().expect("the socket is in a folder");
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    // Only the owner of a folder can set its mode. So this closes a folder that was open to other
+    // users, and it fails for a folder that another user made.
+    fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(socket.with_extension("lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(format!("another server listens on {}", socket.display()).into());
+        }
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+
+    match fs::remove_file(socket) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let listener = UnixListener::bind(socket)
+        .map_err(|error| format!("cannot listen on {}: {error}", socket.display()))?;
+    eprintln!("kessl-server: listening on {}", socket.display());
+
+    Ok((listener, lock))
+}
+
+async fn listen_on_tcp(address: SocketAddr) -> io::Result<TcpListener> {
+    let listener = TcpListener::bind(address).await?;
+    eprintln!(
+        "kessl-server: listening on {}, with no TLS",
+        listener.local_addr()?
+    );
+
+    Ok(listener)
 }
 
 /// The PIN in the variable `KESSL_PIN`. An empty variable counts as not set.

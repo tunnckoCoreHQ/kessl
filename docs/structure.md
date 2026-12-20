@@ -6,7 +6,7 @@ updated: 2026-12-20
 
 > Last updated: 2026-12-20
 
-The repo is one cargo workspace with six crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
+The repo is one cargo workspace with seven crates in `crates/`. Each crate keeps its code in `src/` and its tests in `tests/`.
 
 ## Directory Tree
 
@@ -41,13 +41,18 @@ kessl/
 │   │   │   ├── protection.rs   # The trait KeyProtection
 │   │   │   ├── prompt.rs       # The trait Prompt
 │   │   │   ├── pinentry.rs     # Pinentry: the prompt of the binary, with a pinentry program
-│   │   │   └── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer
+│   │   │   └── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer, the listeners
 │   │   └── tests/              # api, passkey, prompt, service_keys, chain, and machine (needs a TPM)
 │   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
 │   │   ├── src/
 │   │   │   ├── lib.rs          # Device, Server, run: the loop over the CTAPHID packets
-│   │   │   └── main.rs         # The settings, the bridge token file, the device
+│   │   │   └── main.rs         # The settings, the address of the server, the bridge token file, the device
 │   │   └── tests/              # bridge, and proxy
+│   ├── kessl-client/           # What the clients share: a library
+│   │   ├── src/
+│   │   │   ├── lib.rs          # Address: the socket of a vault, or a TCP address
+│   │   │   └── socket.rs       # The transport of ureq over a Unix socket
+│   │   └── tests/              # socket
 │   ├── kessl-settings/         # The settings: their names, and the order of the places that give a value
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
@@ -87,6 +92,7 @@ kessl/
 | `crates/kessl-server/src/passkey.rs` | What a browser sees of the security key |
 | `crates/kessl-server/src/session.rs` | The link between the passkey logic and the vault |
 | `crates/kessl-server/src/main.rs` | The startup on a Linux machine |
+| `crates/kessl-client/src/lib.rs` | Where a client finds a server, and how it reaches it |
 | `crates/kessl-bridge/src/lib.rs` | The bridge |
 | `crates/kessl-cli/src/main.rs` | The client |
 
@@ -95,11 +101,12 @@ kessl/
 - `kessl-vault` → no other crate of the workspace. It has no HTTP, starts no process, and takes the current time from its caller.
 - `kessl-server` → `kessl-vault`. Its library opens no socket, reads no file, no clock, no variable, and no terminal, and starts no process: the binary in `main.rs` does that, and it gives the PIN to the library as a value.
 - The binary of `kessl-server` → `kessl-settings`, for its settings. The library does not use it.
-- The tests of `kessl-server` → `kessl-bridge`, for the test of the whole chain in `tests/chain.rs`. No code in `src/` uses the bridge.
+- The tests of `kessl-server` → `kessl-bridge` and `kessl-client`. The test of the whole chain in `tests/chain.rs` runs the loop of the bridge, and the tests reach the binary over the socket of its vault. No code in `src/` uses the two crates.
 - `kessl-server/src/passkey.rs` → `soft-fido2-ctap` only. It has no vault, no HTTP, and no `async`, and it takes the time of each request from its caller. The module `session.rs` joins it to the vault.
 - `kessl-settings` → no other crate of the workspace. Its names and its order read no file and no variable of a process. Only the module `machine.rs` does that, and it builds only for Unix.
-- `kessl-bridge` → `kessl-settings` only, for its settings. It talks to the server only over `POST /v1/ctap`.
-- `kessl-cli` → `kessl-settings` only, for its settings. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
+- `kessl-client` → `kessl-settings`, for the address of the server. It has the `ureq` agent for that address, and it knows no route of the HTTP API.
+- `kessl-bridge` → `kessl-settings` for its settings, and `kessl-client` for the address of the server. It talks to the server only over `POST /v1/ctap`.
+- `kessl-cli` → `kessl-settings` for its settings, and `kessl-client` for the address of the server. It talks to the server only over the HTTP API, and its tests run the binary `kessl-server`.
 
 ## Changes Log
 
@@ -117,3 +124,4 @@ kessl/
 - 2026-12-20: Added the crate `kessl-settings`, which the three binaries use.
 - 2026-12-20: Added `service_keys.rs` in the vault crate, and the tests `service_keys` of the vault and of the server.
 - 2026-12-20: Added the workflow `release.yml`.
+- 2026-12-20: Added the crate `kessl-client`, which the bridge and the client use to reach a server.

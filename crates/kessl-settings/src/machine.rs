@@ -14,13 +14,10 @@ use crate::setting::{Program, Setting};
 use crate::value::{Source, Value};
 
 const DEFAULT_VAULT: &str = "default";
-const DEFAULT_LISTEN: &str = "127.0.0.1:7377";
 const DEFAULT_LOCK_AFTER: &str = "10m";
 const DEFAULT_PINENTRY: &str = "pinentry";
-const DEFAULT_SERVER: &str = "http://127.0.0.1:7377";
 
 const VAULT_FILE: &str = ".kessl";
-const SERVER_ADDRESS_FILE: &str = "server.address";
 const CLIENT_TOKEN_FILE: &str = "client.token";
 const BRIDGE_TOKEN_FILE: &str = "bridge.token";
 
@@ -151,16 +148,16 @@ impl Machine {
         match (setting, given) {
             (Setting::Vault, _) => Ok(self.vault.clone()),
             (Setting::Dir, _) => self.dir.clone().ok_or(Error::NoHome),
-            (Setting::Server, given) => {
-                let mut server = given.unwrap_or_else(|| self.default_server());
+            (Setting::Server, Some(mut server)) => {
                 // The bridge and the client add a path that starts with a `/`.
                 server.text = server.text.trim().trim_end_matches('/').to_owned();
 
                 Ok(server)
             }
             (_, Some(value)) => Ok(value),
+            (Setting::Server, None) => Ok(default(self.socket()?.display().to_string())),
             (Setting::Store, None) => self.default_store().map(default),
-            (Setting::Listen, None) => Ok(default(DEFAULT_LISTEN.to_owned())),
+            (Setting::Listen, None) => Err(Error::OnlySocket),
             (Setting::LockAfter, None) => Ok(default(DEFAULT_LOCK_AFTER.to_owned())),
             (Setting::Pinentry, None) => Ok(default(DEFAULT_PINENTRY.to_owned())),
             (Setting::ClientTokenFile, None) => self.in_dir(CLIENT_TOKEN_FILE).map(default),
@@ -195,21 +192,19 @@ impl Machine {
         Ok(url.into())
     }
 
-    /// The address that the server of the vault wrote to `server.address` when it listened, or
-    /// the default address when the folder holds no such file.
-    fn default_server(&self) -> Value {
-        let written = self.dir.as_ref().and_then(|dir| {
-            let file = Path::new(&dir.text).join(SERVER_ADDRESS_FILE);
-            let address = fs::read_to_string(&file).ok()?;
+    /// The socket of the vault: `$XDG_RUNTIME_DIR/kessl/<vault name>.sock`.
+    ///
+    /// The login makes the runtime folder for one user and closes it to every other user. No
+    /// other folder is closed to the other users of the machine, so there is no default.
+    pub fn socket(&self) -> Result<PathBuf, Error> {
+        let runtime_folder = self
+            .environment
+            .variable("XDG_RUNTIME_DIR")
+            .ok_or(Error::NoRuntimeDir)?;
 
-            Some(Value::new(
-                Setting::Server,
-                address.trim(),
-                Source::File(file),
-            ))
-        });
-
-        written.unwrap_or_else(|| Value::new(Setting::Server, DEFAULT_SERVER, Source::Default))
+        Ok(PathBuf::from(runtime_folder)
+            .join("kessl")
+            .join(format!("{}.sock", self.vault.text)))
     }
 
     /// A file in the folder of the vault.

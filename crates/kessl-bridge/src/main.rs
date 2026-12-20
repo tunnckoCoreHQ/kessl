@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use kessl_bridge::Server;
+use kessl_client::Address;
 use kessl_settings::{Environment, Machine, Program, Setting};
 
 /// A locked server asks its owner for the PIN before it answers, so the bridge waits as long as
@@ -16,7 +17,7 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Parser)]
 #[command(name = "kessl-bridge", version, about, after_help = kessl_settings::HELP)]
 struct Flags {
-    /// The name of the vault, which picks the default folder and the name of the device [default: default]
+    /// The name of the vault, which picks the default folder, the socket of the server, and the name of the device [default: default]
     #[arg(long)]
     vault: Option<String>,
 
@@ -24,7 +25,7 @@ struct Flags {
     #[arg(long)]
     dir: Option<String>,
 
-    /// The address of the server [default: the file server.address of the vault, then http://127.0.0.1:7377]
+    /// The TCP address of the server, as a URL. TCP has no TLS yet [default: the socket $XDG_RUNTIME_DIR/kessl/<VAULT>.sock]
     #[arg(long)]
     server: Option<String>,
 
@@ -51,7 +52,7 @@ fn run(flags: Flags) -> Result<Infallible, Box<dyn Error>> {
     ];
     let settings = Machine::load(Program::Bridge, flags, Environment::of_process()?)?;
 
-    let address = settings.get(Setting::Server)?.text;
+    let address = Address::of(&settings)?;
     eprintln!("kessl-bridge: the server is {address}");
 
     let token_file = settings.get(Setting::BridgeTokenFile)?.text;

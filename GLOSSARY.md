@@ -11,7 +11,7 @@ The set of encrypted entries that a server holds.
 _Avoid_: Store, database, keychain
 
 **Vault name**:
-The name that tells one vault from the other vaults of the same machine. It picks where the files of the vault are when the owner gives no other place. A vault that gets no name has the name `default`.
+The name that tells one vault from the other vaults of the same machine. It picks where the files of the vault are when the owner gives no other place, and where the socket of the vault is. A vault that gets no name has the name `default`.
 _Avoid_: Profile, namespace, vault id
 
 **Entry**:
@@ -98,6 +98,10 @@ A part that asks a server. A client holds no slot and opens no entry.
 **Bridge**:
 The client that the computer sees as a security key. It passes each request of a browser to a server and returns the answer, or stays silent when the server gives none.
 _Avoid_: Authenticator, virtual key, proxy
+
+**Socket**:
+The Unix socket where the server of a vault listens for the clients of its own user on the same machine. Each vault has one, and no other user can connect to it or take its place.
+_Avoid_: Port, pipe, local address
 
 **Security key**:
 The device that a browser asks for a passkey. The bridge shows it to the computer, and the server answers as it.
