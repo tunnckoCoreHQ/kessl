@@ -1,6 +1,6 @@
 //! The command `kessl bridge`: the settings of the bridge, the command `pair`, the pairing, the
 //! address of the server, and the device on `/dev/uhid`. The loop of the bridge is in the
-//! library, in `kessl_cli::bridge`.
+//! crate `kessl-fido`, in `kessl_fido::bridge`.
 
 use std::convert::Infallible;
 use std::error::Error;
@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{Args, Subcommand};
-use kessl_cli::bridge::{self, Server};
 use kessl_core::client::{Address, Pairing};
 use kessl_core::settings::{Environment, Machine, Program, Setting};
+use kessl_fido::bridge::{self, Server};
 
-/// A locked server asks its owner for the PIN before it answers, so the bridge waits as long as
+/// A locked server asks its user for the PIN before it answers, so the bridge waits as long as
 /// a person needs to type one. The keepalive packets keep the browser waiting in that time.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(120);
 

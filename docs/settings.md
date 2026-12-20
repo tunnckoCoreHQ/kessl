@@ -1,6 +1,6 @@
 # Settings
 
-This page gives every setting of the three programs: the server `kessl-server`, the bridge `kessl bridge`, and the client `kessl`. It gives the names of each setting, the places that give its value, and the order of those places. The module `settings` of `kessl-core`, in `crates/kessl-core/src/settings.rs`, owns the names and the order, and the three programs take their settings through it. The program name of the bridge is `kessl-bridge`, and `kessl settings` prints that name. See [ADR-0021](../lat.md/adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md).
+This page gives every setting of the three programs: the server `kessl server`, the bridge `kessl bridge`, and the client `kessl`. It gives the names of each setting, the places that give its value, and the order of those places. The module `settings` of `kessl-core`, in `crates/kessl-core/src/settings.rs`, owns the names and the order, and the three programs take their settings through it. The program names of the server and the bridge are `kessl-server` and `kessl-bridge`, and `kessl settings` prints those names. See [ADR-0021](../lat.md/adr/0021-the-bridge-is-a-command-of-the-binary-kessl.md) and [ADR-0025](../lat.md/adr/0025-the-server-crate-is-a-library-and-kessl-server-runs-it.md).
 
 ## The four places
 
@@ -19,10 +19,10 @@ The function `Setting::first_given` in `crates/kessl-core/src/settings/setting.r
 |--------------|------|----------|----------|---------|
 | `vault` | `--vault` | `KESSL_VAULT` | All three | `default`. Before that, the client alone takes the first line of the nearest file `.kessl` from the current folder upward. |
 | `dir` | `--dir` | `KESSL_DIR` | All three | `$XDG_CONFIG_HOME/kessl/<vault>`, or `$HOME/.config/kessl/<vault>` |
-| `store` | `--store` | `KESSL_STORE` | `kessl-server` | `file://$XDG_DATA_HOME/kessl/<vault>`, or `file://$HOME/.local/share/kessl/<vault>` |
-| `listen` | `--listen` | `KESSL_LISTEN` | `kessl-server` | None: the server listens only on the socket of the vault. A value adds a TCP address, which has no TLS yet. |
-| `lock-after` | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl-server`, and only its command `run` has the flag | `10m` |
-| `pinentry` | `--pinentry` | `KESSL_PINENTRY` | `kessl-server`, and only its command `run` has the flag | `pinentry`: a path, or a name in a folder of `PATH` |
+| `store` | `--store` | `KESSL_STORE` | `kessl server` | `file://$XDG_DATA_HOME/kessl/<vault>`, or `file://$HOME/.local/share/kessl/<vault>` |
+| `listen` | `--listen` | `KESSL_LISTEN` | `kessl server` | None: the server listens only on the socket of the vault. A value adds a TCP address, which has no TLS yet. |
+| `lock-after` | `--lock-after` | `KESSL_LOCK_AFTER` | `kessl server`, and only its command `run` has the flag | `10m` |
+| `pinentry` | `--pinentry` | `KESSL_PINENTRY` | `kessl server`, and only its command `run` has the flag | `pinentry`: a path, or a name in a folder of `PATH` |
 | `server` | `--server` | `KESSL_SERVER` | `kessl bridge`, `kessl` | The address of the pairing of the client, else the socket of the vault, `$XDG_RUNTIME_DIR/kessl/<vault>.sock`. A value is a TCP address as a URL, which has no TLS yet. |
 | `client-token-file` | `--client-token-file` | `KESSL_CLIENT_TOKEN_FILE` | `kessl` | None: the pairing of the client gives the client token |
 | `bridge-token-file` | `--bridge-token-file` | `KESSL_BRIDGE_TOKEN_FILE` | `kessl bridge` | None: the pairing of the bridge gives its client token |

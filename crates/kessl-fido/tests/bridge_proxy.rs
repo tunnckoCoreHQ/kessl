@@ -1,6 +1,6 @@
 //! The bridge on a machine with a proxy in the environment. The test sets variables of the
 //! environment, so it has a file of its own, and so a process of its own.
-#![cfg(all(feature = "bridge", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 
 use std::env;
 use std::net::TcpListener;
@@ -8,8 +8,8 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use kessl_cli::bridge::{self, Device, Server};
 use kessl_core::client::Address;
+use kessl_fido::bridge::{self, Device, Server};
 use soft_fido2_transport::{Cmd, Error, Message, Packet, Result};
 
 /// A device in memory: the test gives it the packets of the browser, and it gives the test the

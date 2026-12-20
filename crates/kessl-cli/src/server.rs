@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::failure::{Failure, NOT_REACHABLE, exit_of};
 
-/// A locked server asks its owner for the PIN before it answers, so the client waits as long as
+/// A locked server asks its user for the PIN before it answers, so the client waits as long as
 /// the bridge does.
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 

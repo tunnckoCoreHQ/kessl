@@ -21,12 +21,14 @@ Run all of these before you report a change as done. CI runs the same commands f
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
+cargo test --all-features
 pnpm install
 pnpm lat
 ```
 
-The job `check` also runs `cargo clippy -p kessl-cli --no-default-features --all-targets -- -D warnings`, the one build of the client without the command `kessl bridge`.
+Every cargo feature is off by default, so the plain commands check the build with no AGPL code, and the commands with `--all-features` check the build of a release. The job `check` also runs clippy on `kessl-cli` with each of the features `server` and `bridge` alone. See [[0026-only-the-code-on-soft-fido2-is-under-the-agpl]].
 
 The command `pnpm lat` runs `lat-core check` on this vault. It fails on a wiki link whose target is gone, on an `@lat:` comment in the code whose section is gone, and on a section with no short leading paragraph.
 
@@ -36,11 +38,14 @@ CI also runs the job `wasm`, which checks that `kessl-core` and the library of `
 cargo check -p kessl-core --target wasm32-unknown-unknown
 cargo check -p kessl-core --target wasm32-unknown-unknown --features s3
 cargo clippy -p kessl-server --lib --target wasm32-unknown-unknown -- -D warnings
+cargo clippy -p kessl-server --lib --target wasm32-unknown-unknown --features passkey -- -D warnings
 ```
 
 ## Testing
 
-The command `cargo test` passes on a machine with no `/dev/uhid` and no TPM. Every test is in the `tests/` folder of its crate and uses the public names of the crate.
+The commands `cargo test` and `cargo test --all-features` pass on a machine with no `/dev/uhid` and no TPM. Every test is in the `tests/` folder of its crate and uses the public names of the crate.
+
+A test file that needs a cargo feature names it in `required-features` in the manifest of its crate, so the plain `cargo test` skips it.
 
 The tests of `kessl-core` have one folder for each module, `vault`, `settings`, and `client`, and each folder is one test binary with its `main.rs`. A test that runs a server gives it a runtime folder of its own in `XDG_RUNTIME_DIR`. That folder is in a temp folder with a short path, because the path of a Unix socket must be shorter than 108 bytes.
 
@@ -52,27 +57,28 @@ Each group of tests puts something of its own in the place of the machine: a sto
 |-------|---------------------------------------|
 | [[crates/kessl-core/tests/vault]] | The storage `memory:///` and local temp folders. `StopsAfter` in [[crates/kessl-core/tests/vault/common/mod.rs]] is a storage that refuses every write after a number of them, for a run that stops halfway. |
 | [[crates/kessl-core/tests/settings]] | An `Environment` of the test in the place of the variables of the process, and local temp folders |
-| [[crates/kessl-server/tests/api.rs]], [[crates/kessl-server/tests/passkey.rs]], [[crates/kessl-server/tests/service_keys.rs]] | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does. The tests of the service keys also use a key protection that never unseals, so their locked server never holds the server key. |
+| [[crates/kessl-server/tests/api.rs]], [[crates/kessl-fido/tests/passkey.rs]], [[crates/kessl-server/tests/service_keys.rs]] | A key protection and a clock of the test, and CTAP requests that the test builds as a browser does. The tests of the service keys also use a key protection that never unseals, so their locked server never holds the server key. |
 | [[crates/kessl-server/tests/prompt.rs]] | A key protection, a clock, and a prompt of the test, which gives the answers that the test sends it |
-| [[crates/kessl-server/tests/clients.rs]] | A key protection and a clock of the test, the storage `memory:///`, `Clients` on the same storage in the place of the owner at the server binary, and a router for each `Via` |
-| [[crates/kessl-server/tests/machine.rs]] | The binary `kessl-server` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing. The tests reach the server over the socket of its vault, and each test pairs its client there with `kessl_core::client::pair_here`. One test reads `/proc` to see that the server listens on a TCP address only with `--listen`. The tests of the prompt give `--pinentry` a script of the test, which answers `GETPIN` with the lines of a file. |
-| [[crates/kessl-server/tests/chain.rs]] | The binary `kessl-server` on a temp folder with the same `systemd-creds` of the test, the loop of the bridge on a `Device` in memory, and CTAPHID packets that the test builds as Chromium 159.0.8154.107 sends them. Its tests are the only ones that run the server and the bridge together. |
+| [[crates/kessl-server/tests/clients.rs]] | A key protection and a clock of the test, the storage `memory:///`, `Clients` on the same storage in the place of `kessl server clients`, and a router for each `Via` |
+| [[crates/kessl-cli/tests/machine.rs]] | The command `kessl server` of the binary `kessl` with XDG folders in a temp folder, and a `systemd-creds` of the test that seals nothing. The tests reach the server over the socket of its vault, and each test pairs its client there with `kessl_core::client::pair_here`. One test reads `/proc` to see that the server listens on a TCP address only with `--listen`. The tests of the prompt give `--pinentry` a script of the test, which answers `GETPIN` with the lines of a file. |
+| [[crates/kessl-cli/tests/chain.rs]] | The command `kessl server` on a temp folder with the same `systemd-creds` of the test, the loop of the bridge on a `Device` in memory, and CTAPHID packets that the test builds as Chromium 159.0.8154.107 sends them. Its tests are the only ones that run the server and the bridge together. |
 | [[crates/kessl-server/tests/worker.rs]] | The Worker on the local Workers runtime of `wrangler dev`, with a bucket in a local folder. It needs `wrangler` and `worker-build`, so it has `#[ignore]`. |
-| [[crates/kessl-cli/tests/bridge.rs]] | A `Device` in memory and a fake server on `tiny_http`, over TCP. The tests of the flags run `kessl bridge` with no pairing, or with a token file that is not there, so it stops before it makes a device. The tests of `kessl bridge pair` give it a temp config folder. |
+| [[crates/kessl-fido/tests/bridge.rs]] | A `Device` in memory and a fake server on `tiny_http`, over TCP, for the loop of the bridge |
+| [[crates/kessl-cli/tests/bridge.rs]] | A fake server on `tiny_http`, over TCP. The tests of the flags run `kessl bridge` with no pairing, or with a token file that is not there, so it stops before it makes a device. The tests of `kessl bridge pair` give it a temp config folder. |
 | [[crates/kessl-core/tests/client/socket.rs]] | A fake server on `tiny_http` that listens on a Unix socket in a temp folder, a listener that accepts nothing for the timeout, and a listener that sees when a shutdown of the agent closes its connection |
-| [[crates/kessl-cli/tests/bridge_proxy.rs]] | A fake server and a listener in the place of an HTTP proxy, against the bridge. The test sets the proxy variables of its own process, so it has a file of its own. |
-| [[crates/kessl-cli/tests/cli.rs]] | The binary `kessl` against the binary `kessl-server` on a temp folder, with a `systemd-creds` of the test that seals nothing, and a pinentry program of the test that types the PIN for each new service key and cancels every other prompt. The first command of each test pairs the client over the socket, and a second config folder stands for another machine that pairs with a pairing URL over TCP. The server binary is the one beside `kessl` in the target folder: `cargo test` of the workspace builds it, and a test run of this crate alone builds it with `cargo build`. |
+| [[crates/kessl-fido/tests/bridge_proxy.rs]] | A fake server and a listener in the place of an HTTP proxy, against the bridge. The test sets the proxy variables of its own process, so it has a file of its own. |
+| [[crates/kessl-cli/tests/cli.rs]] | The binary `kessl` against its command `kessl server` on a temp folder, with a `systemd-creds` of the test that seals nothing, and a pinentry program of the test that types the PIN for each new service key and cancels every other prompt. The first command of each test pairs the client over the socket, and a second config folder stands for another machine that pairs with a pairing URL over TCP. |
 
-The tests that run the binary `kessl-server` give the PIN in the variable `KESSL_PIN` or with a pinentry program of the test, and a new PIN in `KESSL_NEW_PIN`, so no test needs a terminal. No test covers the questions for the PIN and for the recovery key in a terminal.
+The tests that run `kessl server` give the PIN in the variable `KESSL_PIN` or with a pinentry program of the test, and a new PIN in `KESSL_NEW_PIN`, so no test needs a terminal. No test covers the questions for the PIN and for the recovery key in a terminal.
 
 ### Tests that need a real machine
 
-Four tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test -- --ignored <name>`.
+Four tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test --all-features -- --ignored <name>`.
 
 | Test | What it needs |
 |------|---------------|
-| `the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets` in [[crates/kessl-cli/tests/bridge.rs]] | `/dev/uhid`, and read and write access to the hidraw device of the security key |
-| `init_then_run_serve_a_vault_in_a_temp_folder` in [[crates/kessl-server/tests/machine.rs]] | `systemd-creds` for the user, with a TPM |
+| `the_device_on_uhid_is_named_kessl_and_carries_an_answer_of_92_packets` in [[crates/kessl-fido/tests/bridge.rs]] | `/dev/uhid`, and read and write access to the hidraw device of the security key |
+| `init_then_run_serve_a_vault_in_a_temp_folder` in [[crates/kessl-cli/tests/machine.rs]] | `systemd-creds` for the user, with a TPM |
 | The S3 test in [[crates/kessl-core/tests/vault/storage.rs]] | A storage with the S3 API: `KESSL_TEST_S3_URL` is its URL, and the `AWS_*` variables are its settings |
 | The test in [[crates/kessl-server/tests/worker.rs]] | `wrangler` and `worker-build` on the `PATH`. The page [[docs/workers.md]] gives the versions. |
 
@@ -110,7 +116,7 @@ A pull request needs no rebase before it enters the queue. The jobs `check` and 
 
 Sampo versions kessl from changesets, and CI makes each release. A release is a GitHub release with the binaries for Linux, and no crate goes to crates.io.
 
-[Sampo](https://github.com/bruits/sampo) reads the file [[.sampo/config.toml]]. A release has the binaries `kessl` and `kessl-server` for Linux x86_64 and Linux arm64. The binary `kessl` runs the bridge as `kessl bridge`. Every crate has `publish = false`, so `cargo publish` refuses it.
+[Sampo](https://github.com/bruits/sampo) reads the file [[.sampo/config.toml]]. A release has the binary `kessl` for Linux x86_64 and Linux arm64, with every cargo feature: it runs the server as `kessl server` and the bridge as `kessl bridge`. Every crate has `publish = false`, so `cargo publish` refuses it.
 
 The crates take one version from `[workspace.package]` in [[Cargo.toml]]. The file `.sampo/config.toml` holds them as one fixed group, so Sampo gives them the same version. A release has one tag, `v<version>`.
 
@@ -124,6 +130,7 @@ A pull request that changes what a user gets adds one. A pull request that chang
 ---
 cargo/kessl-cli: patch
 cargo/kessl-core: patch
+cargo/kessl-fido: patch
 cargo/kessl-server: patch
 ---
 
@@ -157,7 +164,7 @@ The stable release and the prerelease "Nightly" have the same three assets:
 
 | Asset | What it holds |
 |-------|---------------|
-| `kessl-x86_64-unknown-linux-gnu.tar.gz` | The two binaries for Linux x86_64, and the `LICENSE`. The server has the cargo feature `s3`. |
+| `kessl-x86_64-unknown-linux-gnu.tar.gz` | The binary `kessl` for Linux x86_64, with `LICENSE-AGPL` and `LICENSE-APACHE`. It has every cargo feature and the feature `s3` of the server, so it is under the AGPL 3.0 as a whole. |
 | `kessl-aarch64-unknown-linux-gnu.tar.gz` | The same for Linux arm64 |
 | `badge.json` | The version, in the JSON format of badgen. The stable and nightly badges of the README read it through `badgen.net/https/`. |
 

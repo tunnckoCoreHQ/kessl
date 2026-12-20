@@ -8,15 +8,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use kessl_core::vault::{Access, Entry, Recipe, Secret};
+#[cfg(feature = "passkey")]
+use kessl_fido::passkey::Passkey;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
 use serde_json::{Value, json};
 
 use crate::clients::ClientAccess;
-use crate::passkey::Passkey;
-use crate::server::{Bearer, Error, Locked, Refusal, Server, Unlocked, Via};
-use crate::session;
+use crate::server::{Bearer, Error, Locked, Refusal, Server, Via};
+#[cfg(feature = "passkey")]
+use crate::{server::Unlocked, session};
 
 const STATUS_ROUTE: &str = "/v1/status";
 const CTAP_ROUTE: &str = "/v1/ctap";
@@ -357,8 +359,8 @@ async fn add_entry(
     let new: NewEntry = read_json(&body)?;
 
     let mut entry = Entry::new(&new.site, &new.name, new.secret, server.now());
-    if let Some(passkey) = passkey_in(&entry.site, &entry.secret)? {
-        entry.id = hex::encode(passkey.id());
+    if let Some(id) = passkey_id(&entry.site, &entry.secret)? {
+        entry.id = id;
     }
     vault.put(&entry).await?;
     server.used_by(&bearer);
@@ -391,8 +393,8 @@ async fn replace_entry(
 ) -> Result<Json<Value>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let replacement: Replacement = read_json(&body)?;
-    let passkey = passkey_in(&site, &replacement.secret)?;
-    if passkey.is_some_and(|passkey| hex::encode(passkey.id()) != id) {
+    let of_passkey = passkey_id(&site, &replacement.secret)?;
+    if of_passkey.is_some_and(|of_passkey| of_passkey != id) {
         return Err(invalid_passkey());
     }
 
@@ -502,7 +504,7 @@ async fn pair(
 }
 
 /// Lists the clients. A paired client obeys the lock, so the three routes of the clients need an
-/// unlocked server, and a locked server asks its owner for the PIN first, as for an entry.
+/// unlocked server, and a locked server asks its user for the PIN first, as for an entry.
 async fn list_clients(State(server): State<Server>) -> Result<Json<Value>, ApiError> {
     let _unlocked = server.unlocked_or_ask().await?;
 
@@ -543,10 +545,10 @@ async fn list_service_keys(State(server): State<Server>) -> Result<Json<Value>, 
     Ok(Json(json!(keys)))
 }
 
-/// Makes a service key that the owner confirmed with the PIN, and shows it once, in the field
+/// Makes a service key that the user confirmed with the PIN, and shows it once, in the field
 /// `key` of the answer. No file holds it.
 ///
-/// It reads the body before it asks the owner, because the prompt names the new key.
+/// It reads the body before it asks the user, because the prompt names the new key.
 async fn add_service_key(
     State(server): State<Server>,
     body: Bytes,
@@ -578,6 +580,7 @@ async fn remove_service_key(
 
 /// Answers one CTAP request of the bridge: `200` with the status byte, then the CBOR data. When the
 /// security key stays silent, it answers `202` with no body.
+#[cfg(feature = "passkey")]
 async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, ApiError> {
     let mut unlocked = server.unlocked_or_ask().await?;
     let Unlocked {
@@ -601,6 +604,12 @@ async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, Api
         .into_response())
 }
 
+/// A server without the passkey logic answers no CTAP request, and it asks for no PIN first.
+#[cfg(not(feature = "passkey"))]
+async fn ctap() -> ApiError {
+    no_passkeys()
+}
+
 /// Reads the body of a request. The error for a body that the route does not take quotes no
 /// value of the body, because a body can hold a secret or the PIN.
 fn read_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
@@ -621,18 +630,28 @@ fn read_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     })
 }
 
-/// The passkey in a secret that a client sent, when the secret has that kind.
+/// The id of the passkey in a secret that a client sent, when the secret has that kind.
 ///
 /// The id of a passkey entry is the hex of its credential id, and its site is the site of the
 /// credential. A passkey that breaks this is one that no login finds.
-fn passkey_in(site: &str, secret: &Secret) -> Result<Option<Passkey>, ApiError> {
+#[cfg(feature = "passkey")]
+fn passkey_id(site: &str, secret: &Secret) -> Result<Option<String>, ApiError> {
     let Secret::Passkey { credential } = secret else {
         return Ok(None);
     };
 
     match Passkey::from_bytes(credential.clone()) {
-        Some(passkey) if passkey.site() == site => Ok(Some(passkey)),
+        Some(passkey) if passkey.site() == site => Ok(Some(hex::encode(passkey.id()))),
         _ => Err(invalid_passkey()),
+    }
+}
+
+/// A server without the passkey logic cannot read a credential, so it takes no passkey.
+#[cfg(not(feature = "passkey"))]
+fn passkey_id(_: &str, secret: &Secret) -> Result<Option<String>, ApiError> {
+    match secret {
+        Secret::Passkey { .. } => Err(no_passkeys()),
+        _ => Ok(None),
     }
 }
 
@@ -641,6 +660,15 @@ fn invalid_passkey() -> ApiError {
         StatusCode::BAD_REQUEST,
         "invalid_secret",
         "the credential is no passkey of this site and id",
+    )
+}
+
+#[cfg(not(feature = "passkey"))]
+fn no_passkeys() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_IMPLEMENTED,
+        "no_passkeys",
+        "the server has no passkey logic: it is built without the cargo feature `passkey`",
     )
 }
 

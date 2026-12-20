@@ -122,7 +122,7 @@ impl Record {
 /// The paired clients of a server, in the storage beside the vault.
 ///
 /// It needs no server key, so it works on a locked server, and the host can use it with no
-/// server at all: the owner at the server binary lists, adds, and removes a client with it.
+/// server at all: the command `kessl server clients` lists, adds, and removes a client with it.
 #[derive(Clone)]
 pub struct Clients {
     storage: Storage,

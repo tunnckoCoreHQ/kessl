@@ -52,7 +52,7 @@ impl From<kessl_core::settings::Error> for Failure {
 }
 
 /// The exit code for an error answer of the server, by its HTTP status and its code. A locked
-/// server that no prompt unlocked and a new service key that the owner did not confirm have one
+/// server that no prompt unlocked and a new service key that the user did not confirm have one
 /// exit code: no PIN came.
 pub fn exit_of(status: u16, code: &str) -> u8 {
     match (status, code) {

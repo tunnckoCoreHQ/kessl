@@ -1,4 +1,4 @@
-//! The prompt of a Linux machine: a pinentry program, which asks the owner for the PIN in a window
+//! The prompt of a Linux machine: a pinentry program, which asks the user for the PIN in a window
 //! of its own. The server talks to it in the Assuan protocol, as `gpg-agent` does.
 
 use std::env;
@@ -10,12 +10,13 @@ use std::pin::Pin;
 use std::process::Stdio;
 
 use kessl_core::vault::Access;
-use kessl_server::{Answer, Prompt, Reason};
 use percent_encoding::percent_decode_str;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::runtime::Handle;
 use zeroize::Zeroizing;
+
+use crate::{Answer, Prompt, Reason};
 
 // @lat: [[architecture#Key abstractions#The prompt]]
 /// A pinentry program, and the vault whose PIN it asks for.
@@ -71,7 +72,7 @@ impl Pinentry {
         })
     }
 
-    /// Runs the program for one prompt with its reason, and gives the PIN that the owner typed.
+    /// Runs the program for one prompt with its reason, and gives the PIN that the user typed.
     ///
     /// The program stops with the future, so the window goes away when the server drops the
     /// prompt.
@@ -112,7 +113,7 @@ impl Pinentry {
         Ok(Zeroizing::new(pin.into_owned()))
     }
 
-    /// What the prompt says to the owner for a reason. For a new service key, the access comes
+    /// What the prompt says to the user for a reason. For a new service key, the access comes
     /// before the name, so the name that a client chose cannot change how the access reads.
     fn description(&self, reason: Reason<'_>) -> String {
         let vault = &self.vault;
@@ -161,7 +162,7 @@ impl Pipes {
 
     /// Reads the lines of one answer up to its `OK` line, and gives the data of its `D` lines,
     /// still with each `%XX`. An `ERR` line is an error with the text of the program, such as for
-    /// a prompt that the owner canceled.
+    /// a prompt that the user canceled.
     async fn answer(&mut self) -> io::Result<Zeroizing<String>> {
         let mut data = Zeroizing::new(String::new());
 
@@ -195,7 +196,7 @@ impl Prompt for Pinentry {
             match self.pin(reason, wrong_pin).await {
                 Ok(pin) => Answer::Pin(pin),
                 Err(error) => {
-                    eprintln!("kessl-server: the prompt gave no PIN: {error}");
+                    eprintln!("kessl server: the prompt gave no PIN: {error}");
 
                     Answer::Nothing
                 }

@@ -1,0 +1,46 @@
+[package]
+name = "kessl-fido"
+description = "The code of kessl on soft-fido2: the passkey logic of the server and the loop of the bridge"
+version.workspace = true
+edition.workspace = true
+# The one crate of kessl that links soft-fido2, which is under the AGPL 3.0. See ADR-0026.
+license = "AGPL-3.0-only"
+repository.workspace = true
+publish = false
+
+[features]
+# The passkey logic of the server, on `soft-fido2-ctap`. It builds for `wasm32-unknown-unknown`.
+passkey = ["dep:soft-fido2-ctap"]
+# The loop of the bridge, on `soft-fido2-transport`. Only Linux has `/dev/uhid`, so on every other
+# system the feature adds nothing.
+bridge = ["dep:soft-fido2-transport", "dep:kessl-core", "dep:ureq"]
+
+[dependencies]
+soft-fido2-ctap = { version = "0.21", default-features = false, features = ["experimental-ml-dsa"], optional = true }
+
+# The feature `std` of `soft-fido2-ctap` reads the system clock, which panics on
+# `wasm32-unknown-unknown`, and it gives `mlock` for the key bytes on a machine.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+soft-fido2-ctap = { version = "0.21", features = ["std"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kessl-core = { path = "../kessl-core", optional = true }
+soft-fido2-transport = { version = "0.21", optional = true }
+ureq = { version = "3.6", optional = true }
+
+[dev-dependencies]
+aws-lc-rs = "1.20"
+soft-fido2-crypto = "0.21"
+tiny_http = "0.12"
+
+[[test]]
+name = "passkey"
+required-features = ["passkey"]
+
+[[test]]
+name = "bridge"
+required-features = ["bridge"]
+
+[[test]]
+name = "bridge_proxy"
+required-features = ["bridge"]

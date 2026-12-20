@@ -165,7 +165,7 @@ impl VaultServer {
     /// Makes the first vault of the Worker, and gives the server key, the recovery key, and the
     /// pairing URL of the first client once.
     ///
-    /// The owner puts the server key in the secret `KESSL_SERVER_KEY`, because a Worker cannot
+    /// The user puts the server key in the secret `KESSL_SERVER_KEY`, because a Worker cannot
     /// set its own secrets. The route needs the token in the secret `KESSL_INIT_TOKEN`, because
     /// the vault has no client yet. It makes a vault only while the bucket holds none.
     async fn init(&self, request: &Request) -> worker::Result<Response> {

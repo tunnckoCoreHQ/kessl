@@ -1,24 +1,29 @@
 [package]
 name = "kessl-server"
-description = "The server of kessl: it holds the vault and answers requests, as the binary kessl-server on Linux and as a Cloudflare Worker"
+description = "The server of kessl: it holds the vault and answers requests, on a Linux machine through the command kessl server, and as a Cloudflare Worker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
 
-# The target picks the startup. On `wasm32-unknown-unknown`, the library holds the Worker, and
-# `worker-build` makes it from the `cdylib`. On every other target, `src/main.rs` is the binary.
+# On `wasm32-unknown-unknown`, the library holds the Worker, and `worker-build` makes it from the
+# `cdylib`. On every other target, the library holds the pieces of a Linux machine, and the
+# command `kessl server` of `kessl-cli` runs them.
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [features]
 # The storage with the S3 API.
 s3 = ["kessl-core/s3"]
+# The passkey logic, from `kessl-fido`, which is under the AGPL 3.0. Off by default, so a build
+# without it links no AGPL code. See ADR-0026.
+passkey = ["dep:kessl-fido", "kessl-fido/passkey"]
 
 # What the library needs on every target. It builds for `wasm32-unknown-unknown`.
 [dependencies]
 kessl-core = { path = "../kessl-core" }
+kessl-fido = { path = "../kessl-fido", optional = true }
 
 axum = { version = "0.8", default-features = false, features = ["json", "query"] }
 futures-util = "0.3"
@@ -28,24 +33,16 @@ object_store = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-soft-fido2-ctap = { version = "0.21", default-features = false, features = ["experimental-ml-dsa"] }
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["sync"] }
 zeroize = "1"
 
-# What the binary needs, which is the startup on a Linux machine. The features `net`, `signal`,
-# and `rt-multi-thread` of `tokio` do not build for `wasm32`. The feature `std` of
-# `soft-fido2-ctap` reads the system clock, which panics on `wasm32-unknown-unknown`, and it
-# gives `mlock` for the key bytes on a machine.
+# What the pieces of a Linux machine need. The features `net`, `signal`, and `rt-multi-thread` of
+# `tokio` do not build for `wasm32`.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-clap = { version = "4", features = ["derive"] }
-humantime = "2"
 percent-encoding = "2"
-qrcode = { version = "0.15", default-features = false, features = ["std"] }
-rpassword = "7"
-soft-fido2-ctap = { version = "0.21", features = ["std"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 
 # What the Worker needs, which is the startup on Cloudflare Workers.
@@ -58,9 +55,13 @@ worker = { version = "0.8", features = ["http"] }
 
 [dev-dependencies]
 aws-lc-rs = "1.20"
-kessl-cli = { path = "../kessl-cli", features = ["bridge"] }
 soft-fido2-crypto = "0.21"
-soft-fido2-transport = "0.21"
+soft-fido2-ctap = { version = "0.21", default-features = false }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 ureq = "3"
+
+# The tests that drive the passkey logic build their CTAP requests with `soft-fido2`.
+[[test]]
+name = "worker"
+required-features = ["passkey"]

@@ -1,16 +1,20 @@
-//! The command-line client of kessl. It asks a running server over the HTTP API with the client
-//! token, or with the service key of an agent. It opens no entry.
+//! The CLI of kessl. It asks a running server over the HTTP API with the client token, or with
+//! the service key of an agent. It opens no entry.
 //!
 //! A secret comes in on the standard input, a value goes out on the standard output alone, and an
 //! error goes to the standard error with its own exit code. Only `unlock` and `service-key add`
 //! may prompt: for the PIN, when it has no other source.
 //!
-//! The command `kessl bridge` runs the bridge, a client of its own, in `bridge_command`.
+//! Two commands run other programs than this client, each behind a cargo feature of its own: the
+//! command `kessl bridge` runs the bridge, a client of its own, in `bridge_command`, and the
+//! command `kessl server` runs the server of a vault on this machine, in `server_command`.
 
 #[cfg(all(feature = "bridge", target_os = "linux"))]
 mod bridge_command;
 mod failure;
 mod server;
+#[cfg(feature = "server")]
+mod server_command;
 mod settings;
 
 use std::env;
@@ -30,7 +34,7 @@ use crate::server::{Send, Server, TIMEOUT, encoded};
 
 const PIN_VARIABLE: &str = "KESSL_PIN";
 
-/// The client of kessl: it asks a running server, and every command works in a pipe
+/// The CLI of kessl: it asks a running server, and every command works in a pipe
 #[derive(Parser)]
 #[command(name = "kessl", version, about, after_help = kessl_core::settings::HELP)]
 struct Cli {
@@ -117,6 +121,9 @@ enum Commands {
     /// Run the bridge: the client that the computer sees as a security key
     #[cfg(all(feature = "bridge", target_os = "linux"))]
     Bridge(bridge_command::Flags),
+    /// Run the server of a vault on this machine, and make, recover, and rotate its server key
+    #[cfg(feature = "server")]
+    Server(server_command::Command),
 }
 
 #[derive(Subcommand)]
@@ -142,7 +149,7 @@ enum ClientsCommand {
 
 #[derive(Subcommand)]
 enum ServiceKeyCommands {
-    /// Make a service key, which the owner confirms with the PIN, and print it once: the agent has it in $KESSL_SERVICE_KEY
+    /// Make a service key, which the user confirms with the PIN, and print it once: the agent has it in $KESSL_SERVICE_KEY
     Add {
         name: String,
         /// What the key gives: `read`, or `write`, which includes `read`
@@ -256,6 +263,10 @@ fn main() -> ExitCode {
     if let Commands::Bridge(flags) = cli.command {
         return bridge_command::main(flags);
     }
+    #[cfg(feature = "server")]
+    if let Commands::Server(command) = cli.command {
+        return server_command::main(command);
+    }
 
     let as_json = cli.json;
 
@@ -366,6 +377,8 @@ fn run(cli: Cli) -> Result<Answer, Failure> {
         }
         #[cfg(all(feature = "bridge", target_os = "linux"))]
         Commands::Bridge(_) => unreachable!("`main` runs the bridge"),
+        #[cfg(feature = "server")]
+        Commands::Server(_) => unreachable!("`main` runs the server"),
     }
 }
 
@@ -799,9 +812,9 @@ fn generate(server: &Server, flags: RecipeFlags) -> Result<Answer, Failure> {
 
 /// Makes a service key. The server shows the key in this one answer and never again.
 ///
-/// The owner confirms the key with the PIN. A server with a prompt asks for it there. A server
+/// The user confirms the key with the PIN. A server with a prompt asks for it there. A server
 /// with no prompt answers `pin_needed`, and then the PIN comes from a piped standard input or a
-/// prompt without echo, never from `KESSL_PIN`, because the owner types it for each key.
+/// prompt without echo, never from `KESSL_PIN`, because the user types it for each key.
 fn add_service_key(server: &Server, name: &str, access: Access) -> Result<Answer, Failure> {
     let access = match access {
         Access::Read => "read",

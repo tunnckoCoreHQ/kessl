@@ -119,7 +119,7 @@ struct Session {
     delete: Vec<Passkey>,
 }
 
-/// What `soft-fido2-ctap` asks while it runs a request: the consent of the owner, and the storage.
+/// What `soft-fido2-ctap` asks while it runs a request: the consent of the user, and the storage.
 #[derive(Default)]
 struct Callbacks {
     session: Mutex<Session>,

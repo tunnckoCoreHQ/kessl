@@ -1,9 +1,11 @@
 # The Worker is the server crate built for WebAssembly
 
-The crate `kessl-server` holds both startups of the server, and the target picks the one that builds: the Linux binary or the Worker.
+The crate `kessl-server` holds both startups of the server, and the target picks the one that builds: the Linux binary or the Worker. Superseded in part by [[0025-the-server-crate-is-a-library-and-kessl-server-runs-it|ADR-0025]].
 
 The server on Cloudflare Workers was a crate of its own, `kessl-worker`, with one dependency on the library of `kessl-server` and its startup around that router. So one server had two crates, two manifests, and two names in the release setup. Now the crate `kessl-server` holds both startups, and the target picks the one that builds. On `wasm32-unknown-unknown`, the library holds the Worker in its module `cloudflare`, and a table of dependencies for that target adds `worker` and what the Worker needs. On a Linux machine, `src/main.rs` is the binary `kessl-server`, and the module is not there.
 
 The tool `worker-build` makes a Worker only from a `cdylib`, so the library has the crate types `cdylib` and `rlib`: cargo cannot give a crate type to one target only. On Linux, cargo then also links a shared library that nothing uses. It puts that file beside the binaries only when it builds the library itself, so the Nix package builds with `--bins`, and its `lib/` stays empty. The code of the Worker compiles only for its target, so the job `check` of CI no longer lints it, and the job `wasm` runs clippy on the library of the server for that target.
 
 We rejected a cargo feature `worker` in place of the target. It would keep the Worker out of a build of the library for another host on `wasm32`, but no such host exists. Each build of the Worker would need the flag, in `wrangler.toml`, in CI, and in the docs, and a build for Linux with the flag would make a Worker that no runtime runs. We also rejected the module on every target, because the Linux binary would then build `worker` and the bindings of JavaScript that it never calls.
+
+Superseded in part by [[0025-the-server-crate-is-a-library-and-kessl-server-runs-it|ADR-0025]]: the crate has no binary. On a Linux machine, its library holds the pieces of the host, and the command `kessl server` of the CLI runs them. The target still picks the Worker.

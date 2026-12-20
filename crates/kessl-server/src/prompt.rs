@@ -1,4 +1,4 @@
-//! The prompt: how a host asks the owner for the PIN, to unlock a locked server or to confirm a
+//! The prompt: how a host asks the user for the PIN, to unlock a locked server or to confirm a
 //! new service key.
 
 use std::future::Future;
@@ -12,13 +12,13 @@ use zeroize::Zeroizing;
 /// The PIN is the only kind of answer today. The check of the system itself, such as a
 /// fingerprint, is a later kind.
 pub enum Answer {
-    /// The PIN that the owner typed.
+    /// The PIN that the user typed.
     Pin(Zeroizing<String>),
-    /// No PIN: the owner canceled the prompt, or the prompt did not show.
+    /// No PIN: the user canceled the prompt, or the prompt did not show.
     Nothing,
 }
 
-/// Why the server asks the owner for the PIN. The prompt says it to the owner.
+/// Why the server asks the user for the PIN. The prompt says it to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason<'a> {
     /// A request needs an entry, and the server is locked. The PIN unlocks the server.
@@ -31,12 +31,12 @@ pub enum Reason<'a> {
 // @lat: [[architecture#Key abstractions#The prompt]]
 /// The prompt of a host.
 ///
-/// The server asks its owner through it when a request needs an entry and the server is locked,
+/// The server asks its user through it when a request needs an entry and the server is locked,
 /// and for each new service key. A host gives its own prompt, such as a pinentry program on a
 /// Linux machine. A host with no screen gives none: then a locked server refuses the request,
 /// and a new service key needs the PIN in the request.
 pub trait Prompt: Send + Sync {
-    /// Shows the prompt with its reason, and gives what the owner answers. With `wrong_pin`, the
+    /// Shows the prompt with its reason, and gives what the user answers. With `wrong_pin`, the
     /// PIN of the prompt before was wrong, and the prompt says so.
     ///
     /// The server shows one prompt at a time. It drops the future when no request waits for the

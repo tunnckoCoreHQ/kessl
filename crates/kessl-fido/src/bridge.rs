@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use kessl_core::client::Address;
 use soft_fido2_transport::ctaphid::ErrorCode;
-use soft_fido2_transport::{
-    Cmd, CommandHandler, CtapHidHandler, Error, Message, Packet, Result, UhidDevice,
-};
+use soft_fido2_transport::{Cmd, CommandHandler, CtapHidHandler, Message, Packet, UhidDevice};
+/// The error and the result of a [`Device`].
+pub use soft_fido2_transport::{Error, Result};
 
 /// The kernel keeps at most 31 unread packets of a browser for the bridge and drops the rest, so
 /// the bridge looks for a packet this often.

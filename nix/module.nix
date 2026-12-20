@@ -45,11 +45,11 @@ in
     systemd.user.services.kessl-server = {
       description = "The server of kessl";
       wantedBy = [ "default.target" ];
-      # `kessl-server run` calls `systemd-creds` to unseal the server key.
+      # `kessl server run` calls `systemd-creds` to unseal the server key.
       path = [ config.systemd.package ];
       serviceConfig = {
         ExecStart =
-          "${lib.getExe packages.kessl-server} run"
+          "${lib.getExe packages.kessl} server run"
           + lib.optionalString (cfg.lockAfter != null) " --lock-after ${lib.escapeShellArg cfg.lockAfter}";
         Restart = "on-failure";
         RestartSec = "5s";
@@ -67,12 +67,9 @@ in
       };
     };
 
-    # For `kessl-server init`, which the user runs by hand, and for the client `kessl`.
+    # For `kessl server init`, which the user runs by hand, and for the CLI.
     users.users = lib.genAttrs cfg.users (_: {
-      packages = [
-        packages.kessl
-        packages.kessl-server
-      ];
+      packages = [ packages.kessl ];
     });
   };
 }

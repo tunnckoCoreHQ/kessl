@@ -1,6 +1,7 @@
 ---
 cargo/kessl-cli: patch
 cargo/kessl-core: patch
+cargo/kessl-fido: patch
 cargo/kessl-server: patch
 ---
 

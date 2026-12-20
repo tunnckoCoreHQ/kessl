@@ -74,9 +74,9 @@ impl Machine {
         }
     }
 
-    /// The clients as the owner at the server binary reaches them: on the storage, with no
+    /// The clients as `kessl server clients` reaches them: on the storage, with no
     /// server.
-    fn owner(&self) -> Clients {
+    fn user(&self) -> Clients {
         Clients::new(self.storage.clone(), self.clock.clone())
     }
 
@@ -101,10 +101,10 @@ impl Machine {
         server.router(via)
     }
 
-    /// A new client that the owner at the server binary paired, on this router.
+    /// A new client that `kessl server clients` paired, on this router.
     async fn paired(&self, router: &Router, name: &str, access: ClientAccess) -> Client {
-        let made = self.owner().pairing_code(name, access).await.unwrap();
-        let paired = self.owner().pair(&made.code).await.unwrap();
+        let made = self.user().pairing_code(name, access).await.unwrap();
+        let paired = self.user().pair(&made.code).await.unwrap();
 
         Client {
             router: router.clone(),
@@ -220,10 +220,10 @@ fn is_hex(text: &str, length: usize) -> bool {
 async fn a_pairing_code_pairs_one_client_once_and_the_storage_keeps_no_code_and_no_token() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
 
     let new = json!({"name": "phone", "access": "sign"});
-    let (status, made) = owner.post("/v1/clients", new).await;
+    let (status, made) = user.post("/v1/clients", new).await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
     let id = made["id"].as_str().unwrap();
     let code = made["code"].as_str().unwrap();
@@ -240,7 +240,7 @@ async fn a_pairing_code_pairs_one_client_once_and_the_storage_keeps_no_code_and_
             "code": code,
         })
     );
-    let (_, listed) = owner.get("/v1/clients").await;
+    let (_, listed) = user.get("/v1/clients").await;
     assert_eq!(listed[1]["id"], id, "{listed}");
     assert_eq!(listed[1]["paired"], Value::Null, "{listed}");
 
@@ -273,7 +273,7 @@ async fn a_pairing_code_pairs_one_client_once_and_the_storage_keeps_no_code_and_
         "a pairing code works once"
     );
 
-    let (_, listed) = owner.get("/v1/clients").await;
+    let (_, listed) = user.get("/v1/clients").await;
     let names: Vec<&Value> = listed
         .as_array()
         .unwrap()
@@ -296,10 +296,10 @@ async fn a_pairing_code_pairs_one_client_once_and_the_storage_keeps_no_code_and_
 async fn a_pairing_code_ends_after_ten_minutes() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
     let new = json!({"name": "phone", "access": "full"});
 
-    let (_, late) = owner.post("/v1/clients", new.clone()).await;
+    let (_, late) = user.post("/v1/clients", new.clone()).await;
     machine.clock.set(NOW + TEN_MINUTES);
     let (status, body) = Client::not_paired(&router)
         .post("/v1/pair", json!({"code": late["code"]}))
@@ -308,10 +308,10 @@ async fn a_pairing_code_ends_after_ten_minutes() {
         (status, &body["error"]),
         (StatusCode::FORBIDDEN, &json!("wrong_code"))
     );
-    let (_, listed) = owner.get("/v1/clients").await;
+    let (_, listed) = user.get("/v1/clients").await;
     assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
 
-    let (_, in_time) = owner.post("/v1/clients", new).await;
+    let (_, in_time) = user.post("/v1/clients", new).await;
     assert_eq!(
         machine.client_files().await.len(),
         2,
@@ -326,13 +326,13 @@ async fn a_pairing_code_ends_after_ten_minutes() {
 async fn a_wrong_pairing_code_pairs_no_client() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
-    let (_, made) = owner
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let (_, made) = user
         .post("/v1/clients", json!({"name": "phone", "access": "full"}))
         .await;
     let code = made["code"].as_str().unwrap();
     let other_secret = format!("{}{}", &code[..16], "0".repeat(32));
-    let token_of_the_owner = owner.token.clone().unwrap();
+    let token_of_the_user = user.token.clone().unwrap();
     let new = Client::not_paired(&router);
 
     for wrong in [
@@ -343,7 +343,7 @@ async fn a_wrong_pairing_code_pairs_no_client() {
         &code[..47],
         &"0".repeat(48),
         other_secret.as_str(),
-        token_of_the_owner.as_str(),
+        token_of_the_user.as_str(),
     ] {
         let (status, body) = new.post("/v1/pair", json!({"code": wrong})).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{wrong:?}");
@@ -366,8 +366,8 @@ async fn a_wrong_pairing_code_pairs_no_client() {
 async fn a_request_with_no_client_token_gets_401_on_every_route_but_the_one_that_pairs() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
-    let (_, waiting) = owner
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let (_, waiting) = user
         .post("/v1/clients", json!({"name": "phone", "access": "full"}))
         .await;
     let of_a_client = format!("/v1/clients/{}", waiting["id"].as_str().unwrap());
@@ -400,16 +400,16 @@ async fn a_request_with_no_client_token_gets_401_on_every_route_but_the_one_that
 async fn a_client_with_the_access_sign_is_good_for_a_ctap_request_and_a_status_request_only() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
     let bridge = machine.paired(&router, "bridge", ClientAccess::Sign).await;
     let secret = json!({"kind": "note", "text": "a note"});
     let note = json!({"site": "example.com", "name": "todo", "secret": secret});
-    let (_, entry) = owner.post("/v1/entries", note).await;
+    let (_, entry) = user.post("/v1/entries", note).await;
     let of_entry = format!("/v1/entries/example.com/{}", entry["id"].as_str().unwrap());
     let code = format!("{of_entry}/code");
     let derive = format!("{of_entry}/derive");
-    let (_, listed) = owner.get("/v1/clients").await;
-    let of_the_owner = format!("/v1/clients/{}", listed[1]["id"].as_str().unwrap());
+    let (_, listed) = user.get("/v1/clients").await;
+    let of_the_user = format!("/v1/clients/{}", listed[1]["id"].as_str().unwrap());
 
     assert_eq!(
         bridge.get("/v1/status").await,
@@ -423,7 +423,12 @@ async fn a_client_with_the_access_sign_is_good_for_a_ctap_request_and_a_status_r
             Body::from(vec![GET_INFO]),
         )
         .await;
-    assert_eq!((status, answer[0]), (StatusCode::OK, 0x00));
+    // A server without the passkey logic answers no CTAP request, and the access `sign` gets past
+    // the check of the token to that answer.
+    match cfg!(feature = "passkey") {
+        true => assert_eq!((status, answer[0]), (StatusCode::OK, 0x00)),
+        false => assert_eq!(status, StatusCode::NOT_IMPLEMENTED),
+    }
 
     for (method, path) in [
         (Method::POST, "/v1/lock"),
@@ -439,7 +444,7 @@ async fn a_client_with_the_access_sign_is_good_for_a_ctap_request_and_a_status_r
         (Method::POST, "/v1/generate"),
         (Method::GET, "/v1/clients"),
         (Method::POST, "/v1/clients"),
-        (Method::DELETE, of_the_owner.as_str()),
+        (Method::DELETE, of_the_user.as_str()),
         (Method::GET, "/v1/ctap"),
         (Method::POST, "/v1/status"),
         (Method::GET, "/v1/nothing"),
@@ -450,11 +455,11 @@ async fn a_client_with_the_access_sign_is_good_for_a_ctap_request_and_a_status_r
     }
 
     assert_eq!(
-        owner.get("/v1/status").await,
+        user.get("/v1/status").await,
         (StatusCode::OK, json!({"locked": false})),
         "the access `sign` locks no server and removes no client"
     );
-    let (status, kept) = owner.get(&of_entry).await;
+    let (status, kept) = user.get(&of_entry).await;
     assert_eq!(
         (status, &kept["secret"]["text"]),
         (StatusCode::OK, &json!("a note")),
@@ -466,13 +471,13 @@ async fn a_client_with_the_access_sign_is_good_for_a_ctap_request_and_a_status_r
 async fn a_removed_client_stops_working_at_once() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
     let phone = machine.paired(&router, "phone", ClientAccess::Full).await;
     let tablet = machine.paired(&router, "tablet", ClientAccess::Sign).await;
-    let (_, waiting) = owner
+    let (_, waiting) = user
         .post("/v1/clients", json!({"name": "watch", "access": "sign"}))
         .await;
-    let (_, listed) = owner.get("/v1/clients").await;
+    let (_, listed) = user.get("/v1/clients").await;
     let id_of = |name: &str| {
         let clients = listed.as_array().unwrap();
         let client = clients.iter().find(|client| client["name"] == name);
@@ -481,34 +486,34 @@ async fn a_removed_client_stops_working_at_once() {
     };
 
     let of_the_phone = format!("/v1/clients/{}", id_of("phone"));
-    let (status, _) = owner.json(Method::DELETE, &of_the_phone, None).await;
+    let (status, _) = user.json(Method::DELETE, &of_the_phone, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, body) = phone.get("/v1/status").await;
     assert_eq!(
         (status, &body["error"]),
         (StatusCode::UNAUTHORIZED, &json!("unauthorized"))
     );
-    let (status, body) = owner.json(Method::DELETE, &of_the_phone, None).await;
+    let (status, body) = user.json(Method::DELETE, &of_the_phone, None).await;
     assert_eq!(
         (status, &body["error"]),
         (StatusCode::NOT_FOUND, &json!("not_found"))
     );
-    let (status, body) = owner.json(Method::DELETE, "/v1/clients/phone", None).await;
+    let (status, body) = user.json(Method::DELETE, "/v1/clients/phone", None).await;
     assert_eq!(
         (status, &body["error"]),
         (StatusCode::NOT_FOUND, &json!("not_found"))
     );
 
-    machine.owner().remove(&id_of("tablet")).await.unwrap();
+    machine.user().remove(&id_of("tablet")).await.unwrap();
     let (status, _) = tablet.get("/v1/status").await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,
-        "the server takes a client that the owner removed at the server binary at once"
+        "the server takes a client that `kessl server clients` removed at once"
     );
 
     let of_the_watch = format!("/v1/clients/{}", id_of("watch"));
-    let (status, _) = owner.json(Method::DELETE, &of_the_watch, None).await;
+    let (status, _) = user.json(Method::DELETE, &of_the_watch, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, body) = Client::not_paired(&router)
         .post("/v1/pair", json!({"code": waiting["code"]}))
@@ -519,7 +524,7 @@ async fn a_removed_client_stops_working_at_once() {
         "a removed pairing code pairs no client"
     );
 
-    let (status, listed) = owner.get("/v1/clients").await;
+    let (status, listed) = user.get("/v1/clients").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
     assert_eq!(listed[0]["name"], "laptop");
@@ -529,28 +534,28 @@ async fn a_removed_client_stops_working_at_once() {
 async fn a_locked_server_knows_its_clients_and_pairs_a_new_one_but_a_client_changes_none() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
-    let (_, listed) = owner.get("/v1/clients").await;
-    let of_the_owner = format!("/v1/clients/{}", listed[0]["id"].as_str().unwrap());
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let (_, listed) = user.get("/v1/clients").await;
+    let of_the_user = format!("/v1/clients/{}", listed[0]["id"].as_str().unwrap());
 
-    let (status, _) = owner.json(Method::POST, "/v1/lock", None).await;
+    let (status, _) = user.json(Method::POST, "/v1/lock", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(
-        owner.get("/v1/status").await,
+        user.get("/v1/status").await,
         (StatusCode::OK, json!({"locked": true}))
     );
     for (method, path) in [
         (Method::GET, "/v1/clients"),
         (Method::POST, "/v1/clients"),
-        (Method::DELETE, of_the_owner.as_str()),
+        (Method::DELETE, of_the_user.as_str()),
     ] {
-        let (status, body) = owner.json(method.clone(), path, None).await;
+        let (status, body) = user.json(method.clone(), path, None).await;
         assert_eq!(status, StatusCode::LOCKED, "{method} {path}");
         assert_eq!(body["error"], "locked", "{method} {path}");
     }
 
     let made = machine
-        .owner()
+        .user()
         .pairing_code("phone", ClientAccess::Full)
         .await
         .unwrap();
@@ -571,12 +576,12 @@ async fn a_locked_server_knows_its_clients_and_pairs_a_new_one_but_a_client_chan
 async fn a_server_keeps_its_clients_after_a_restart() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
-    let (_, before) = owner.get("/v1/clients").await;
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let (_, before) = user.get("/v1/clients").await;
 
     let restarted = Client {
         router: machine.run().await,
-        token: owner.token.clone(),
+        token: user.token.clone(),
     };
 
     let (status, after) = restarted.get("/v1/clients").await;
@@ -588,19 +593,19 @@ async fn a_server_keeps_its_clients_after_a_restart() {
 async fn a_client_name_has_from_1_to_64_characters_and_no_control_character() {
     let machine = Machine::init().await;
     let router = machine.run().await;
-    let owner = machine.paired(&router, "laptop", ClientAccess::Full).await;
+    let user = machine.paired(&router, "laptop", ClientAccess::Full).await;
     let longest = "ä".repeat(64);
     let too_long = "a".repeat(65);
 
     for name in ["", "a\nb", "a\u{1b}[2J", too_long.as_str()] {
         let new = json!({"name": name, "access": "full"});
-        let (status, body) = owner.post("/v1/clients", new).await;
+        let (status, body) = user.post("/v1/clients", new).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
         assert_eq!(body["error"], "invalid_name", "{name:?}");
     }
     for access in ["", "admin", "Full"] {
         let new = json!({"name": "phone", "access": access});
-        let (status, body) = owner.post("/v1/clients", new).await;
+        let (status, body) = user.post("/v1/clients", new).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{access:?}");
         assert_eq!(body["error"], "bad_request", "{access:?}");
     }
@@ -608,7 +613,7 @@ async fn a_client_name_has_from_1_to_64_characters_and_no_control_character() {
 
     for name in ["my phone", "laptop", longest.as_str()] {
         let new = json!({"name": name, "access": "sign"});
-        let (status, made) = owner.post("/v1/clients", new).await;
+        let (status, made) = user.post("/v1/clients", new).await;
         assert_eq!(status, StatusCode::CREATED, "{name:?}");
         assert_eq!(made["name"], name);
     }

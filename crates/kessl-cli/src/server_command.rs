@@ -1,42 +1,54 @@
-//! The startup of the server on a Linux machine: the settings, the storage, the key protection, the
-//! clock, the timer of the idle lock, the prompt, and the listeners.
-
-mod pinentry;
+//! The command `kessl server`: the server of a vault on this machine. Its commands make a vault,
+//! run the server, give a second server a slot, recover and rotate the server key, change the
+//! PIN, copy the vault, and manage the clients. The pieces of the machine are in the library of
+//! `kessl-server`, in `kessl_server::machine`.
 
 use std::error::Error;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
-use std::future::IntoFuture;
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{Args, Subcommand};
 use kessl_core::settings::{Environment, Machine, Program, Setting};
 use kessl_core::vault::{KeyPair, Storage, Vault};
-use kessl_server::{
-    Client, ClientAccess, Clients, Clock, KeyProtection, Opener, Prompt, Server, Via,
-};
+use kessl_server::machine::{self, Pinentry, SystemClock, SystemdCreds};
+use kessl_server::{Client, ClientAccess, Clients, Opener, Prompt, Server};
 use qrcode::render::unicode::Dense1x2;
-use tokio::net::{TcpListener, UnixListener};
 use zeroize::Zeroizing;
 
-use crate::pinentry::Pinentry;
-
 const SERVER_KEY_FILE: &str = "server.key";
-const CREDENTIAL_NAME: &str = "kessl-server-key";
 const PIN_VARIABLE: &str = "KESSL_PIN";
 const NEW_PIN_VARIABLE: &str = "KESSL_NEW_PIN";
 /// How often the timer of this machine looks if the idle time of the server is over.
 const IDLE_TIMER_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Parser)]
-#[command(name = "kessl-server", version, about)]
-struct Cli {
+/// The flags of `kessl server`. A flag here takes the place of the global flag of `kessl` with
+/// the same name, so `kessl server` takes the settings of the server and no setting of the CLI.
+#[derive(Args)]
+#[command(version, after_help = kessl_core::settings::HELP)]
+pub struct Command {
+    #[command(flatten)]
+    flags: Flags,
+
+    /// The global flag `--json` of the CLI, which the server refuses.
+    #[arg(long, global = true, hide = true)]
+    json: bool,
+
+    /// The global flag `--server` of the CLI, which the server refuses.
+    #[arg(long, global = true, hide = true)]
+    server: Option<String>,
+
+    /// The global flag `--client-token-file` of the CLI, which the server refuses.
+    #[arg(long, global = true, hide = true)]
+    client_token_file: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -47,7 +59,7 @@ enum Commands {
     ///
     /// The PIN comes from $KESSL_PIN, else from a prompt without echo that asks twice.
     #[command(after_help = kessl_core::settings::HELP)]
-    Init(Flags),
+    Init,
     /// Listen, and make the vault first when there is none yet
     ///
     /// A new vault takes its PIN as `init` does, and the server starts unlocked. A server with a
@@ -56,9 +68,6 @@ enum Commands {
     /// for each new service key.
     #[command(after_help = kessl_core::settings::HELP)]
     Run {
-        #[command(flatten)]
-        flags: Flags,
-
         /// Lock the server after this long with no use of an entry, such as 30m or 8h. The value
         /// `never` turns the idle lock off [default: 10m]
         #[arg(long, value_name = "TIME")]
@@ -74,15 +83,12 @@ enum Commands {
     /// The command makes no vault. Give the recipient to the command `add-server` of a server
     /// that holds the vault. The PIN of the new server key comes as `init` takes it.
     #[command(after_help = kessl_core::settings::HELP)]
-    Join(Flags),
+    Join,
     /// Give the server key of another server a slot in every file of the vault
     ///
     /// The PIN of this server comes from $KESSL_PIN, else from a prompt without echo.
     #[command(after_help = kessl_core::settings::HELP)]
     AddServer {
-        #[command(flatten)]
-        flags: Flags,
-
         /// The recipient that the command `join` printed on the other server. Whoever changes
         /// it on the way gets a slot in every file
         recipient: String,
@@ -95,9 +101,6 @@ enum Commands {
     /// of this vault first.
     #[command(after_help = kessl_core::settings::HELP)]
     Recover {
-        #[command(flatten)]
-        flags: Flags,
-
         /// The recipient of the server key to replace. A vault with one server key needs none
         #[arg(long, value_name = "RECIPIENT")]
         replace: Option<String>,
@@ -108,13 +111,13 @@ enum Commands {
     /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice. The command prints the
     /// recipient of the new server key first. Stop the server of this vault first.
     #[command(after_help = kessl_core::settings::HELP)]
-    Rotate(Flags),
+    Rotate,
     /// Change the PIN of the vault
     ///
     /// The PIN comes from $KESSL_PIN, else from a prompt without echo. The new PIN comes from
     /// $KESSL_NEW_PIN, else from a prompt without echo that asks twice.
     #[command(after_help = kessl_core::settings::HELP)]
-    Pin(Flags),
+    Pin,
     /// Copy the files of the vault both ways between its storage and another storage
     ///
     /// Of two files of one entry, the one with the later time inside wins, and a delete mark
@@ -122,9 +125,6 @@ enum Commands {
     /// from a prompt without echo.
     #[command(after_help = kessl_core::settings::HELP)]
     Copy {
-        #[command(flatten)]
-        flags: Flags,
-
         /// The other storage, as a URL, such as s3://bucket/folder. A storage with the S3 API
         /// takes its settings from the AWS_* variables
         other: String,
@@ -135,9 +135,6 @@ enum Commands {
     /// `paired` or `waiting`. A running server takes each change at once.
     #[command(after_help = kessl_core::settings::HELP)]
     Clients {
-        #[command(flatten)]
-        flags: Flags,
-
         #[command(subcommand)]
         command: Option<ClientsCommand>,
     },
@@ -224,50 +221,47 @@ impl FromStr for LockAfter {
     }
 }
 
-/// The key protection of a Linux machine: `systemd-creds --user`.
-struct SystemdCreds;
-
-impl KeyProtection for SystemdCreds {
-    fn seal(&self, server_key: &[u8]) -> io::Result<Vec<u8>> {
-        systemd_creds("encrypt", server_key)
+/// Runs one command of the server.
+pub fn main(command: Command) -> ExitCode {
+    let flags_of_the_cli = [
+        ("--json", command.json),
+        ("--server", command.server.is_some()),
+        ("--client-token-file", command.client_token_file.is_some()),
+    ];
+    for (flag, is_given) in flags_of_the_cli {
+        if is_given {
+            let reason = format!("the server takes no {flag}\n");
+            clap::Error::raw(ErrorKind::UnknownArgument, reason).exit();
+        }
     }
 
-    fn unseal(&self, sealed: &[u8]) -> io::Result<Vec<u8>> {
-        systemd_creds("decrypt", sealed)
-    }
-}
-
-/// The clock of a Linux machine: the system clock.
-struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Duration {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-    }
-}
-
-#[tokio::main]
-async fn main() -> ExitCode {
-    let result = match Cli::parse().command {
-        Commands::Init(flags) => init(flags).await,
-        Commands::Run {
-            flags,
-            lock_after,
-            pinentry,
-        } => run(flags, lock_after, pinentry).await,
-        Commands::Join(flags) => join(flags),
-        Commands::AddServer { flags, recipient } => add_server(flags, &recipient).await,
-        Commands::Recover { flags, replace } => recover(flags, replace).await,
-        Commands::Rotate(flags) => rotate(flags).await,
-        Commands::Pin(flags) => pin(flags),
-        Commands::Copy { flags, other } => copy(flags, &other).await,
-        Commands::Clients { flags, command } => clients(flags, command).await,
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("kessl server: {error}");
+            return ExitCode::FAILURE;
+        }
     };
+    let flags = command.flags;
+    let result = runtime.block_on(async {
+        match command.command {
+            Commands::Init => init(flags).await,
+            Commands::Run {
+                lock_after,
+                pinentry,
+            } => run(flags, lock_after, pinentry).await,
+            Commands::Join => join(flags),
+            Commands::AddServer { recipient } => add_server(flags, &recipient).await,
+            Commands::Recover { replace } => recover(flags, replace).await,
+            Commands::Rotate => rotate(flags).await,
+            Commands::Pin => pin(flags),
+            Commands::Copy { other } => copy(flags, &other).await,
+            Commands::Clients { command } => clients(flags, command).await,
+        }
+    });
 
     if let Err(error) = result {
-        eprintln!("kessl-server: {error}");
+        eprintln!("kessl server: {error}");
         return ExitCode::FAILURE;
     }
 
@@ -320,7 +314,7 @@ async fn run(
     };
     if prompt.is_none() {
         eprintln!(
-            "kessl-server: no pinentry program {}, so a locked server asks for no PIN, and a new \
+            "kessl server: no pinentry program {}, so a locked server asks for no PIN, and a new \
              service key takes the PIN from the client",
             pinentry.display()
         );
@@ -336,40 +330,27 @@ async fn run(
     );
     match pin {
         Some(pin) => server.unlock(Some(&pin)).await?,
-        None => eprintln!("kessl-server: the server starts locked, and {unlocks_by}"),
+        None => eprintln!("kessl server: the server starts locked, and {unlocks_by}"),
     }
 
     if idle_time.is_some() {
         tokio::spawn(idle_timer(server.clone()));
     }
 
-    let (on_socket, _socket_lock) = listen_on_socket(&socket)?;
+    let (on_socket, _socket_lock) = machine::listen_on_socket(&socket)?;
     let on_tcp = match listen {
-        Some(address) => Some(listen_on_tcp(address).await?),
+        Some(address) => Some(machine::listen_on_tcp(address).await?),
         None => None,
     };
 
-    let until_ctrl_c = || async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-
-    let socket_serves =
-        axum::serve(on_socket, server.router(Via::Socket)).with_graceful_shutdown(until_ctrl_c());
-    match on_tcp {
-        None => socket_serves.await?,
-        Some(on_tcp) => {
-            let tcp_serves = axum::serve(on_tcp, server.router(Via::Network))
-                .with_graceful_shutdown(until_ctrl_c());
-            tokio::try_join!(socket_serves.into_future(), tcp_serves.into_future())?;
-        }
-    }
+    machine::serve(&server, on_socket, on_tcp).await?;
 
     Ok(())
 }
 
-/// The command `clients`: the owner at the server binary lists the clients of the vault, asks for
-/// a pairing code for a new one, or removes one. It needs no running server and no PIN, because
-/// the clients are plain files in the storage.
+/// The command `clients`: the user at the server lists the clients of the vault, asks for a
+/// pairing code for a new one, or removes one. It needs no running server and no PIN, because the
+/// clients are plain files in the storage.
 async fn clients(flags: Flags, command: Option<ClientsCommand>) -> Result<(), Box<dyn Error>> {
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
@@ -501,7 +482,7 @@ async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, B
     refuse_server_key(dir)?;
 
     let no_terminal =
-        "no vault yet, and no terminal to ask for a PIN: run `kessl-server init` in a terminal";
+        "no vault yet, and no terminal to ask for a PIN: run `kessl server init` in a terminal";
     let pin = new_pin(PIN_VARIABLE, no_terminal)?;
 
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
@@ -521,7 +502,7 @@ fn join(flags: Flags) -> Result<(), Box<dyn Error>> {
 
     let pin = new_pin(
         PIN_VARIABLE,
-        "no terminal to ask for a PIN: run `kessl-server join` in a terminal",
+        "no terminal to ask for a PIN: run `kessl server join` in a terminal",
     )?;
 
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
@@ -530,7 +511,7 @@ fn join(flags: Flags) -> Result<(), Box<dyn Error>> {
 
     println!("{}", made.recipient);
     eprintln!("This is the recipient of the new server key. It opens no file yet.");
-    eprintln!("Give it to `kessl-server add-server` on a server that holds the vault.");
+    eprintln!("Give it to `kessl server add-server` on a server that holds the vault.");
 
     Ok(())
 }
@@ -670,60 +651,9 @@ async fn idle_timer(server: Server) {
         tokio::time::sleep(IDLE_TIMER_INTERVAL).await;
 
         if server.lock_if_idle().await {
-            eprintln!("kessl-server: the idle time is over, so the server is locked");
+            eprintln!("kessl server: the idle time is over, so the server is locked");
         }
     }
-}
-
-// @lat: [[architecture#The server on a machine#The socket of the vault]]
-/// Listens on the socket of a vault, in a folder that only the user of the server can open.
-///
-/// The second value is the lock of the socket, in the file beside it that ends in `.lock`. One
-/// server of a vault holds it until its process ends. So a socket file with no holder of the lock
-/// is the one of a server that stopped, and the next server removes it.
-fn listen_on_socket(socket: &Path) -> Result<(UnixListener, File), Box<dyn Error>> {
-    let folder = socket.parent().expect("the socket is in a folder");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)?;
-    // Only the owner of a folder can set its mode. So this closes a folder that was open to other
-    // users, and it fails for a folder that another user made.
-    fs::set_permissions(folder, Permissions::from_mode(0o700))?;
-
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(socket.with_extension("lock"))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            return Err(format!("another server listens on {}", socket.display()).into());
-        }
-        Err(TryLockError::Error(error)) => return Err(error.into()),
-    }
-
-    match fs::remove_file(socket) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
-    let listener = UnixListener::bind(socket)
-        .map_err(|error| format!("cannot listen on {}: {error}", socket.display()))?;
-    eprintln!("kessl-server: listening on {}", socket.display());
-
-    Ok((listener, lock))
-}
-
-async fn listen_on_tcp(address: SocketAddr) -> io::Result<TcpListener> {
-    let listener = TcpListener::bind(address).await?;
-    eprintln!(
-        "kessl-server: listening on {}, with no TLS",
-        listener.local_addr()?
-    );
-
-    Ok(listener)
 }
 
 /// The PIN in a variable. An empty variable counts as not set.
@@ -757,7 +687,7 @@ fn new_pin(variable: &str, no_terminal: &str) -> Result<Zeroizing<String>, Box<d
     Ok(pin)
 }
 
-/// A secret that the owner gives: all of a standard input that is no terminal, without one line
+/// A secret that the user gives: all of a standard input that is no terminal, without one line
 /// end, else the answer to a prompt without echo.
 fn secret_from_input(prompt: &str, name: &str) -> Result<Zeroizing<String>, Box<dyn Error>> {
     let stdin = io::stdin();
@@ -807,31 +737,4 @@ fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()?;
 
     fs::rename(&new_path, path)
-}
-
-fn systemd_creds(action: &str, input: &[u8]) -> io::Result<Vec<u8>> {
-    let mut child = Command::new("systemd-creds")
-        .args(["--user", action])
-        .arg(format!("--name={CREDENTIAL_NAME}"))
-        .args(["-", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .expect("the standard input is a pipe")
-        .write_all(input)?;
-
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let reason = String::from_utf8_lossy(&output.stderr);
-        return Err(io::Error::other(format!(
-            "systemd-creds {action} failed: {}",
-            reason.trim()
-        )));
-    }
-
-    Ok(output.stdout)
 }

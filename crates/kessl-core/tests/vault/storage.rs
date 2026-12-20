@@ -36,7 +36,7 @@ async fn a_file_url_is_a_local_folder_that_keeps_the_vault() {
 }
 
 #[tokio::test]
-async fn a_memory_url_is_a_storage_that_ends_with_its_owner() {
+async fn a_memory_url_is_a_storage_that_ends_with_the_value_that_holds_it() {
     let server_key = KeyPair::generate();
     let _: Vault = Vault::create(
         storage_from_url("memory:///", []).unwrap(),

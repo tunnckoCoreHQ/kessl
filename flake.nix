@@ -12,21 +12,13 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      # Each binary, and the crate that builds it. The binary `kessl` runs the bridge as
-      # `kessl bridge`.
-      programs = {
-        kessl = "kessl-cli";
-        kessl-server = "kessl-server";
-      };
     in
     {
-      packages = forEachSystem (
-        system:
-        lib.mapAttrs (
-          program: crate:
-          nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix { inherit program crate; }
-        ) programs
-      );
+      # One binary, `kessl`, which runs the server as `kessl server` and the bridge as
+      # `kessl bridge`.
+      packages = forEachSystem (system: {
+        kessl = nixpkgs.legacyPackages.${system}.callPackage ./nix/package.nix { };
+      });
 
       nixosModules.default = import ./nix/module.nix self;
     };

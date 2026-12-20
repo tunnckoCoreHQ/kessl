@@ -79,7 +79,7 @@ async fn a_marked_entry_is_not_found_and_is_in_no_list() {
     }
 }
 
-/// A passkey keeps its id, the hex of its credential id. So a passkey that the owner deleted
+/// A passkey keeps its id, the hex of its credential id. So a passkey that the user deleted
 /// and adds again comes to the path of its mark.
 #[tokio::test]
 async fn a_new_entry_with_the_id_of_a_deleted_one_takes_the_place_of_its_mark() {
