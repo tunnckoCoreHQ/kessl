@@ -98,3 +98,119 @@ pub fn secret_of_every_kind() -> Vec<kessl_vault::Secret> {
 
     secrets
 }
+
+/// A storage that runs the work of another writer once: right before the first write of a
+/// file that is not `meta.age`. So a test puts a change between a look of a vault at the
+/// storage and its write.
+pub fn interrupted(
+    storage: Storage,
+    other_writer: impl Future<Output = ()> + Send + 'static,
+) -> Storage {
+    std::sync::Arc::new(interrupted::Interrupted {
+        storage,
+        other_writer: std::sync::Mutex::new(Some(Box::pin(other_writer))),
+        gives_tags: true,
+    })
+}
+
+/// A storage that gives no tag for a file, as a storage with the S3 API can.
+pub fn without_tags(storage: Storage) -> Storage {
+    std::sync::Arc::new(interrupted::Interrupted {
+        storage,
+        other_writer: std::sync::Mutex::new(None),
+        gives_tags: false,
+    })
+}
+
+mod interrupted {
+    use std::fmt;
+    use std::sync::Mutex;
+
+    use futures_util::future::BoxFuture;
+    use futures_util::stream::BoxStream;
+    use kessl_vault::Storage;
+    use object_store::path::Path;
+    use object_store::{
+        CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+        PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
+    };
+
+    pub struct Interrupted {
+        pub storage: Storage,
+        pub other_writer: Mutex<Option<BoxFuture<'static, ()>>>,
+        pub gives_tags: bool,
+    }
+
+    impl fmt::Debug for Interrupted {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "Interrupted({:?})", self.storage)
+        }
+    }
+
+    impl fmt::Display for Interrupted {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "Interrupted({})", self.storage)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectStore for Interrupted {
+        async fn put_opts(
+            &self,
+            location: &Path,
+            payload: PutPayload,
+            opts: PutOptions,
+        ) -> Result<PutResult> {
+            let other_writer = match location.as_ref() {
+                "vault/meta.age" => None,
+                _ => self.other_writer.lock().unwrap().take(),
+            };
+            if let Some(other_writer) = other_writer {
+                other_writer.await;
+            }
+
+            let mut written = self.storage.put_opts(location, payload, opts).await?;
+            if !self.gives_tags {
+                written.e_tag = None;
+            }
+
+            Ok(written)
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &Path,
+            opts: PutMultipartOptions,
+        ) -> Result<Box<dyn MultipartUpload>> {
+            self.storage.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
+            let mut result = self.storage.get_opts(location, options).await?;
+            if !self.gives_tags {
+                result.meta.e_tag = None;
+            }
+
+            Ok(result)
+        }
+
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, Result<Path>>,
+        ) -> BoxStream<'static, Result<Path>> {
+            self.storage.delete_stream(locations)
+        }
+
+        fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+            self.storage.list(prefix)
+        }
+
+        async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
+            self.storage.list_with_delimiter(prefix).await
+        }
+
+        async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> Result<()> {
+            self.storage.copy_opts(from, to, options).await
+        }
+    }
+}

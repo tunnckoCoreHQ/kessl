@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
 use kessl_server::{Clock, KeyProtection, Server, Tokens};
-use kessl_vault::Storage;
+use kessl_vault::{KeyPair, Storage, Vault};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -54,6 +54,22 @@ enum Commands {
         /// `never` turns the idle lock off [default: $KESSL_LOCK_AFTER, then 10m]
         #[arg(long, value_name = "TIME")]
         lock_after: Option<LockAfter>,
+    },
+    /// Make the server key and the tokens of a second server, and print its recipient
+    ///
+    /// The command makes no vault. Give the recipient to the command `add-server` of a server
+    /// that holds the vault. The PIN of the new server key comes as `init` takes it.
+    Join(Settings),
+    /// Give the server key of another server a slot in every file of the vault
+    ///
+    /// The PIN of this server comes from $KESSL_PIN, else from a prompt without echo.
+    AddServer {
+        #[command(flatten)]
+        settings: Settings,
+
+        /// The recipient that the command `join` printed on the other server. Whoever changes
+        /// it on the way gets a slot in every file
+        recipient: String,
     },
 }
 
@@ -130,6 +146,11 @@ async fn main() -> ExitCode {
             settings,
             lock_after,
         } => run(settings, lock_after).await,
+        Commands::Join(settings) => join(settings),
+        Commands::AddServer {
+            settings,
+            recipient,
+        } => add_server(settings, &recipient).await,
     };
 
     if let Err(error) = result {
@@ -202,24 +223,88 @@ async fn run(settings: Settings, lock_after: Option<LockAfter>) -> Result<(), Bo
 ///
 /// The server on a Linux machine makes no vault without a PIN.
 async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, Box<dyn Error>> {
+    refuse_server_files(dir)?;
+
+    let no_terminal =
+        "no vault yet, and no terminal to ask for a PIN: run `kessl-server init` in a terminal";
+    let pin = new_pin(no_terminal)?;
+
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let made = kessl_server::init(storage, &SystemdCreds, Some(&pin)).await?;
+    write_server_files(dir, &made.sealed_server_key, &made.tokens)?;
+
+    println!("{}", made.recovery_key);
+    eprintln!("This is the recovery key. Keep it offline: kessl does not show it again.");
+
+    Ok(pin)
+}
+
+fn join(settings: Settings) -> Result<(), Box<dyn Error>> {
+    let dir = server_dir(settings.dir, &settings.vault)?;
+    refuse_server_files(&dir)?;
+
+    let pin = new_pin("no terminal to ask for a PIN: run `kessl-server join` in a terminal")?;
+
+    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    let made = kessl_server::join(&SystemdCreds, Some(&pin))?;
+    write_server_files(&dir, &made.sealed_server_key, &made.tokens)?;
+
+    println!("{}", made.recipient);
+    eprintln!("This is the recipient of the new server key. It opens no file yet.");
+    eprintln!("Give it to `kessl-server add-server` on a server that holds the vault.");
+
+    Ok(())
+}
+
+async fn add_server(settings: Settings, recipient: &str) -> Result<(), Box<dyn Error>> {
+    let dir = server_dir(settings.dir, &settings.vault)?;
+    let storage = open_storage(settings.store, &settings.vault)?;
+    let server_key = open_server_key(&dir)?;
+
+    let vault: Vault = Vault::open(storage, &server_key).await?;
+    vault.add_recipient(recipient.trim()).await?;
+
+    eprintln!("The recipient has a slot in every file of the vault.");
+
+    Ok(())
+}
+
+/// Stops a command that would write over a server key or a token.
+fn refuse_server_files(dir: &Path) -> Result<(), Box<dyn Error>> {
     for file in [SERVER_KEY_FILE, CLIENT_TOKEN_FILE, BRIDGE_TOKEN_FILE] {
         if dir.join(file).exists() {
             return Err(format!("{} already exists", dir.join(file).display()).into());
         }
     }
 
-    let pin = new_pin()?;
+    Ok(())
+}
 
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let made = kessl_server::init(storage, &SystemdCreds, Some(&pin)).await?;
-    write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
-    write_private(&dir.join(CLIENT_TOKEN_FILE), made.tokens.client.as_bytes())?;
-    write_private(&dir.join(BRIDGE_TOKEN_FILE), made.tokens.bridge.as_bytes())?;
+/// Writes the sealed server key and the two tokens to the folder of the server's own files.
+fn write_server_files(dir: &Path, sealed_server_key: &[u8], tokens: &Tokens) -> io::Result<()> {
+    write_private(&dir.join(SERVER_KEY_FILE), sealed_server_key)?;
+    write_private(&dir.join(CLIENT_TOKEN_FILE), tokens.client.as_bytes())?;
+    write_private(&dir.join(BRIDGE_TOKEN_FILE), tokens.bridge.as_bytes())
+}
 
-    println!("{}", made.recovery_key);
-    eprintln!("This is the recovery key. Keep it offline: kessl does not show it again.");
+/// Opens the server key of a folder, as an unlock does. The PIN comes from the variable
+/// `KESSL_PIN`, else from a prompt without echo.
+fn open_server_key(dir: &Path) -> Result<KeyPair, Box<dyn Error>> {
+    let file = dir.join(SERVER_KEY_FILE);
+    let sealed_server_key =
+        fs::read(&file).map_err(|error| format!("cannot read {}: {error}", file.display()))?;
 
-    Ok(pin)
+    let pin = match pin_variable() {
+        Some(pin) => pin,
+        None if io::stdin().is_terminal() => Zeroizing::new(rpassword::prompt_password("PIN: ")?),
+        None => return Err("no terminal to ask for the PIN: set $KESSL_PIN".into()),
+    };
+
+    Ok(kessl_server::open_server_key(
+        &SystemdCreds,
+        &sealed_server_key,
+        Some(&pin),
+    )?)
 }
 
 /// The idle time of the server: from the flag, else from the variable `KESSL_LOCK_AFTER`, else 10
@@ -263,18 +348,17 @@ fn pin_variable() -> Option<Zeroizing<String>> {
         .map(Zeroizing::new)
 }
 
-/// The PIN of a new vault: from the variable, else from a prompt without echo that asks twice.
-/// It refuses a PIN that the server library does not take, before the command makes a file.
-fn new_pin() -> Result<Zeroizing<String>, Box<dyn Error>> {
+/// The PIN of a new server key: from the variable, else from a prompt without echo that asks
+/// twice. It refuses a PIN that the server library does not take, before the command makes a
+/// file. With no variable and no terminal, it stops with the reason `no_terminal`.
+fn new_pin(no_terminal: &str) -> Result<Zeroizing<String>, Box<dyn Error>> {
     if let Some(pin) = pin_variable() {
         kessl_server::check_pin(&pin)?;
 
         return Ok(pin);
     }
     if !io::stdin().is_terminal() {
-        let reason =
-            "no vault yet, and no terminal to ask for a PIN: run `kessl-server init` in a terminal";
-        return Err(reason.into());
+        return Err(no_terminal.into());
     }
 
     let pin = Zeroizing::new(rpassword::prompt_password("New PIN: ")?);

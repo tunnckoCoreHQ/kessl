@@ -9,4 +9,4 @@ mod session;
 
 pub use clock::Clock;
 pub use protection::KeyProtection;
-pub use server::{Error, Init, Server, Tokens, check_pin, init};
+pub use server::{Error, Init, Joined, Server, Tokens, check_pin, init, join, open_server_key};

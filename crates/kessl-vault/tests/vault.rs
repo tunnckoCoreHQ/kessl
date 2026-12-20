@@ -34,7 +34,7 @@ async fn a_vault_does_not_open_with_another_key() {
 
         let opened: Result<Vault, Error> = Vault::open(storage, &KeyPair::generate()).await;
 
-        assert!(matches!(opened, Err(Error::Decrypt(_))));
+        assert!(matches!(opened, Err(Error::NoSlot)));
     }
 }
 

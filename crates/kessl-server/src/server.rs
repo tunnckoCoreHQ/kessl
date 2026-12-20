@@ -50,6 +50,14 @@ pub struct Init {
     pub recovery_key: String,
 }
 
+/// What `join` makes for the host of a second server, and for the server that holds the vault.
+pub struct Joined {
+    pub sealed_server_key: Vec<u8>,
+    pub tokens: Tokens,
+    /// The recipient of the new server key. `Vault::add_recipient` gives it its slots.
+    pub recipient: String,
+}
+
 /// The two tokens of a server. Each one has a name, so a host cannot give one for the other.
 #[derive(Clone)]
 pub struct Tokens {
@@ -108,10 +116,8 @@ pub fn check_pin(pin: &str) -> Result<(), Error> {
 /// Makes a vault in the storage: the server key, the recovery key, the client token, and the
 /// bridge token.
 ///
-/// The host decides if the vault has a PIN. With a PIN, the text of the server key is encrypted
-/// with the PIN first, and the key protection seals that file. Then an unlock needs the key
-/// protection and the PIN. With no PIN, the key protection alone unlocks. A PIN is any text of 4
-/// characters or more.
+/// The host decides if the vault has a PIN, and the PIN seals the server key as
+/// [`seal_server_key`] says. A PIN is any text of 4 characters or more.
 ///
 /// The server key is sealed before the vault is made, so a protection that fails leaves no vault
 /// that no server can open.
@@ -131,10 +137,7 @@ pub async fn init(
         bridge: new_token()?,
     };
 
-    let sealed_server_key = match pin {
-        Some(pin) => protection.seal(&server_key.to_pin_file(pin)?)?,
-        None => protection.seal(Zeroizing::new(server_key.to_text()).as_bytes())?,
-    };
+    let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
     let _: Vault = Vault::create(storage, &server_key, &recovery_key).await?;
 
     Ok(Init {
@@ -144,8 +147,65 @@ pub async fn init(
     })
 }
 
+/// Makes what a second server needs for a vault that another server holds: its own server key,
+/// its client token, and its bridge token. It makes no vault and reads no storage.
+///
+/// The new server key opens no file yet. A server that holds the vault gives the recipient its
+/// slots with `Vault::add_recipient`. The PIN is as for [`init`].
+pub fn join(protection: &dyn KeyProtection, pin: Option<&str>) -> Result<Joined, Error> {
+    if let Some(pin) = pin {
+        check_pin(pin)?;
+    }
+
+    let server_key = KeyPair::generate();
+    let tokens = Tokens {
+        client: new_token()?,
+        bridge: new_token()?,
+    };
+
+    let sealed_server_key = seal_server_key(protection, &server_key, pin)?;
+
+    Ok(Joined {
+        sealed_server_key,
+        tokens,
+        recipient: server_key.recipient(),
+    })
+}
+
+/// Seals a server key for the host of the server.
+///
+/// With a PIN, the text of the server key is encrypted with the PIN first, and the key
+/// protection seals that file. Then an unlock needs the key protection and the PIN. With no
+/// PIN, the key protection alone unlocks.
+pub fn seal_server_key(
+    protection: &dyn KeyProtection,
+    server_key: &KeyPair,
+    pin: Option<&str>,
+) -> Result<Vec<u8>, Error> {
+    let sealed = match pin {
+        Some(pin) => protection.seal(&server_key.to_pin_file(pin)?)?,
+        None => protection.seal(Zeroizing::new(server_key.to_text()).as_bytes())?,
+    };
+
+    Ok(sealed)
+}
+
+/// Opens a sealed server key: the key protection unseals it, and then it is the text of the
+/// server key, or a file that the PIN opens.
+///
+/// A server key with a PIN needs it here. A server key with no PIN takes none.
+pub fn open_server_key(
+    protection: &dyn KeyProtection,
+    sealed_server_key: &[u8],
+    pin: Option<&str>,
+) -> Result<KeyPair, Error> {
+    let unsealed = Zeroizing::new(protection.unseal(sealed_server_key)?);
+
+    server_key_in(&unsealed, pin)
+}
+
 impl Server {
-    /// A locked server on a storage, with the sealed server key and the tokens that `init` left
+    /// A locked server on a storage, with the sealed server key and the tokens that `init` or `join` left
     /// for it.
     ///
     /// With an idle time, the server locks itself after that long with no use of an entry.

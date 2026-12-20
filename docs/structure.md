@@ -28,7 +28,7 @@ kessl/
 │   │   │   ├── storage.rs      # Storage and storage_from_url
 │   │   │   ├── error.rs        # Error
 │   │   │   └── utils.rs        # Bytes as base64 text in JSON
-│   │   └── tests/              # entries, generator, keys, storage, uses, vault, and common/
+│   │   └── tests/              # entries, generator, keys, recipients, storage, uses, vault, and common/
 │   ├── kessl-server/           # The server: a library and the binary kessl-server
 │   │   ├── src/
 │   │   │   ├── lib.rs          # The public names of the crate
@@ -38,7 +38,7 @@ kessl/
 │   │   │   ├── passkey.rs      # SecurityKey, Passkey: the passkey logic
 │   │   │   ├── session.rs      # One CTAP request against the vault
 │   │   │   ├── protection.rs   # The trait KeyProtection
-│   │   │   └── main.rs         # The commands init and run, SystemdCreds, SystemClock, the idle timer
+│   │   │   └── main.rs         # The commands, SystemdCreds, SystemClock, the idle timer
 │   │   └── tests/              # api, passkey, chain, and machine (needs a TPM)
 │   ├── kessl-bridge/           # The bridge: a library and the binary kessl-bridge
 │   │   ├── src/
@@ -97,3 +97,4 @@ kessl/
 - 2026-12-20: The library of `kessl-server` takes the PIN as a value.
 - 2026-12-20: Added the idle lock to `server.rs` and the idle timer to `main.rs`.
 - 2026-12-20: Added `.sampo/` and the action `nightly-version`.
+- 2026-12-20: Added the test `recipients` of the vault.

@@ -1273,3 +1273,89 @@ async fn a_server_stays_unlocked_until_its_whole_idle_time_is_over() {
     clock.pass_millis(1);
     assert!(server.lock_if_idle().await, "one second after the unlock");
 }
+
+fn note(name: &str) -> Value {
+    json!({"site": "example.com", "name": name, "secret": {"kind": "note", "text": "a note"}})
+}
+
+/// What the command `add-server` does on the machine of a server that holds the vault.
+async fn add_server(machine: &Machine, recipient: &str) {
+    let server_key = kessl_server::open_server_key(&Plain, &machine.sealed_server_key, None);
+    let vault: Vault = Vault::open(machine.storage.clone(), &server_key.unwrap())
+        .await
+        .unwrap();
+
+    vault.add_recipient(recipient).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_server_serves_the_vault_after_the_first_gives_its_server_key_a_slot() {
+    let first = Machine::init().await;
+    let first_client = first.run().await;
+    let (_, before) = first_client.post("/v1/entries", note("before")).await;
+
+    let joined = kessl_server::join(&Plain, None).unwrap();
+    let second = Machine {
+        storage: first.storage.clone(),
+        sealed_server_key: joined.sealed_server_key,
+        tokens: joined.tokens,
+        clock: first.clock.clone(),
+    };
+    let (no_slot, _) = second.server(None);
+    let unlocked = no_slot.unlock(None).await;
+    assert!(matches!(
+        unlocked,
+        Err(kessl_server::Error::Vault(kessl_vault::Error::NoSlot))
+    ));
+
+    add_server(&first, &joined.recipient).await;
+    let (status, after) = first_client.post("/v1/entries", note("after")).await;
+    assert_eq!(status, StatusCode::CREATED, "the first server did not stop");
+
+    let second_client = second.run().await;
+    let (status, listed) = second_client.get("/v1/entries").await;
+    let mut names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names, ["after", "before"]);
+    for entry in [&before, &after] {
+        let path = format!("/v1/entries/example.com/{}", entry["id"].as_str().unwrap());
+        let (status, got) = second_client.get(&path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(got["secret"]["text"], "a note");
+    }
+
+    let (status, _) = second_client
+        .post("/v1/entries", note("of the second"))
+        .await;
+    let (_, listed) = first_client.get("/v1/entries").await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(listed.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_second_server_has_a_server_key_and_tokens_of_its_own() {
+    let first = Machine::init().await;
+    let joined = kessl_server::join(&Plain, Some("1234")).unwrap();
+
+    assert!(KeyPair::is_pin_file(&joined.sealed_server_key));
+    let needed = kessl_server::open_server_key(&Plain, &joined.sealed_server_key, None);
+    assert!(matches!(needed, Err(kessl_server::Error::PinNeeded)));
+    let wrong = kessl_server::open_server_key(&Plain, &joined.sealed_server_key, Some("4321"));
+    assert!(matches!(wrong, Err(kessl_server::Error::WrongPin)));
+    let server_key =
+        kessl_server::open_server_key(&Plain, &joined.sealed_server_key, Some("1234")).unwrap();
+    assert_eq!(server_key.recipient(), joined.recipient);
+    assert!(joined.recipient.starts_with("age1pq1"));
+
+    let first_key = kessl_server::open_server_key(&Plain, &first.sealed_server_key, None).unwrap();
+    assert_ne!(server_key.to_text(), first_key.to_text());
+    assert_ne!(joined.tokens.client, first.tokens.client);
+    assert_ne!(joined.tokens.bridge, first.tokens.bridge);
+    assert_ne!(joined.tokens.client, joined.tokens.bridge);
+}

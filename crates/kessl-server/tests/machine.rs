@@ -621,3 +621,125 @@ fn run_locks_an_idle_server_with_its_timer_when_no_request_comes() {
 
     assert_eq!(status_of(&server, &token), r#"{"locked":true}"#);
 }
+
+fn add_note(server: &Running, client_token: &str, name: &str) {
+    let entry = format!(
+        r#"{{"site":"example.com","name":"{name}","secret":{{"kind":"note","text":"a note"}}}}"#
+    );
+    let created = ureq::post(format!("http://{}/v1/entries", server.address))
+        .header("Authorization", format!("Bearer {client_token}"))
+        .header("Content-Type", "application/json")
+        .send(entry)
+        .unwrap();
+
+    assert_eq!(created.status(), 201);
+}
+
+#[test]
+fn join_makes_the_files_of_a_second_server_and_no_vault() {
+    let home = Home::new();
+
+    let join = home
+        .command("join")
+        .args(["--vault", "second"])
+        .output()
+        .unwrap();
+
+    let recipient = String::from_utf8(join.stdout).unwrap();
+    let dir = home.config().join("kessl/second");
+    assert!(
+        join.status.success(),
+        "{}",
+        String::from_utf8_lossy(&join.stderr)
+    );
+    assert!(recipient.starts_with("age1pq1"), "{recipient}");
+    assert!(recipient.ends_with('\n'), "{recipient}");
+    for file in ["server.key", "client.token", "bridge.token"] {
+        let mode = fs::metadata(dir.join(file)).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600, "{file}");
+    }
+    assert!(!home.data().exists(), "join makes no vault");
+
+    let again = home
+        .command("join")
+        .args(["--vault", "second"])
+        .output()
+        .unwrap();
+    assert!(
+        !again.status.success(),
+        "a second join keeps the server key"
+    );
+}
+
+#[test]
+fn a_second_server_serves_the_vault_of_the_first_after_add_server() {
+    let home = Home::new();
+    home.init(&[]);
+    let store = format!("file://{}", home.data().join("kessl/default").display());
+    let first_token = fs::read_to_string(home.config().join("kessl/default/client.token")).unwrap();
+    let first = home.run(&[]);
+    add_note(&first, &first_token, "before");
+
+    let join = home
+        .command("join")
+        .args(["--vault", "second"])
+        .output()
+        .unwrap();
+    let recipient = String::from_utf8(join.stdout).unwrap();
+    let no_slot = home
+        .command("run")
+        .args(["--vault", "second", "--store", &store])
+        .output()
+        .unwrap();
+    let reason = String::from_utf8_lossy(&no_slot.stderr);
+    assert!(!no_slot.status.success());
+    assert!(reason.contains("no slot"), "{reason}");
+
+    let added = home.command("add-server").arg(&recipient).output().unwrap();
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    add_note(&first, &first_token, "after");
+
+    let second = home.run(&["--vault", "second", "--store", &store]);
+    let second_token = fs::read_to_string(home.config().join("kessl/second/client.token")).unwrap();
+    let entries = entries_of_example_com(&second, &second_token);
+    assert!(entries.contains(r#""name":"before""#), "{entries}");
+    assert!(entries.contains(r#""name":"after""#), "{entries}");
+    assert_ne!(second_token, first_token);
+}
+
+#[test]
+fn add_server_needs_the_pin_of_its_server_and_a_text_that_is_a_recipient() {
+    let home = Home::new();
+    home.init(&[]);
+    let join = home
+        .command("join")
+        .args(["--vault", "second"])
+        .output()
+        .unwrap();
+    let recipient = String::from_utf8(join.stdout).unwrap();
+    let stopped = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    let wrong_pin = stopped(
+        home.command("add-server")
+            .arg(&recipient)
+            .env("KESSL_PIN", "4321"),
+    );
+    assert!(wrong_pin.contains("the PIN is wrong"), "{wrong_pin}");
+    let no_pin = stopped(
+        home.command("add-server")
+            .arg(&recipient)
+            .env_remove("KESSL_PIN"),
+    );
+    assert!(no_pin.contains("$KESSL_PIN"), "{no_pin}");
+    let no_recipient = stopped(home.command("add-server").arg("age1pq1notarecipient"));
+    assert!(no_recipient.contains("not a recipient"), "{no_recipient}");
+}

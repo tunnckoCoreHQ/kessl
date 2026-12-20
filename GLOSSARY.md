@@ -44,12 +44,16 @@ The key that encrypts one entry. Each entry has its own, and each slot holds a c
 _Avoid_: File key, data key
 
 **Server key**:
-The key pair that gives a server its slot in every entry.
+The key pair that gives a server its slot in every entry. Each server has its own.
 _Avoid_: Master key, vault key
 
 **Recovery key**:
 A key pair that the owner keeps offline. It has a slot in every entry, so it opens the vault when no server can.
 _Avoid_: Backup key, master key
+
+**Recipient**:
+The public text of a server key or of the recovery key. The vault keeps the list of its recipients, and every file has one slot for each of them.
+_Avoid_: Public key
 
 **Client token**:
 The secret that a client sends with each request, so the server knows the client. It is good for every request.

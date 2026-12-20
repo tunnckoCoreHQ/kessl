@@ -175,6 +175,23 @@ kessl-bridge --vault work
 
 The command `kessl-server run` writes its address to the file `server.address` in its own folder, so the bridge and the client need only the name of the vault. Each vault has its own folders, server key, recovery key, PIN, client token, and bridge token. The bridge of the vault `default` makes the security key `kessl`, and the bridge of every other vault makes `kessl (<name>)`, so a browser shows which one it asks.
 
+### A second server
+
+Two servers can hold one vault, each with its own server key. The new server makes its key, and a server that holds the vault gives that key a slot in every file:
+
+```sh
+# On the new server. It prints the recipient of its server key.
+kessl-server join > second.recipient
+
+# On a server that holds the vault. It writes every file again.
+kessl-server add-server "$(cat second.recipient)"
+
+# On the new server, with the storage that both servers use.
+kessl-server run --store s3://bucket/kessl
+```
+
+The command `join` asks for a PIN as `init` does, and it makes no vault. The command `add-server` opens the server key of its own server, so it asks for the PIN of that server. The server of the vault can run during the command, and it needs no restart. Whoever changes the recipient on its way gets a slot in every file, so carry it over a channel that you trust. See [ADR-0010](docs/adr/0010-each-server-has-its-own-server-key.md).
+
 ### The client
 
 The binary `kessl` is a client like `pass`, made for agents first. A secret comes in on the standard input, and a value goes out on the standard output alone, so every command works in a pipe. Only `kessl unlock` may prompt: it takes the PIN from the variable `KESSL_PIN`, else from a piped standard input, else from a prompt without echo. Every command takes `--json`.
@@ -225,7 +242,7 @@ curl -H "Authorization: Bearer $token" -d '{"recipe":"phrase","words":6,"separat
 The vault has three layers of keys.
 
 1. **The entry key.** Each entry file has its own entry key, which `age` makes new for that file. It encrypts that one entry.
-2. **The server key and the recovery key.** Each entry file has two slots: one for the server key and one for the recovery key. A slot is a copy of the entry key that one of the two keys opens. Any one slot opens the entry.
+2. **The server key and the recovery key.** Each entry file has one slot for the server key of each server and one for the recovery key. A slot is a copy of the entry key that one of these keys opens. Any one slot opens the entry.
 3. **The PIN and the machine.** The two together open the server key. Nothing opens the recovery key: you keep it offline.
 
 | What | Where it is | What it gives |
@@ -255,7 +272,7 @@ The server folder has the mode `0700`, and the three files in it have the mode `
 
 **What the tests check.** Depot CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`. The tests need no TPM and no `/dev/uhid`.
 
-- The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site.
+- The vault. Every kind goes the same way through the storage. Every file has a slot for each recipient. A second server key gets its slots, and a server that runs writes for it with no restart. The recovery key alone opens an entry file through plain `age`. The storage shows no site name, and the vault refuses a file that was moved to the folder of another site.
 - The codes, the derived keys, and every recipe of the generator.
 - The HTTP API. A request without a token gets `401`, and so does a request with the bridge token for anything but a CTAP request or the state of the server. A locked server refuses every request for an entry, and a vault with a PIN unlocks only with the PIN. Every kind goes through every route for an entry.
 - The idle lock, with a clock that the tests move. A server locks itself after its idle time, only a use of an entry starts that time again, and the timer of the binary locks an idle server when no request comes.
