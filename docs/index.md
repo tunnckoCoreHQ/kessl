@@ -20,6 +20,7 @@ This folder holds the documentation of kessl for agents and people. Start with `
 | [settings.md](settings.md) | Every setting of the three binaries: its names, the four places that give its value, the config file, and the command `kessl settings` |
 | [development.md](development.md) | The checks, the tests that need a real machine, the merge queue, the changesets, and the releases |
 | [nix.md](nix.md) | The flake with its two packages, and the NixOS module |
+| [linux.md](linux.md) | The setup on Linux with no Nix: the binaries, the module `uhid`, the access to `/dev/uhid`, `systemd-creds`, a pinentry program, and the two user services |
 | [webassembly.md](webassembly.md) | What compiles for WebAssembly today, and what does not yet |
 | [workers.md](workers.md) | How someone deploys the server and its vault to his own Cloudflare account |
 | [adr/](adr/) | The decisions, one file each |
