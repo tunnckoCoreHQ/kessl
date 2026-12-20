@@ -11,8 +11,8 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
+use kessl_core::vault::{KeyPair, Storage};
 use kessl_server::{Answer, ClientAccess, Clients, Clock, KeyProtection, Prompt, Server, Via};
-use kessl_vault::{KeyPair, Storage};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -82,7 +82,7 @@ impl Machine {
     }
 
     async fn init_in(storage_url: &str) -> Self {
-        let storage = kessl_vault::storage_from_url(storage_url, []).unwrap();
+        let storage = kessl_core::vault::storage_from_url(storage_url, []).unwrap();
         let made = kessl_server::init(storage.clone(), &Plain, None)
             .await
             .unwrap();
@@ -556,7 +556,7 @@ async fn a_service_key_is_good_only_while_the_storage_holds_its_file() {
 #[tokio::test]
 async fn a_use_with_a_service_key_does_not_start_the_idle_time_again() {
     // Only a vault with a PIN has an idle lock.
-    let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
     let made = kessl_server::init(storage.clone(), &Plain, Some("1234"))
         .await
         .unwrap();
@@ -613,7 +613,7 @@ impl Prompt for CountingPrompt {
 
 #[tokio::test]
 async fn a_request_with_a_service_key_never_shows_the_prompt_of_a_locked_server() {
-    let storage = kessl_vault::storage_from_url("memory:///", []).unwrap();
+    let storage = kessl_core::vault::storage_from_url("memory:///", []).unwrap();
     let made = kessl_server::init(storage.clone(), &Plain, Some("1234"))
         .await
         .unwrap();

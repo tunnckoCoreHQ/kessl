@@ -1,0 +1,56 @@
+[package]
+name = "kessl-core"
+description = "The core of kessl: the vault, the settings, and what the clients share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# The storage with the S3 API. The entry of `object_store` for the targets
+# that are not `wasm32` adds the rest of its feature `aws`.
+s3 = ["dep:object_store", "object_store/aws-base", "object_store/reqwest"]
+
+[dependencies]
+age = { version = "0.13", default-features = false }
+base64 = "0.23"
+bip39 = "3"
+diceware_wordlists = "1"
+futures-util = "0.3"
+hex = "0.4"
+hkdf = "0.13"
+hmac = "0.13"
+object_store = { version = "0.14", default-features = false, features = ["fs"] }
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+totp-rs = { version = "6", default-features = false, features = ["alloc"] }
+url = "2"
+uuid = "1"
+zeroize = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+async-trait = "0.1"
+tempfile = "3"
+tiny_http = "0.12"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+# The storage of a local folder takes a lock of the operating system, in `src/vault/storage.rs`.
+# The module `client` builds only for Unix, and it reaches a server with `ureq`.
+[target.'cfg(unix)'.dependencies]
+async-trait = "0.1"
+ureq = "3"
+
+# `getrandom` has no source of random bytes on `wasm32-unknown-unknown` by
+# default. The feature `wasm_js` takes them from the Web Crypto API.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+# The feature `aws` of `object_store` brings `aws-lc-rs`, which does not build
+# for `wasm32`. This entry is on only with the feature `s3`.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+object_store = { version = "0.14", default-features = false, features = ["aws"], optional = true }

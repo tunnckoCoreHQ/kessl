@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use kessl_vault::{Access, KeyPair, Storage, Vault};
+use kessl_core::vault::{Access, KeyPair, Storage, Vault};
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
@@ -64,7 +64,7 @@ pub enum Error {
     Storage(#[from] object_store::Error),
 
     #[error(transparent)]
-    Vault(#[from] kessl_vault::Error),
+    Vault(#[from] kessl_core::vault::Error),
 }
 
 /// What `init` makes for the host of the server and for the owner.
@@ -259,7 +259,7 @@ pub async fn replace_server_key(
     };
 
     let sealed_server_key = seal_server_key(protection, server_key, pin)?;
-    kessl_vault::replace_server_key(&storage, opener, old.as_deref(), server_key).await?;
+    kessl_core::vault::replace_server_key(&storage, opener, old.as_deref(), server_key).await?;
 
     Ok(Replaced { sealed_server_key })
 }
@@ -508,7 +508,7 @@ impl Server {
                 access: key.access,
                 vault: Arc::new(vault),
             })),
-            Err(kessl_vault::Error::NoServiceKey) => Ok(None),
+            Err(kessl_core::vault::Error::NoServiceKey) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -574,7 +574,7 @@ fn server_key_in(unsealed: &[u8], pin: Option<&str>) -> Result<KeyPair, Error> {
     let pin = pin.ok_or(Error::PinNeeded)?;
 
     KeyPair::from_pin_file(unsealed, pin).map_err(|error| match error {
-        kessl_vault::Error::WrongPin => Error::WrongPin,
+        kessl_core::vault::Error::WrongPin => Error::WrongPin,
         _ => Error::ServerKey,
     })
 }

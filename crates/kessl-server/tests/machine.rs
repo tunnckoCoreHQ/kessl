@@ -14,9 +14,9 @@ use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
-use kessl_client::Address;
-use kessl_settings::{Program, Setting};
-use kessl_vault::KeyPair;
+use kessl_core::client::Address;
+use kessl_core::settings::{Program, Setting};
+use kessl_core::vault::KeyPair;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use ureq::RequestBuilder;
@@ -91,7 +91,7 @@ fn serve(mut command: Command, runtime: &Path, vault: &str) -> Running {
 /// Pairs a new client with a running server over the socket of its vault, as a client on this
 /// machine does on its first request, and gives its client token.
 fn pair(server: &Running, access: &str) -> String {
-    kessl_client::pair_here(&server.address, "test", access, Duration::from_secs(10))
+    kessl_core::client::pair_here(&server.address, "test", access, Duration::from_secs(10))
         .unwrap()
         .token
 }
@@ -358,7 +358,7 @@ fn the_owner_at_the_binary_adds_lists_and_removes_a_client_of_a_running_server()
     assert!(added.status.success(), "{}", error_of(&added));
     let url = String::from_utf8(added.stdout).unwrap();
     assert!(url.starts_with(&format!("http://{tcp_address}/#")), "{url}");
-    let sign_token = kessl_client::pair(&url, Duration::from_secs(10))
+    let sign_token = kessl_core::client::pair(&url, Duration::from_secs(10))
         .unwrap()
         .token;
     let full_token = pair(&server, "full");

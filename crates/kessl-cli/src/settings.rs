@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::{env, fs};
 
-use kessl_client::{Address, Pairing};
-use kessl_settings::{Machine, Setting, Source};
+use kessl_core::client::{Address, Pairing};
+use kessl_core::settings::{Machine, Setting, Source};
 
 use crate::failure::{Failure, WRONG_TOKEN};
 use crate::server::TIMEOUT;
@@ -80,9 +80,9 @@ fn pair_here(address: &Address, vault: &str) -> Result<String, Failure> {
         );
         return Err(Failure::new(WRONG_TOKEN, "no_token", reason));
     };
-    let file = kessl_client::pairing_file(PROGRAM, vault)?;
+    let file = kessl_core::client::pairing_file(PROGRAM, vault)?;
 
-    let pairing = kessl_client::pair_here(address, PROGRAM, "full", TIMEOUT)?;
+    let pairing = kessl_core::client::pair_here(address, PROGRAM, "full", TIMEOUT)?;
     pairing.write(&file)?;
 
     Ok(pairing.token)

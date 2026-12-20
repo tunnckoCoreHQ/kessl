@@ -4,18 +4,17 @@ This page says which crates compile for the target `wasm32-unknown-unknown` toda
 
 ## What compiles
 
-The crate `kessl-vault`, the library of `kessl-server`, and the crate `kessl-settings` compile for `wasm32-unknown-unknown`. The vault crate compiles with and without the cargo feature `s3`. The job `wasm` in `.depot/workflows/ci.yml` runs these checks:
+The crate `kessl-core` and the library of `kessl-server` compile for `wasm32-unknown-unknown`. On this target `kessl-core` has its modules `vault` and `settings`, and it compiles with and without the cargo feature `s3`. The job `wasm` in `.depot/workflows/ci.yml` runs these checks:
 
 ```sh
-cargo check -p kessl-vault --target wasm32-unknown-unknown
-cargo check -p kessl-vault --target wasm32-unknown-unknown --features s3
+cargo check -p kessl-core --target wasm32-unknown-unknown
+cargo check -p kessl-core --target wasm32-unknown-unknown --features s3
 cargo check -p kessl-server --lib --target wasm32-unknown-unknown
-cargo check -p kessl-settings --target wasm32-unknown-unknown
 ```
 
-The settings crate gives the names of the settings and the order of the places that give a value, so a server on this target takes each setting from the variable of the same name. Its module `machine.rs`, with the settings of a Linux machine, builds only for Unix. See [settings.md](settings.md).
+The module `settings` gives the names of the settings and the order of the places that give a value, so a server on this target takes each setting from the variable of the same name. Its file `src/settings/machine.rs`, with the settings of a Linux machine, builds only for Unix. See [settings.md](settings.md).
 
-Two parts of `crates/kessl-vault/Cargo.toml` make the vault crate compile:
+Two parts of `crates/kessl-core/Cargo.toml` make the module `vault` compile:
 
 - On this target, `getrandom` has the feature `wasm_js`, so the random bytes come from the Web Crypto API.
 - The feature `s3` turns on `aws-base` and `reqwest` of `object_store` on every target. A second entry of `object_store`, for every target that is not `wasm32`, adds the feature `aws`. That feature brings `aws-lc-rs`, which does not build for this target. On Linux, the feature `s3` gives the same features of `object_store` as `aws` alone.
@@ -41,4 +40,4 @@ A storage of a server on this target must take a put with `PutMode::Create` and 
 ## What does not work yet
 
 - **Signed requests to the S3 API.** `object_store` signs each request with a `CryptoProvider`. The two that it has are `aws-lc-rs` and `ring`, and neither is on for this target. Without one, `object_store` gives the error `NotSupported` when it signs. A server on this target must give a `CryptoProvider` to the S3 builder of `object_store`, and `storage_from_url` has no argument for it.
-- **The crates `kessl-bridge`, `kessl-client`, and `kessl-cli`.** They run on the machine of a person, and nothing checks them on this target.
+- **The crates `kessl-bridge` and `kessl-cli`, and the module `client` of `kessl-core`.** They run on the machine of a person. The module `client` builds only for Unix, so `kessl-core` leaves it out on this target, and nothing checks the two crates on this target.

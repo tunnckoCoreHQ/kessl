@@ -12,11 +12,10 @@ name = "kessl"
 path = "src/main.rs"
 
 [dependencies]
-kessl-client = { path = "../kessl-client" }
+kessl-core = { path = "../kessl-core" }
 
 clap = { version = "4", features = ["derive"] }
 humantime = "2"
-kessl-settings = { path = "../kessl-settings" }
 percent-encoding = "2"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rpassword = "7"

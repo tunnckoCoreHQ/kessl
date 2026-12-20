@@ -7,7 +7,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use kessl_vault::{Access, Entry, Recipe, Secret};
+use kessl_core::vault::{Access, Entry, Recipe, Secret};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::error::Category;
@@ -91,9 +91,9 @@ impl From<Locked> for ApiError {
     }
 }
 
-impl From<kessl_vault::Error> for ApiError {
-    fn from(error: kessl_vault::Error) -> Self {
-        use kessl_vault::Error;
+impl From<kessl_core::vault::Error> for ApiError {
+    fn from(error: kessl_core::vault::Error) -> Self {
+        use kessl_core::vault::Error;
 
         let (status, code) = match error {
             Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
@@ -389,7 +389,7 @@ async fn replace_entry(
         entry.updated = server.now();
 
         match vault.put(&entry).await {
-            Err(kessl_vault::Error::Changed) => continue,
+            Err(kessl_core::vault::Error::Changed) => continue,
             stored => stored?,
         }
 
@@ -446,7 +446,7 @@ async fn derive_key(
 async fn generate(body: Bytes) -> Result<Json<Value>, ApiError> {
     let recipe: Recipe = read_json(&body)?;
 
-    let value = kessl_vault::generate(&recipe)?;
+    let value = kessl_core::vault::generate(&recipe)?;
 
     Ok(Json(json!({"value": value})))
 }

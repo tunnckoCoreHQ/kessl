@@ -12,7 +12,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, iter};
 
-use kessl_settings::{Program, Setting};
+use kessl_core::settings::{Program, Setting};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 

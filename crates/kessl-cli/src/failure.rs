@@ -45,8 +45,8 @@ impl Failure {
 }
 
 /// A setting that the client cannot take is a usage failure.
-impl From<kessl_settings::Error> for Failure {
-    fn from(error: kessl_settings::Error) -> Self {
+impl From<kessl_core::settings::Error> for Failure {
+    fn from(error: kessl_core::settings::Error) -> Self {
         Self::usage(error.to_string())
     }
 }
@@ -61,9 +61,9 @@ pub fn exit_of(status: u16) -> u8 {
     }
 }
 
-impl From<kessl_client::Error> for Failure {
-    fn from(error: kessl_client::Error) -> Self {
-        use kessl_client::Error;
+impl From<kessl_core::client::Error> for Failure {
+    fn from(error: kessl_core::client::Error) -> Self {
+        use kessl_core::client::Error;
 
         let message = error.to_string();
         match error {

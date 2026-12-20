@@ -2,11 +2,9 @@
 resolver = "3"
 members = [
     "crates/kessl-bridge",
-    "crates/kessl-client",
     "crates/kessl-cli",
+    "crates/kessl-core",
     "crates/kessl-server",
-    "crates/kessl-settings",
-    "crates/kessl-vault",
     "crates/kessl-worker",
 ]
 

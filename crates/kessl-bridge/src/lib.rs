@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kessl_client::Address;
+use kessl_core::client::Address;
 use soft_fido2_transport::ctaphid::ErrorCode;
 use soft_fido2_transport::{
     Cmd, CommandHandler, CtapHidHandler, Error, Message, Packet, Result, UhidDevice,

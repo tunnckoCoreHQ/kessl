@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use kessl_core::vault::{KeyPair, Storage, Vault};
 use kessl_server::{ClientAccess, Clients, Clock, KeyProtection, Server, Via};
-use kessl_vault::{KeyPair, Storage, Vault};
 use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
@@ -204,7 +204,7 @@ impl VaultServer {
         }
         match made {
             Ok(_) => {}
-            Err(kessl_vault::Error::VaultExists) => {
+            Err(kessl_core::vault::Error::VaultExists) => {
                 return error(409, "vault_exists", "the bucket already holds a vault");
             }
             Err(failure) => return error(500, "internal", &failure.to_string()),

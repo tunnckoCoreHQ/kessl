@@ -18,7 +18,7 @@ kessl is a post-quantum vault for passkeys and secrets, in the line of `pass` an
 
 ## Architecture Style
 
-A cargo workspace of seven crates: a library for the vault, a server with a library and a binary, a bridge with a library and a binary, a command-line client with a binary, a library for the settings of the three binaries, a library that the bridge and the client share to reach a server, and the server on Cloudflare Workers. The server is one process with one HTTP API. It answers on the socket of its vault, which only its user can open, and on a TCP address only when the owner adds one. Each client is a separate process that pairs with the server once, and then holds only the address of the server and its own client token. The access of the client says what that client token is good for: `full` for the client `kessl`, and `sign` for the bridge. A client on the machine of its server pairs itself over the socket, and a client on another machine pairs with a pairing URL. kessl wraps existing crates and has no cryptography of its own.
+A cargo workspace with the core library `kessl-core`, a server with a library and a binary, a bridge with a library and a binary, a command-line client with a binary, and the server on Cloudflare Workers. The core library has three modules: the vault, the settings of the three binaries, and what the bridge and the client share to reach a server. The server is one process with one HTTP API. It answers on the socket of its vault, which only its user can open, and on a TCP address only when the owner adds one. Each client is a separate process that pairs with the server once, and then holds only the address of the server and its own client token. The access of the client says what that client token is good for: `full` for the client `kessl`, and `sign` for the bridge. A client on the machine of its server pairs itself over the socket, and a client on another machine pairs with a pairing URL. kessl wraps existing crates and has no cryptography of its own.
 
 ## Key Concepts
 
@@ -56,7 +56,7 @@ A cargo workspace of seven crates: a library for the vault, a server with a libr
 | `kessl` | `crates/kessl-cli/src/main.rs` | The command-line client: it asks a running server, and every command works in a pipe. It pairs itself over the socket, and `kessl pair <url>` pairs it from another machine. See [cli.md](cli.md). |
 | HTTP API | `crates/kessl-server/src/api.rs` | The routes under `/v1` |
 | `kessl_server` | `crates/kessl-server/src/lib.rs` | `Server`, `init`, `join`, `replace_server_key`, `Opener`, `open_server_key`, `seal_server_key`, `check_pin`, `Clients`, `ClientAccess`, `Via`, `KeyProtection`, `Clock`, `Prompt`, `Answer`, and the module `passkey` |
-| `kessl_vault` | `crates/kessl-vault/src/lib.rs` | `Vault`, `Copied`, `Entry`, `Secret`, `KeyPair`, `ServiceKey`, `Access`, `Storage`, `Recipe`, `generate`, and `replace_server_key` |
+| `kessl_core::vault` | `crates/kessl-core/src/vault.rs` | `Vault`, `Copied`, `Entry`, `Secret`, `KeyPair`, `ServiceKey`, `Access`, `Storage`, `Recipe`, `generate`, and `replace_server_key` |
 | `kessl_bridge` | `crates/kessl-bridge/src/lib.rs` | `Server`, `Device`, `device_name`, `make_device`, and `run` |
-| `kessl_settings` | `crates/kessl-settings/src/lib.rs` | `Setting`, `Program`, `Value`, `Source`, `ConfigFile`, `Machine`, and `Environment`. See [settings.md](settings.md). |
-| `kessl_client` | `crates/kessl-client/src/lib.rs` | `Address`, `Pairing`, `pair`, `pair_here`, `pairing_file`, and `pairing_url` |
+| `kessl_core::settings` | `crates/kessl-core/src/settings.rs` | `Setting`, `Program`, `Value`, `Source`, `ConfigFile`, `Machine`, and `Environment`. See [settings.md](settings.md). |
+| `kessl_core::client` | `crates/kessl-core/src/client.rs` | `Address`, `Pairing`, `pair`, `pair_here`, `pairing_file`, and `pairing_url`. It builds only for Unix. |

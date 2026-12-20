@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use kessl_bridge::Server;
-use kessl_client::{Address, Pairing};
-use kessl_settings::{Environment, Machine, Program, Setting};
+use kessl_core::client::{Address, Pairing};
+use kessl_core::settings::{Environment, Machine, Program, Setting};
 
 /// A locked server asks its owner for the PIN before it answers, so the bridge waits as long as
 /// a person needs to type one. The keepalive packets keep the browser waiting in that time.
@@ -19,7 +19,7 @@ const PROGRAM: &str = "kessl-bridge";
 
 /// The bridge of kessl: a virtual security key that passes each request to a server
 #[derive(Parser)]
-#[command(name = "kessl-bridge", version, about, after_help = kessl_settings::HELP)]
+#[command(name = "kessl-bridge", version, about, after_help = kessl_core::settings::HELP)]
 struct Flags {
     /// The name of the vault, which picks the socket, the pairing, and the name of the device [default: default]
     #[arg(long, global = true)]
@@ -67,9 +67,9 @@ fn main() -> ExitCode {
 /// the server and the client token under the vault name.
 fn pair(url: &str, flags: &Flags) -> Result<(), Box<dyn Error>> {
     let settings = settings_of(flags)?;
-    let file = kessl_client::pairing_file(PROGRAM, &settings.vault().text)?;
+    let file = kessl_core::client::pairing_file(PROGRAM, &settings.vault().text)?;
 
-    let pairing = kessl_client::pair(url, SERVER_TIMEOUT)?;
+    let pairing = kessl_core::client::pair(url, SERVER_TIMEOUT)?;
     pairing.write(&file)?;
     eprintln!(
         "kessl-bridge: paired as {}, with the access {}",
@@ -125,9 +125,9 @@ fn pair_here(address: &Address, vault: &str) -> Result<String, Box<dyn Error>> {
         );
         return Err(reason.into());
     };
-    let file = kessl_client::pairing_file(PROGRAM, vault)?;
+    let file = kessl_core::client::pairing_file(PROGRAM, vault)?;
 
-    let pairing = kessl_client::pair_here(address, PROGRAM, "sign", SERVER_TIMEOUT)?;
+    let pairing = kessl_core::client::pair_here(address, PROGRAM, "sign", SERVER_TIMEOUT)?;
     pairing.write(&file)?;
     eprintln!("kessl-bridge: paired over the socket, with the access sign");
 
@@ -135,7 +135,7 @@ fn pair_here(address: &Address, vault: &str) -> Result<String, Box<dyn Error>> {
 }
 
 /// The settings of the bridge on this machine.
-fn settings_of(flags: &Flags) -> Result<Machine, kessl_settings::Error> {
+fn settings_of(flags: &Flags) -> Result<Machine, kessl_core::settings::Error> {
     let flags = [
         (Setting::Vault, flags.vault.clone()),
         (Setting::Dir, flags.dir.clone()),

@@ -14,7 +14,7 @@ use std::{env, iter};
 
 use aws_lc_rs::{digest, signature as independent};
 use kessl_bridge::Device;
-use kessl_client::Address;
+use kessl_core::client::Address;
 use soft_fido2_crypto::ecdh::KeyPair;
 use soft_fido2_crypto::pin_protocol::v2;
 use soft_fido2_ctap::cbor::{self, Value};
@@ -174,7 +174,7 @@ fn init(folder: &Path) {
 fn pair_the_bridge(folder: &Path) -> String {
     let address = Address::Socket(socket_of(folder));
 
-    kessl_client::pair_here(&address, "kessl-bridge", "sign", SERVER_TIMEOUT)
+    kessl_core::client::pair_here(&address, "kessl-bridge", "sign", SERVER_TIMEOUT)
         .unwrap()
         .token
 }

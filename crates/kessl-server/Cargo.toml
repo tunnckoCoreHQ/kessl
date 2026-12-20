@@ -9,11 +9,11 @@ publish = false
 
 [features]
 # The storage with the S3 API.
-s3 = ["kessl-vault/s3"]
+s3 = ["kessl-core/s3"]
 
 # What the library needs on every target. It builds for `wasm32-unknown-unknown`.
 [dependencies]
-kessl-vault = { path = "../kessl-vault" }
+kessl-core = { path = "../kessl-core" }
 
 axum = { version = "0.8", default-features = false, features = ["json", "query"] }
 futures-util = "0.3"
@@ -37,7 +37,6 @@ zeroize = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 humantime = "2"
-kessl-settings = { path = "../kessl-settings" }
 percent-encoding = "2"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rpassword = "7"
@@ -47,7 +46,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 [dev-dependencies]
 aws-lc-rs = "1.20"
 kessl-bridge = { path = "../kessl-bridge" }
-kessl-client = { path = "../kessl-client" }
 soft-fido2-crypto = "0.21"
 soft-fido2-transport = "0.21"
 tempfile = "3"
