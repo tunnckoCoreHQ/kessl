@@ -4,11 +4,9 @@
 //! `kessl-server`, in `kessl_server::machine`.
 
 use std::error::Error;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::net::SocketAddr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -18,16 +16,13 @@ use clap::error::ErrorKind;
 use clap::{Args, Subcommand};
 use kessl_core::settings::{Environment, Machine, Program, Setting};
 use kessl_core::vault::{KeyPair, Storage, Vault};
-use kessl_server::machine::{self, Pinentry, SystemClock, SystemdCreds};
+use kessl_server::machine::{self, Pinentry, ServerKeyFile, SystemClock, SystemdCreds};
 use kessl_server::{Client, ClientAccess, Clients, Opener, Prompt, Server};
 use qrcode::render::unicode::Dense1x2;
 use zeroize::Zeroizing;
 
-const SERVER_KEY_FILE: &str = "server.key";
 const PIN_VARIABLE: &str = "KESSL_PIN";
 const NEW_PIN_VARIABLE: &str = "KESSL_NEW_PIN";
-/// How often the timer of this machine looks if the idle time of the server is over.
-const IDLE_TIMER_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The flags of `kessl server`. A flag here takes the place of the global flag of `kessl` with
 /// the same name, so `kessl server` takes the settings of the server and no setting of the CLI.
@@ -273,7 +268,7 @@ async fn init(flags: Flags) -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     let storage = open_storage(&settings)?;
 
-    make_vault(&dir, storage).await?;
+    make_vault(&ServerKeyFile::in_folder(&dir), storage).await?;
 
     Ok(())
 }
@@ -299,12 +294,13 @@ async fn run(
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     let storage = open_storage(&settings)?;
 
-    let pin = match dir.join(SERVER_KEY_FILE).exists() {
+    let server_key_file = ServerKeyFile::in_folder(&dir);
+    let pin = match server_key_file.exists() {
         true => pin_variable(PIN_VARIABLE),
-        false => Some(make_vault(&dir, storage.clone()).await?),
+        false => Some(make_vault(&server_key_file, storage.clone()).await?),
     };
 
-    let sealed_server_key = fs::read(dir.join(SERVER_KEY_FILE))?;
+    let sealed_server_key = server_key_file.read()?;
 
     let prompt = Pinentry::find(&pinentry, &settings.vault().text)
         .map(|pinentry| Arc::new(pinentry) as Arc<dyn Prompt>);
@@ -334,7 +330,7 @@ async fn run(
     }
 
     if idle_time.is_some() {
-        tokio::spawn(idle_timer(server.clone()));
+        machine::start_idle_timer(&server);
     }
 
     let (on_socket, _socket_lock) = machine::listen_on_socket(&socket)?;
@@ -354,7 +350,7 @@ async fn run(
 async fn clients(flags: Flags, command: Option<ClientsCommand>) -> Result<(), Box<dyn Error>> {
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    if !dir.join(SERVER_KEY_FILE).exists() {
+    if !ServerKeyFile::in_folder(&dir).exists() {
         return Err(format!("{} holds no vault", dir.display()).into());
     }
     let storage = open_storage(&settings)?;
@@ -478,16 +474,19 @@ fn access(text: &str) -> Result<ClientAccess, &'static str> {
 /// prints the recovery key once. It gives the PIN of the new vault.
 ///
 /// The server on a Linux machine makes no vault without a PIN.
-async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, Box<dyn Error>> {
-    refuse_server_key(dir)?;
+async fn make_vault(
+    server_key_file: &ServerKeyFile,
+    storage: Storage,
+) -> Result<Zeroizing<String>, Box<dyn Error>> {
+    server_key_file.refuse_existing()?;
 
     let no_terminal =
         "no vault yet, and no terminal to ask for a PIN: run `kessl server init` in a terminal";
     let pin = new_pin(PIN_VARIABLE, no_terminal)?;
 
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    server_key_file.make_folder()?;
     let made = kessl_server::init(storage, &SystemdCreds, Some(&pin)).await?;
-    write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
+    server_key_file.make(&made.sealed_server_key)?;
 
     println!("{}", made.recovery_key);
     eprintln!("This is the recovery key. Keep it offline: kessl does not show it again.");
@@ -498,16 +497,17 @@ async fn make_vault(dir: &Path, storage: Storage) -> Result<Zeroizing<String>, B
 fn join(flags: Flags) -> Result<(), Box<dyn Error>> {
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    refuse_server_key(&dir)?;
+    let server_key_file = ServerKeyFile::in_folder(&dir);
+    server_key_file.refuse_existing()?;
 
     let pin = new_pin(
         PIN_VARIABLE,
         "no terminal to ask for a PIN: run `kessl server join` in a terminal",
     )?;
 
-    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    server_key_file.make_folder()?;
     let made = kessl_server::join(&SystemdCreds, Some(&pin))?;
-    write_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
+    server_key_file.make(&made.sealed_server_key)?;
 
     println!("{}", made.recipient);
     eprintln!("This is the recipient of the new server key. It opens no file yet.");
@@ -520,7 +520,7 @@ async fn add_server(flags: Flags, recipient: &str) -> Result<(), Box<dyn Error>>
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     let storage = open_storage(&settings)?;
-    let server_key = open_server_key(&dir)?;
+    let server_key = open_server_key(&ServerKeyFile::in_folder(&dir))?;
 
     let vault: Vault = Vault::open(storage, &server_key).await?;
     vault.add_recipient(recipient.trim()).await?;
@@ -543,7 +543,7 @@ async fn recover(flags: Flags, replace: Option<String>) -> Result<(), Box<dyn Er
 async fn rotate(flags: Flags) -> Result<(), Box<dyn Error>> {
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    let opener = Opener::ServerKey(open_server_key(&dir)?);
+    let opener = Opener::ServerKey(open_server_key(&ServerKeyFile::in_folder(&dir))?);
 
     replace_server_key(settings, opener).await
 }
@@ -554,6 +554,7 @@ async fn rotate(flags: Flags) -> Result<(), Box<dyn Error>> {
 /// halfway leaves that recipient in the slot, and `recover --replace` with it finishes the work.
 async fn replace_server_key(settings: Machine, opener: Opener) -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
+    let server_key_file = ServerKeyFile::in_folder(&dir);
     let storage = open_storage(&settings)?;
 
     let pin = new_pin(
@@ -563,11 +564,11 @@ async fn replace_server_key(settings: Machine, opener: Opener) -> Result<(), Box
     let server_key = KeyPair::generate();
     println!("{}", server_key.recipient());
 
-    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    server_key_file.make_folder()?;
     let made =
         kessl_server::replace_server_key(storage, &SystemdCreds, opener, &server_key, Some(&pin))
             .await?;
-    replace_private(&dir.join(SERVER_KEY_FILE), &made.sealed_server_key)?;
+    server_key_file.replace(&made.sealed_server_key)?;
 
     eprintln!("This is the recipient of the new server key. The old server key opens no file.");
     eprintln!("The paired clients stay, because the storage keeps them.");
@@ -579,14 +580,15 @@ async fn replace_server_key(settings: Machine, opener: Opener) -> Result<(), Box
 fn pin(flags: Flags) -> Result<(), Box<dyn Error>> {
     let settings = flags.settings(Vec::new())?;
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
-    let server_key = open_server_key(&dir)?;
+    let server_key_file = ServerKeyFile::in_folder(&dir);
+    let server_key = open_server_key(&server_key_file)?;
 
     let pin = new_pin(
         NEW_PIN_VARIABLE,
         "no terminal to ask for a new PIN: give it in $KESSL_NEW_PIN",
     )?;
     let sealed_server_key = kessl_server::seal_server_key(&SystemdCreds, &server_key, Some(&pin))?;
-    replace_private(&dir.join(SERVER_KEY_FILE), &sealed_server_key)?;
+    server_key_file.replace(&sealed_server_key)?;
 
     eprintln!("The vault has its new PIN.");
     eprintln!("A server that runs now takes the old PIN until it starts again.");
@@ -599,7 +601,7 @@ async fn copy(flags: Flags, other: &str) -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(settings.get(Setting::Dir)?.text);
     let storage = open_storage(&settings)?;
     let other = kessl_core::vault::storage_from_url(other, std::env::vars())?;
-    let server_key = open_server_key(&dir)?;
+    let server_key = open_server_key(&ServerKeyFile::in_folder(&dir))?;
 
     let vault: Vault = Vault::open(storage, &server_key).await?;
     let copied = vault.copy_with(&other).await?;
@@ -612,22 +614,10 @@ async fn copy(flags: Flags, other: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Stops a command that would write over a server key.
-fn refuse_server_key(dir: &Path) -> Result<(), Box<dyn Error>> {
-    let server_key = dir.join(SERVER_KEY_FILE);
-    if server_key.exists() {
-        return Err(format!("{} already exists", server_key.display()).into());
-    }
-
-    Ok(())
-}
-
 /// Opens the server key of a folder, as an unlock does. The PIN comes from the variable
 /// `KESSL_PIN`, else from a prompt without echo.
-fn open_server_key(dir: &Path) -> Result<KeyPair, Box<dyn Error>> {
-    let file = dir.join(SERVER_KEY_FILE);
-    let sealed_server_key =
-        fs::read(&file).map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+fn open_server_key(server_key_file: &ServerKeyFile) -> Result<KeyPair, Box<dyn Error>> {
+    let sealed_server_key = server_key_file.read()?;
 
     let pin = match pin_variable(PIN_VARIABLE) {
         Some(pin) => pin,
@@ -640,20 +630,6 @@ fn open_server_key(dir: &Path) -> Result<KeyPair, Box<dyn Error>> {
         &sealed_server_key,
         Some(&pin),
     )?)
-}
-
-// @lat: [[server#The idle lock]]
-/// Locks the server when its idle time is over, also when no request comes. The server looks
-/// only when a request arrives, so this timer makes it look in between. Then the server key
-/// leaves the memory one second after the idle time at the latest.
-async fn idle_timer(server: Server) {
-    loop {
-        tokio::time::sleep(IDLE_TIMER_INTERVAL).await;
-
-        if server.lock_if_idle().await {
-            eprintln!("kessl server: the idle time is over, so the server is locked");
-        }
-    }
 }
 
 /// The PIN in a variable. An empty variable counts as not set.
@@ -709,32 +685,4 @@ fn open_storage(settings: &Machine) -> Result<Storage, kessl_core::settings::Err
 
     kessl_core::vault::storage_from_url(&url.text, std::env::vars())
         .map_err(|error| url.refused(error))
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-
-    file.write_all(bytes)
-}
-
-/// Writes a file of the server folder in place of the one that is there. The folder holds the
-/// old file or the new one, and never half a file.
-fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut new_path = path.as_os_str().to_owned();
-    new_path.push(".new");
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&new_path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-
-    fs::rename(&new_path, path)
 }

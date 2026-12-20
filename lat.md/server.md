@@ -56,7 +56,7 @@ The pinentry program of a Linux machine gets the name of a new service key in it
 
 The server locks itself after its idle time with no use of an entry. The library starts no timer, so it looks before each request, and a host that has a timer looks from it too.
 
-The middleware that looks runs before the token check, so the first request after the idle time finds a locked server. On a Linux machine, the CLI also looks once each second, so the server key leaves the memory one second after the idle time at the latest. On Workers, the server key stays in memory until the next request, which finds it locked. See [[0009-an-unlocked-server-locks-itself-after-idle-time]].
+The middleware that looks runs before the token check, so the first request after the idle time finds a locked server. On a Linux machine, the timer [[crates/kessl-server/src/machine.rs#start_idle_timer]] also looks once each second, so the server key leaves the memory one second after the idle time at the latest. On Workers, the server key stays in memory until the next request, which finds it locked. See [[0009-an-unlocked-server-locks-itself-after-idle-time]].
 
 Only a use starts the idle time again. A request for the status, a request with a service key, and a CTAP request that uses no passkey do not, so a status bar or a browser that asks every security key keeps no server unlocked. A vault with no PIN has no idle lock, because its server would unlock again by itself.
 
@@ -70,9 +70,10 @@ The handler of an entry asks [[crates/kessl-server/src/server.rs#Server#vault_fo
 
 The command `kessl server` of the CLI runs the pieces of the module `machine`. It makes no vault without a PIN, and it listens on a socket that only its account can open.
 
-The commands are in the CLI and not in the library, so the Worker builds no command line, no questions in a terminal, and no QR codes. See [[0025-the-server-crate-is-a-library-and-kessl-server-runs-it]].
+The commands are in the CLI and not in the library, so the Worker builds no command line, no questions in a terminal, and no QR codes. The module `machine` holds what is the job of the Linux host and not of one command: the key protection, the file of the server key, the idle timer, and the listeners. See [[0025-the-server-crate-is-a-library-and-kessl-server-runs-it]].
 
 - A new vault takes its PIN from `KESSL_PIN`, else from a terminal. With neither, the command stops and says to run `kessl server init`, so no service makes a vault without a PIN.
+- The file `server.key` holds the sealed server key, and [[crates/kessl-server/src/machine.rs#ServerKeyFile]] owns it. A command that makes a server key stops when the file is there, before it asks for the PIN. A command makes the folder of the vault before it changes the storage, so a folder that it cannot make leaves the storage as it was. A new server key or a new PIN goes to `server.key.new` first and then takes the place of the file with a rename, so the folder never holds half a file.
 - The folder of the socket gets the mode `0700` at each start. Only the account that made a folder can set its mode, so a folder that another account made stops the start.
 - The file `<vault>.lock` beside the socket holds a lock while the server runs, so a second server of the vault stops. The next server removes the socket file of a server that stopped.
 - The server needs `XDG_RUNTIME_DIR`, and it uses no other folder, because another account can make a folder in a shared place first. See [[0014-a-server-listens-on-a-unix-socket-and-on-tcp-only-when-asked]].
