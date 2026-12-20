@@ -5,6 +5,10 @@ pub enum Error {
     NoVault,
     #[error("the storage already holds a vault")]
     VaultExists,
+    #[error("the vault has no slot for this key")]
+    NoSlot,
+    #[error("the text is not a recipient")]
+    InvalidRecipient,
     #[error("the vault holds no such entry")]
     NotFound,
     #[error("the id of an entry is lowercase hex")]

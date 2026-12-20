@@ -1664,6 +1664,7 @@ name = "kessl-vault"
 version = "0.0.0"
 dependencies = [
  "age",
+ "async-trait",
  "base64",
  "bip39",
  "diceware_wordlists",

@@ -1,7 +1,9 @@
 //! The storage code of the vault: the layout, the file formats, and the slots.
 //! Nothing here knows a kind.
 
-use std::{io::Write, marker::PhantomData};
+use std::io::Write;
+use std::marker::PhantomData;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::TryStreamExt;
 use hmac::{Hmac, KeyInit, Mac};
@@ -54,8 +56,15 @@ pub struct Vault<S = Secret> {
     storage: Storage,
     server_key: age::pq::Identity,
     site_key: [u8; 32],
-    recipients: Vec<age::pq::Recipient>,
+    recipients: Mutex<Recipients>,
     secrets: PhantomData<fn() -> S>,
+}
+
+/// The list of recipients, as `meta.age` held it when the vault looked last.
+struct Recipients {
+    list: Arc<[age::pq::Recipient]>,
+    /// The tag that the storage gave for that `meta.age`. A new tag is a file that changed.
+    e_tag: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,42 +99,36 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         let written = storage
             .put_opts(&meta_path(), file.into(), PutMode::Create.into())
             .await;
-        match written {
-            Ok(_) => {}
+        let e_tag = match written {
+            Ok(written) => written.e_tag,
             Err(object_store::Error::AlreadyExists { .. }) => return Err(Error::VaultExists),
             Err(error) => return Err(error.into()),
-        }
+        };
 
         Ok(Self {
             storage,
             server_key: server_key.0.clone(),
             site_key: meta.site_key,
-            recipients,
+            recipients: Mutex::new(Recipients {
+                list: recipients.into(),
+                e_tag,
+            }),
             secrets: PhantomData,
         })
     }
 
-    /// Opens the vault of a storage with its server key.
+    /// Opens the vault of a storage with a server key that has a slot in it.
     pub async fn open(storage: Storage, server_key: &KeyPair) -> Result<Self, Error> {
-        let file = match storage.get(&meta_path()).await {
-            Ok(result) => result.bytes().await?,
-            Err(object_store::Error::NotFound { .. }) => return Err(Error::NoVault),
-            Err(error) => return Err(error.into()),
+        let (meta, recipients) = match read_meta(&storage, &server_key.0).await {
+            Err(Error::Decrypt(age::DecryptError::NoMatchingKeys)) => return Err(Error::NoSlot),
+            read => read?,
         };
-        let meta: Meta = unseal(&server_key.0, &file)?;
-
-        let recipients = meta
-            .recipients
-            .iter()
-            .map(|text| text.parse())
-            .collect::<Result<_, _>>()
-            .map_err(|reason: &str| Error::InvalidFile(reason.to_owned()))?;
 
         Ok(Self {
             storage,
             server_key: server_key.0.clone(),
             site_key: meta.site_key,
-            recipients,
+            recipients: Mutex::new(recipients),
             secrets: PhantomData,
         })
     }
@@ -134,10 +137,17 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
     pub async fn put(&self, entry: &Entry<S>) -> Result<(), Error> {
         let path = self.entry_path(&entry.site, &entry.id)?;
 
-        let file = seal(&self.recipients, entry)?;
-        self.storage.put(&path, file.into()).await?;
+        // A recipient can get its slot between the look at the list and the write. So the
+        // vault looks again after the write, and it writes the file again for a new list.
+        loop {
+            let recipients = self.recipients().await?;
+            let file = seal(&recipients, entry)?;
+            self.storage.put(&path, file.into()).await?;
 
-        Ok(())
+            if recipients == self.recipients().await? {
+                return Ok(());
+            }
+        }
     }
 
     pub async fn get(&self, site: &str, id: &str) -> Result<Entry<S>, Error> {
@@ -170,6 +180,71 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
         self.storage.delete(&path).await?;
 
         Ok(())
+    }
+
+    /// Gives a recipient a slot in every file of the vault. A recipient is the text that
+    /// [`KeyPair::recipient`] gives, such as the one of the server key of a second server.
+    ///
+    /// The vault writes `meta.age` with the recipient in its list, and then every file again
+    /// for that list. `meta.age` is the first file, so a server that runs writes each file for
+    /// the new list from then on. A run that stops halfway leaves files that the recipient
+    /// cannot open, and a second run finishes the work.
+    pub async fn add_recipient(&self, recipient: &str) -> Result<(), Error> {
+        let recipient: age::pq::Recipient =
+            recipient.parse().map_err(|_| Error::InvalidRecipient)?;
+        let mut recipients = self.recipients().await?.to_vec();
+        if !recipients.contains(&recipient) {
+            recipients.push(recipient);
+        }
+
+        let meta = Meta {
+            site_key: self.site_key,
+            recipients: recipients.iter().map(ToString::to_string).collect(),
+        };
+        let meta_file = seal(&recipients, &meta)?;
+        self.storage.put(&meta_path(), meta_file.into()).await?;
+
+        let files: Vec<ObjectMeta> = self
+            .storage
+            .list(Some(&Path::from(FOLDER)))
+            .try_collect()
+            .await?;
+        for file in files {
+            if file.location == meta_path() {
+                continue;
+            }
+
+            let old_file = self.storage.get(&file.location).await?.bytes().await?;
+            let content = age::decrypt(&self.server_key, &old_file)?;
+            let new_file = encrypt(&recipients, &content)?;
+            self.storage.put(&file.location, new_file.into()).await?;
+        }
+
+        Ok(())
+    }
+
+    /// The list of recipients of the vault now. Another server can get a slot while this one
+    /// runs, so the vault looks at `meta.age` and reads it again when it changed.
+    async fn recipients(&self) -> Result<Arc<[age::pq::Recipient]>, Error> {
+        let stored = self.storage.head(&meta_path()).await?.e_tag;
+        {
+            let known = self.known_recipients();
+            if stored.is_some() && stored == known.e_tag {
+                return Ok(known.list.clone());
+            }
+        }
+
+        let (_, recipients) = read_meta(&self.storage, &self.server_key).await?;
+        let list = recipients.list.clone();
+        *self.known_recipients() = recipients;
+
+        Ok(list)
+    }
+
+    fn known_recipients(&self) -> MutexGuard<'_, Recipients> {
+        self.recipients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn read_all(&self, folder: &Path) -> Result<Vec<Entry<S>>, Error> {
@@ -228,6 +303,29 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
 
 fn meta_path() -> Path {
     Path::from_iter([FOLDER, META_FILE])
+}
+
+/// Reads `meta.age` with the slot of the server key.
+async fn read_meta(
+    storage: &Storage,
+    server_key: &age::pq::Identity,
+) -> Result<(Meta, Recipients), Error> {
+    let result = match storage.get(&meta_path()).await {
+        Ok(result) => result,
+        Err(object_store::Error::NotFound { .. }) => return Err(Error::NoVault),
+        Err(error) => return Err(error.into()),
+    };
+    let e_tag = result.meta.e_tag.clone();
+    let meta: Meta = unseal(server_key, &result.bytes().await?)?;
+
+    let list = meta
+        .recipients
+        .iter()
+        .map(|text| text.parse())
+        .collect::<Result<_, _>>()
+        .map_err(|reason: &str| Error::InvalidFile(reason.to_owned()))?;
+
+    Ok((meta, Recipients { list, e_tag }))
 }
 
 /// Makes the `age` file of a value: its JSON, encrypted to every recipient.

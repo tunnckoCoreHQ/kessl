@@ -25,6 +25,12 @@ impl KeyPair {
         self.0.to_string().expose_secret().to_owned()
     }
 
+    /// The recipient of the key pair: its public text, which starts with `age1pq1`. A vault
+    /// gives the key pair a slot in every file with [`crate::Vault::add_recipient`].
+    pub fn recipient(&self) -> String {
+        self.0.to_public().to_string()
+    }
+
     /// The secret text of the key pair, encrypted with a PIN: an `age` file for the `scrypt`
     /// recipient of `age`.
     pub fn to_pin_file(&self, pin: &str) -> Result<Vec<u8>, Error> {

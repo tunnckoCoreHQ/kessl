@@ -21,13 +21,13 @@ Every kind of entry goes the same way through the storage and the encryption. A 
 | Component | Location | Responsibility |
 |-----------|----------|---------------|
 | Vault | `crates/kessl-vault` | Entries, kinds, slots, the storage layout, the generator, the codes, and the derived keys |
-| Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, the locked and unlocked state, the idle lock, and which of the two tokens a request sent |
+| Server state | `crates/kessl-server/src/server.rs` | `Server`, `init`, `join`, the locked and unlocked state, the idle lock, and which of the two tokens a request sent |
 | HTTP API | `crates/kessl-server/src/api.rs` | The `axum` router, what each token is good for, the handlers, and the error codes |
 | Passkey logic | `crates/kessl-server/src/passkey.rs` | `SecurityKey` on `soft-fido2-ctap`: what a browser sees. It has no vault, no HTTP, and no `async`. |
 | Session | `crates/kessl-server/src/session.rs` | One CTAP request: load the passkeys of the site, run the request, store, answer |
 | Key protection | `crates/kessl-server/src/protection.rs` | The trait `KeyProtection` |
 | Clock | `crates/kessl-server/src/clock.rs` | The trait `Clock` |
-| Server binary | `crates/kessl-server/src/main.rs` | The commands `init` and `run`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, and the timer of the idle lock |
+| Server binary | `crates/kessl-server/src/main.rs` | The commands `init`, `run`, `join`, and `add-server`, the flags, the storage, the PIN of a new vault, `SystemdCreds`, `SystemClock`, and the timer of the idle lock |
 | Bridge library | `crates/kessl-bridge/src/lib.rs` | The loop over the CTAPHID packets on `soft-fido2-transport`, and the calls to the server |
 | Bridge binary | `crates/kessl-bridge/src/main.rs` | The flags, the address file, the bridge token file, and the device on `/dev/uhid` |
 | Client binary | `crates/kessl-cli/src/main.rs` | The commands of `kessl` over the HTTP API. The page [cli.md](cli.md) gives its contract. |
@@ -46,7 +46,7 @@ vault/
 ```
 
 - Every file is an `age` file in the binary format, encrypted to every recipient of the vault. Each recipient is one slot. The recipients are `age::pq` recipients.
-- `meta.age` holds this JSON: `{"version": 1, "site_key": "<base64 of 32 random bytes>", "recipients": ["age1pq1...", "..."]}`. The recipients are the server key and the recovery key. `Vault::create` writes the file only when the storage holds none. A storage that holds one gives `Error::VaultExists`.
+- `meta.age` holds this JSON: `{"version": 1, "site_key": "<base64 of 32 random bytes>", "recipients": ["age1pq1...", "..."]}`. The recipients are the server key of each server and the recovery key. `Vault::create` writes the file only when the storage holds none. A storage that holds one gives `Error::VaultExists`.
 - The site hash is the lowercase hex of the first 16 bytes of HMAC-SHA-256 with the site key over the site as UTF-8.
 - `Entry::new` makes an entry id of 32 lowercase hex characters from 16 random bytes. The id of a passkey is the lowercase hex of its credential id. The vault takes any id that is lowercase hex and not empty, and it refuses every other id with `Error::InvalidId`.
 - An entry counts only at the path that its own site and id give. A file that someone moved in the storage gives `Error::InvalidFile`, and so does a file with a version other than 1.
@@ -65,6 +65,14 @@ vault/
 ```
 
 The recovery key opens any file with the `age` format alone, without kessl.
+
+### The recipients
+
+A recipient is the public text of a key pair, which `KeyPair::recipient` gives. `Vault::add_recipient` in `crates/kessl-vault/src/vault.rs` gives a recipient its slots: it writes `meta.age` with the recipient in its list, and then every file again for that list. It refuses a text that is no recipient with `Error::InvalidRecipient`. A recipient that is in the list already stays there once, and the vault still writes every file again. So a run that stopped halfway is finished by a second run.
+
+`meta.age` is the first file that changes, because an open vault reads the list from it. `Vault::put` looks at `meta.age` before it writes a file and again after it, with the tag that the storage gives for the file. When the tag changed, the vault reads the list again, and it writes its file again for the new list. So a server that runs needs no restart, and it leaves no file that a new recipient cannot open. A recipient that gets its slot between the first look and the write is the reason for the second look: the command listed the files before that file was there.
+
+`Vault::open` with a key pair that has no slot gives `Error::NoSlot`.
 
 The storage code in `crates/kessl-vault/src/vault.rs` knows no kind: `Vault<S>` takes any secret that turns to and from JSON. The kinds are the variants of `Secret` in `crates/kessl-vault/src/secret.rs`.
 
@@ -150,7 +158,7 @@ These facts hold for every request, and Chromium needs each one. The function `c
 - The touch request is a `makeCredential` for the site `.dummy`, and the function `is_touch_request` finds it. Chromium sends it only to report a failure after the touch: after probes that found no passkey, and when the security key cannot run the request of the website. It sends every request that the security key can run directly, so no touch is needed to pick the security key.
 - A probe keeps its answer. A probe is a login with `up` false, and Chromium expects `NoCredentials` for it at once. Chromium probes when the website lists two or more passkeys, because the security key reports no `maxCredentialCountInList`. After probes that find no passkey, it sends the touch request.
 - The use counter of a passkey is always zero. See `docs/adr/0004-passkey-use-counters-are-always-zero.md`.
-- A new passkey is marked as able to be backed up, because a recovery key and later a second server can open it.
+- A new passkey is marked as able to be backed up, because the recovery key and a second server can open it.
 - The security key runs five requests: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`, and the `clientPIN` subcommand that gives the key agreement. The function `runs` refuses every other request with the one status byte `OperationDenied`: the reset command, credential management, and every other `clientPIN` request. The HTTP API deletes entries.
 - A login with several passkeys of one site answers with the newest one. The function `write_credential` in `crates/kessl-server/src/passkey.rs` gives a new passkey the time of its request as its creation time. The browser reads the others with `getNextAssertion` and shows its own list. A `getNextAssertion` is refused when it comes more than 30 seconds after the request before it.
 - An answer for an ML-DSA-65 passkey has up to 92 CTAPHID packets. The bridge waits one millisecond after each packet that it writes, because the kernel keeps at most 63 unread packets of the bridge for a browser and drops the rest.
@@ -187,6 +195,24 @@ One server process serves one vault. A second vault on the same machine needs it
 The folder has the mode `0700` and holds three files with the mode `0600`: `server.key` with the sealed server key, `client.token`, and `bridge.token`. It also holds `server.address` while a server has run on it. Each token is the lowercase hex of 32 random bytes. The command `kessl-server run` stops with an error when `server.key` is there and one of the two token files is not. The sealed bytes are the text of the server key, encrypted with the PIN.
 
 The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. Without `--server`, the function `server_address` in `crates/kessl-bridge/src/main.rs` reads `$XDG_CONFIG_HOME/kessl/<name>/server.address`, and it gives `http://127.0.0.1:7377` when the folder holds no such file. The bridge prints the address that it uses on the standard error. The default token file is `$XDG_CONFIG_HOME/kessl/<name>/bridge.token`, or `$HOME/.config/kessl/<name>/bridge.token`. The two defaults do not follow a `--dir` of the server. The function `device_name` in `crates/kessl-bridge/src/lib.rs` gives the name of the device: `kessl` for the vault `default`, and `kessl (<name>)` for every other vault, so a browser can tell two security keys apart. The bridge needs read and write access to `/dev/uhid`.
+
+### A second server
+
+Two servers can hold one vault. Each server has its own server key, its own client token, and its own bridge token, in its own folder. See [ADR-0010](adr/0010-each-server-has-its-own-server-key.md).
+
+```
+New server:     kessl-server join          → server.key, client.token, bridge.token, and the recipient on the standard output
+First server:   kessl-server add-server <recipient>
+                  → open_server_key opens the server key of this server
+                    → Vault::add_recipient writes meta.age, then every file again
+New server:     kessl-server run           → Vault::open with its own server key
+```
+
+- The command `kessl-server join` makes the files of a new server and no vault, and it reads no storage. The function `join` in `crates/kessl-server/src/server.rs` makes the server key and the two tokens, and seals the server key with a PIN that the command takes as `init` does. The command prints the recipient of the new server key on the standard output. It stops with an error when the folder already holds one of the three files.
+- The command `kessl-server add-server <recipient>` runs on a server that holds the vault. It opens the server key of that server as an unlock does: the key protection, and the PIN from the variable `KESSL_PIN`, else from a prompt without echo. Then it calls `Vault::add_recipient`. The server of that vault can run during the command.
+- Whoever changes the recipient on its way between the two commands gets a slot in every file. Carry it over a channel that you trust.
+- The new server opens the vault only after the command: before it, `kessl-server run` stops with the error of `Error::NoSlot`, and `POST /v1/unlock` answers `500` with `unlock_failed`.
+- The new server uses the same storage with its own `--store`, such as one `s3://` URL for both servers.
 
 ## Key Abstractions
 
@@ -257,6 +283,7 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - **A security key that nobody touched says nothing**. See [ADR-0007](adr/0007-a-security-key-that-nobody-touched-says-nothing.md).
 - **The bridge has a token of its own**. See [ADR-0008](adr/0008-the-bridge-has-a-token-of-its-own.md).
 - **An unlocked server locks itself after idle time**. See [ADR-0009](adr/0009-an-unlocked-server-locks-itself-after-idle-time.md).
+- **Each server has its own server key**. See [ADR-0010](adr/0010-each-server-has-its-own-server-key.md).
 
 ## Changes Log
 
@@ -271,3 +298,4 @@ The bridge takes `--vault` (default `default`), `--server`, and `--token-file`. 
 - 2026-12-20: Added the clock: the server library takes the time from its host, and a new passkey takes its creation time from the time of its request.
 - 2026-12-20: The server binary gives every vault a PIN, and `run` makes a vault when there is none. The library still makes and opens a vault with no PIN, for a host that decides so.
 - 2026-12-20: Added the idle lock: the flag `--lock-after` with the variable `KESSL_LOCK_AFTER`, the timer of the Linux binary, and a clock that gives the parts of a second.
+- 2026-12-20: Added the second server: the commands `join` and `add-server`, `Vault::add_recipient`, and the look of `Vault::put` at the list of recipients before and after each write.
