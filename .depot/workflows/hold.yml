@@ -1,21 +1,18 @@
 name: Hold
 
-# Holds a pull request while it has the label "do not merge". The job is a
-# required check of `master`.
-#
-#   With the label      the job fails, and the pull request cannot land.
-#   Without the label   the job is skipped. GitHub counts a skipped required
-#                       check as passed, and it uses no machine.
-#   In the merge queue  the job is skipped, because the event has no labels.
-#
-# So the label must be on the pull request before it enters the queue.
+# The label "do not merge" holds a pull request. The job fails while the label
+# is on, and the branch rules require it. Without the label it is skipped, and
+# GitHub counts a skipped required job as passed. The merge queue sends no
+# labels, so the job is skipped there too: the label does not stop a pull
+# request that is already in the queue.
 
 on:
   pull_request:
     types: [opened, reopened, synchronize, labeled, unlabeled]
   merge_group:
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   label:
