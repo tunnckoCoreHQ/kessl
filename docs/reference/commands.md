@@ -72,7 +72,7 @@ The page [Kinds](kinds.md) says what each recipe makes.
 | Command | Standard output |
 | --- | --- |
 | `kessl pair <url>` | |
-| `kessl clients` | One line for each client: its id, name, access, and `paired` or `waiting` |
+| `kessl clients` | One line for each client, sorted by name: its id, name, access, and `paired` or `waiting` |
 | `kessl clients add <name> --access <full\|sign> [--address <url>]` | The pairing URL of the new client |
 | `kessl clients rm <client>` | |
 | `kessl service-key add <name> [--access read\|write]` | The new service key, once |

@@ -36,6 +36,8 @@ Every client pairs with a server once and gets a client token of its own, so the
 - A client token and a pairing code start with the id of their client, so the server reads one file for a request. It reads that file on every request, so a removed client stops at once, also when another process removed it.
 - The server keeps a plain SHA-256 of each client token, because a client token holds 32 random bytes that nobody can guess.
 - A pairing over the socket keeps no address, so that client always uses the socket of its vault.
+- A client name has no control character, no bidirectional control, and no line or paragraph separator, because `kessl clients` prints it in a terminal, and each of these changes the lines or the order of what the terminal shows. A name with U+202E would print backwards.
+- A pairing code works while the time of the server is before its end, ten minutes after the code was made, and its end stops at the largest time. A new code removes the files of the codes that ended. The oracle [[crates/kessl-core/tests/clients_oracle.rs]] holds these rules over sequences of calls in time.
 
 ## The bridge is a client of its own
 

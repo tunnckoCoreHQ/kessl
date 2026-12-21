@@ -64,6 +64,6 @@ This repository tests its design with Orckales. An oracle captures the code's de
 - Before you review oracle work: `cargo orckales skill review`.
 - Before you act on review findings: `cargo orckales skill evaluate-review`.
 - Run `cargo orckales lint` after you edit an oracle file. Fix every report.
-- Oracle files: `crates/kessl-server/tests/*_oracle.rs`. Gap check: `cargo orckales gaps -p kessl-server --all-features`.
+- Oracle files: `crates/*/tests/*_oracle.rs`. Gap check: `cargo orckales gaps -p kessl-server --all-features` and `cargo orckales gaps -p kessl-core`.
 
 <!-- END orckales -->
