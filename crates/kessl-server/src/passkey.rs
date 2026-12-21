@@ -4,8 +4,6 @@
 // @lat: [[passkeys#The passkey rules of the server]]
 
 #[cfg(feature = "passkey")]
-use axum::body::Bytes;
-#[cfg(feature = "passkey")]
 use axum::extract::State;
 #[cfg(feature = "passkey")]
 use axum::http::{StatusCode, header};
@@ -19,6 +17,8 @@ use kessl_core::vault::{Error, Vault};
 use kessl_fido::passkey::{Answer, Passkey, SecurityKey, site_of};
 
 use crate::api::ApiError;
+#[cfg(feature = "passkey")]
+use crate::api::RequestBody;
 #[cfg(feature = "passkey")]
 use crate::server::{Server, Unlocked};
 
@@ -62,7 +62,10 @@ pub(crate) fn shown(entry: Entry) -> ShownEntry {
 /// Answers one CTAP request of the bridge: `200` with the status byte, then the CBOR data. When the
 /// security key stays silent, it answers `202` with no body.
 #[cfg(feature = "passkey")]
-pub(crate) async fn ctap(State(server): State<Server>, body: Bytes) -> Result<Response, ApiError> {
+pub(crate) async fn ctap(
+    State(server): State<Server>,
+    RequestBody(body): RequestBody,
+) -> Result<Response, ApiError> {
     let mut unlocked = server.unlocked_or_ask().await?;
     let Unlocked {
         vault,

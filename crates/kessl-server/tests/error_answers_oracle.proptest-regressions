@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2fdb3a2ecca26e09981e5e0aac6e1e0008d480212a70f777621842fbe57da944 # shrinks to History { host: NoPin, situations: [PathNotUtf8 { route: 0, at_id: false, bytes: [128] }] }

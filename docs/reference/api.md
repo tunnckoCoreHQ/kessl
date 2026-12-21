@@ -75,11 +75,11 @@ The server locks itself when no request used an entry for its idle time. A use i
 
 ## Errors
 
-An error is the JSON `{"error": "<code>", "message": "<text>"}`. A message quotes no value of the body, because a body can hold a secret or the PIN.
+An error is the JSON `{"error": "<code>", "message": "<text>"}`, also when the server cannot read the path, the query, or the body. A message quotes no value of the body, because a body can hold a secret or the PIN. A body has 2 MiB at most.
 
 | Status | Code | When |
 | --- | --- | --- |
-| `400` | `bad_request` | The body is not the JSON that the route takes, it gives a new entry an empty site, or it gives a PIN for a new service key to a server with a prompt |
+| `400` | `bad_request` | The body is not the JSON that the route takes, the path, the query, or the body cannot be read, the body gives a new entry an empty site, or it gives a PIN for a new service key to a server with a prompt |
 | `400` | `invalid_id` | The id of the entry is not lowercase hex |
 | `400` | `wrong_kind` | The entry has another kind than the route needs |
 | `400` | `invalid_secret` | The secret cannot be used, or the credential is no passkey of this site and id |
@@ -95,7 +95,8 @@ An error is the JSON `{"error": "<code>", "message": "<text>"}`. A message quote
 | `405` | `method_not_allowed` | The route does not take this method |
 | `409` | `exists` | The vault already holds an entry with this id |
 | `409` | `name_taken` | A service key already has this name |
-| `409` | `changed` | Another writer changed the entry during the request |
+| `409` | `vault_exists` | On Cloudflare Workers: `POST /v1/init` finds a vault in the bucket already |
+| `413` | `too_large` | The body is longer than 2 MiB |
 | `423` | `locked` | The server is locked, and no prompt unlocked it |
 | `500` | `unlock_failed` | The key protection failed, or the vault did not open |
 | `500` | `internal` | Every other error: the storage, the encryption, or a file that is not valid |
