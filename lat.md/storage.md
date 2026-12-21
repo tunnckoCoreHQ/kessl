@@ -32,6 +32,8 @@ A storage must give both puts and a tag for each file. The crate `object_store` 
 
 A delete removes the file, so `Folder` takes the lock for each delete too. Else a delete could fall between the look of a write at the tag and its put, and the write would bring the deleted entry back.
 
+The oracle [[crates/kessl-core/tests/entries_oracle.rs]] holds these rules with two writers on one storage, on the memory of the process and on a local folder, and the codes of the `totp` and `hotp` entries against RFC 4226 and RFC 6238.
+
 ## The slots
 
 The vault reads the two recipients from `meta.age` and seals each file for both. It looks at the tag of `meta.age` before each write and each delete, so a server whose key lost its slot changes no file.

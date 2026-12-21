@@ -82,8 +82,8 @@ An error is the JSON `{"error": "<code>", "message": "<text>"}`, also when the s
 | `400` | `bad_request` | The body is not the JSON that the route takes, the path, the query, or the body cannot be read, the body gives a new entry an empty site, or it gives a PIN for a new service key to a server with a prompt |
 | `400` | `invalid_id` | The id of the entry is not lowercase hex |
 | `400` | `wrong_kind` | The entry has another kind than the route needs |
-| `400` | `invalid_secret` | The secret cannot be used, or the credential is no passkey of this site and id |
-| `400` | `invalid_length` | A derived key has more than 8160 bytes |
+| `400` | `invalid_secret` | The secret cannot be used, such as a `totp` or `hotp` secret that cannot give a code, or the credential is no passkey of this site and id |
+| `400` | `invalid_length` | A derived key has 0 bytes or more than 8160 bytes |
 | `400` | `invalid_recipe` | The generator cannot make the recipe |
 | `400` | `pin_needed` | The vault has a PIN, and the request gave none |
 | `400` | `invalid_name` | The name of a new client is empty, has more than 64 characters, or has a control character, a bidirectional control such as U+202E, or a line or paragraph separator |

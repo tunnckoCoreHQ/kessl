@@ -39,7 +39,8 @@
 //! Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-20 and 2026-12-21: a body
 //! over 2 MiB gets `413 too_large`, a path, a query string, or a body that the server cannot
 //! read gets `400 bad_request`, as when the stream of a body fails, all as JSON, and the code
-//! `changed` is gone, because no route answers it.
+//! `changed` is gone, because no route answers it. A `totp` or `hotp` secret that cannot give a
+//! code gets `invalid_secret` when it is stored, as a passkey of another site does.
 //!
 //! The model reads the host and the situation, and nothing that the server gave. Each history
 //! has one host: no PIN, a PIN and no prompt, a PIN and a prompt that refuses, or a key
@@ -849,21 +850,13 @@ impl Machine {
                 }
             }
             Situation::UnusableOtp { secret } => {
-                // The secret cannot be used, so the first request that fails is judged: the
-                // one that stores it, or the one that asks for its code.
+                // The server refuses a secret that cannot give a code when it is stored, as it
+                // refuses a passkey of another site.
                 let body = json!({"site": "otp.example", "name": "n", "secret": secret});
-                let (status, bytes) = self
-                    .send(Method::POST, "/v1/entries", text(body), false)
-                    .await;
-                if status >= 400 {
-                    return judged((status, bytes));
-                }
-                let entry: Value = orckales_core::serde_json::from_slice(&bytes).unwrap();
-                let path = format!(
-                    "/v1/entries/otp.example/{}/code",
-                    entry["id"].as_str().unwrap()
-                );
-                judged(self.send(Method::POST, &path, None, false).await)
+                judged(
+                    self.send(Method::POST, "/v1/entries", text(body), false)
+                        .await,
+                )
             }
             Situation::DeriveTooLong { length } => {
                 let path = self.add("seed.example", secret_of(Kind::Seed)).await;
@@ -1940,7 +1933,7 @@ oracle_property!(
         id: "error-answers",
         law: Law {
             statement: "The documented code and status: for every request in a situation that the error table names, the answer has the code of that situation and the status that the table gives the code. The error shape: for every answer with a status of 400 or more, the body is the JSON {\"error\", \"message\"}, with a code of the table and a text message. No value of the body: for every request with a body that its route cannot read, the answer is 400 bad_request, and the message holds no value of the body. A missing field is named: for every body that lacks a field that its route needs, the message names the field, but for the body of a pairing. No panic: the router answers every request.",
-            authority: "docs/reference/api.md, \"Errors\"; lat.md/overview.md, \"The contract of the HTTP API\"; the test an_error_for_a_body_quotes_no_value_of_the_body of tests/api.rs. Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-20: a body over 2 MiB gets 413 too_large, a path, a query string, or a body that the server cannot read gets 400 bad_request, as when the stream of a body fails, all as JSON, and the code changed is gone (2026-12-20 and 2026-12-21).",
+            authority: "docs/reference/api.md, \"Errors\"; lat.md/overview.md, \"The contract of the HTTP API\"; the test an_error_for_a_body_quotes_no_value_of_the_body of tests/api.rs. Decision by Charlike Mike Reagent (GitHub tunnckoCore), 2026-12-20: a body over 2 MiB gets 413 too_large, a path, a query string, or a body that the server cannot read gets 400 bad_request, as when the stream of a body fails, all as JSON, and the code changed is gone, and a totp or hotp secret that cannot give a code gets invalid_secret when it is stored (2026-12-20 and 2026-12-21).",
             limits: "vault_exists and not_set_up are answers of the Worker, outside Server::router. The storage is memory, so internal comes only from a file of the vault that is not valid. exists comes only with the cargo feature passkey, and no_passkeys only without it. The bearer of every request is a full client.",
         },
         owns: &[

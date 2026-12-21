@@ -24,7 +24,7 @@ pub enum Error {
     WrongKind,
     #[error("the secret cannot be used: {0}")]
     InvalidSecret(&'static str),
-    #[error("a derived key has 8160 bytes at most")]
+    #[error("a derived key has from 1 to 8160 bytes")]
     InvalidLength,
     #[error("the recipe cannot be made: {0}")]
     InvalidRecipe(&'static str),

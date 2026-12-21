@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 2fdb3a2ecca26e09981e5e0aac6e1e0008d480212a70f777621842fbe57da944 # shrinks to History { host: NoPin, situations: [PathNotUtf8 { route: 0, at_id: false, bytes: [128] }] }
+cc 0c0451fb8a8b0b74d19cf5ac9aace84905508a0604c8599b37cdbc15a425312e # shrinks to History { host: NoPin, situations: [UnusableOtp { secret: Object {"algorithm": String("sha256"), "digits": Number(0), "key": String("JBSWY3DPEHPK3PXP"), "kind": String("totp"), "period": Number(30)} }] }

@@ -458,6 +458,7 @@ async fn add_entry(
             "the entry has an empty site: an entry is named <site>/<name>",
         ));
     }
+    kessl_core::vault::check_secret(&new.secret)?;
 
     let entry = passkey::new_entry(new, server.now())?;
     vault.put(&entry).await?;
@@ -487,6 +488,7 @@ async fn replace_entry(
 ) -> Result<Json<ListedEntry>, ApiError> {
     let vault = server.vault_for(&bearer).await?;
     let replacement: Replacement = read_json(&body)?;
+    kessl_core::vault::check_secret(&replacement.secret)?;
     passkey::check_replacement(&site, &id, &replacement.secret)?;
 
     // Another writer can change the entry between the read and the write. Then the vault

@@ -16,9 +16,9 @@ The kind of an entry says what its secret holds and what the server does with it
 | `passkey` | `credential`: the WebAuthn credential, in base64 | Signs a login and gives a PRF output. It never returns the credential. |
 | `seed` | `seed`: 32 random bytes, in base64 | Returns a derived key for a context |
 
-- A code has from 6 to 8 digits, and its `algorithm` is `sha1`, `sha256`, or `sha512`. The key can be in lowercase, in groups with spaces, or with padding.
-- A derived key comes from HKDF with SHA-256 over the seed, with no salt and with the context as the info. It has 8160 bytes at most. The same seed and the same context always give the same key.
-- The server never gives the code of one `hotp` counter twice.
+- A code has from 6 to 8 digits, and its `algorithm` is `sha1`, `sha256`, or `sha512`. The key can be in lowercase, in groups with spaces, or with padding. The server refuses a `totp` or `hotp` secret that cannot give a code when it stores the secret.
+- A derived key comes from HKDF with SHA-256 over the seed, with no salt and with the context as the info. It has from 1 to 8160 bytes. The same seed and the same context always give the same key.
+- The server never gives the code of one `hotp` counter twice, so an entry at the counter 18446744073709551615, the end of 64 bits, gives no code.
 
 ## Recipes
 
