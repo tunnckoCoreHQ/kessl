@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5a1bdb2f6d88388045add4256414de92048cd741dd8e4d02099e1a0007765c47 # shrinks to [MakeCode { name: "a", access: Full, at: 18446744073709551615 }, MakeCode { name: "a", access: Full, at: 18446744073709551615 }]
+cc 0f2ee00a8691ae4ff9724cc296cd8024808e342e70c4fa5db16868b370e95712 # shrinks to [MakeCode { name: "\u{202a}", access: Full, at: 1766188800 }]

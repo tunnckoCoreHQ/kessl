@@ -169,7 +169,7 @@ impl Clients {
             access,
             state: State::Waiting {
                 code_hash: hash(&code),
-                expires: now + CODE_LASTS,
+                expires: now.saturating_add(CODE_LASTS),
             },
         };
         self.put(&record, None).await?;
@@ -377,11 +377,17 @@ fn file_of(id: &str) -> Path {
     Path::from_iter([FOLDER, &format!("{id}{FILE_ENDING}")])
 }
 
-/// A client name has from 1 to 64 characters, and no control character, because a terminal
-/// prints it.
+// @lat: [[clients#Pairing]]
+/// A client name has from 1 to 64 characters, and no control character, no bidirectional
+/// control, and no line or paragraph separator, because a terminal prints it, and each of these
+/// changes the lines or the order of what it shows.
 fn check_name(name: &str) -> Result<(), Error> {
+    let changes_layout = |character: char| {
+        character.is_control()
+            || matches!(character, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+    };
     let length = name.chars().count();
-    if !(1..=MAX_NAME_LENGTH).contains(&length) || name.chars().any(char::is_control) {
+    if !(1..=MAX_NAME_LENGTH).contains(&length) || name.chars().any(changes_layout) {
         return Err(Error::InvalidClientName);
     }
 

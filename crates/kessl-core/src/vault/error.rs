@@ -33,7 +33,7 @@ pub enum Error {
     #[error("a service key already has this name")]
     NameTaken,
     #[error(
-        "a client name has from 1 to {max} characters, and no control character",
+        "a client name has from 1 to {max} characters, and no control character, bidirectional control, or line or paragraph separator",
         max = MAX_NAME_LENGTH
     )]
     InvalidClientName,

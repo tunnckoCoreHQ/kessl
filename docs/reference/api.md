@@ -37,7 +37,7 @@ A request that no route takes gets `401` too, and only a client of the access `f
 | `POST /v1/lock` | | `204` |
 | `POST /v1/unlock` | `{"pin"}`, or none for a vault with no PIN | `204` |
 | `POST /v1/pair` | `{"code"}`, or `{"name", "access"}` over the socket | `200` with the client and its `token` |
-| `GET /v1/clients` | | `200` with every client |
+| `GET /v1/clients` | | `200` with every client, sorted by name and then by id |
 | `POST /v1/clients` | `{"name", "access"}` | `201` with the client, its pairing `code`, and its `expires` |
 | `DELETE /v1/clients/{id}` | | `204` |
 | `GET /v1/entries[?site=<site>]` | | `200` with every entry, or the entries of one site, without their secrets |
@@ -86,7 +86,7 @@ An error is the JSON `{"error": "<code>", "message": "<text>"}`, also when the s
 | `400` | `invalid_length` | A derived key has more than 8160 bytes |
 | `400` | `invalid_recipe` | The generator cannot make the recipe |
 | `400` | `pin_needed` | The vault has a PIN, and the request gave none |
-| `400` | `invalid_name` | The name of a new client is empty, has more than 64 characters, or has a control character |
+| `400` | `invalid_name` | The name of a new client is empty, has more than 64 characters, or has a control character, a bidirectional control such as U+202E, or a line or paragraph separator |
 | `401` | `unauthorized` | The request has no token that is good for it |
 | `403` | `wrong_pin` | The PIN is wrong |
 | `403` | `not_confirmed` | The user confirmed no new service key |
