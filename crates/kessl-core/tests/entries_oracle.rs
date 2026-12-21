@@ -1,7 +1,7 @@
 //! This oracle owns the entries of a vault: what `Vault` gives for each call of a sequence by two
 //! writers on one storage, from its writes, its reads, its deletes, its lists, and the codes of
-//! its `totp` and `hotp` entries. It owns the entry code of `src/vault/layout.rs` and the codes
-//! of `src/vault/uses.rs`.
+//! its `totp` and `hotp` entries. It owns the entry code of `src/vault/layout.rs`, the codes and
+//! the derived keys of `src/vault/uses.rs`, and the base64 form of bytes in `src/vault/utils.rs`.
 //!
 //! ```text
 //! a.put(&Entry::new("s.com", "n", note, t))   // stored, and b.get gives it
@@ -1322,7 +1322,9 @@ oracle_property!(
             "src/vault/layout.rs#Vault::site_hash",
             "src/vault/layout.rs#write",
             "src/vault/uses.rs#Vault::code",
+            "src/vault/uses.rs#Vault::derive_key",
             "src/vault/uses.rs#code_at",
+            "src/vault/utils.rs#base64_bytes",
         ],
         oracle: Entries,
         histories: Histories::generated(history())

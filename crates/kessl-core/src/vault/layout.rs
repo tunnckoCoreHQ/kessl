@@ -289,7 +289,12 @@ impl<S: Serialize + DeserializeOwned> Vault<S> {
             Err(error) => return Err(error.into()),
         };
         let read = version_of(&result.meta);
-        let json = Zeroizing::new(age::decrypt(&self.server_key, &result.bytes().await?)?);
+        // A file that the server key does not open is one where the key has no slot, as a
+        // server whose key lost its slot to a new server key finds.
+        let json = match age::decrypt(&self.server_key, &result.bytes().await?) {
+            Err(age::DecryptError::NoMatchingKeys) => return Err(Error::NoSlot),
+            opened => Zeroizing::new(opened?),
+        };
         let head: Head = read_json(&json)?;
 
         // Who can write to the storage can move a file. An entry counts only
@@ -333,6 +338,10 @@ pub async fn replace_server_key(
 ) -> Result<(), Error> {
     let recipients = loop {
         let (mut meta, known) = read_meta(storage, &opener.0).await?;
+        // The recovery key stays offline, so it never takes the slot of the server key.
+        if new.recipient() == meta.recipients.recovery_key {
+            return Err(Error::RecoveryKeyAsServerKey);
+        }
 
         meta.recipients.server_key = new.recipient();
         let recipients = meta.recipients.parse()?;
@@ -345,36 +354,39 @@ pub async fn replace_server_key(
         break recipients;
     };
 
-    while write_files_again(storage, &opener.0, &recipients, &new.0).await? > 0 {}
-
-    Ok(())
+    write_files_again(storage, &opener.0, &recipients, &new.0).await
 }
 
 /// Writes every file but `meta.age` again for the recipients, with a key pair that has a slot in
-/// it. It skips a file that `done` opens already, and it gives the number of files that it wrote.
+/// it. It skips a file that `done` opens already, and it lists the files again until a pass
+/// writes none, so a file that the old server wrote during a pass gets the new slot too.
 async fn write_files_again(
     storage: &Storage,
     key_pair: &age::pq::Identity,
     recipients: &[age::pq::Recipient],
     done: &age::pq::Identity,
-) -> Result<usize, Error> {
-    let files: Vec<ObjectMeta> = storage
-        .list(Some(&Path::from(FOLDER)))
-        .try_collect()
-        .await?;
+) -> Result<(), Error> {
+    loop {
+        let files: Vec<ObjectMeta> = storage
+            .list(Some(&Path::from(FOLDER)))
+            .try_collect()
+            .await?;
 
-    let mut written = 0;
-    for file in files {
-        if file.location == meta_path() {
-            continue;
+        let mut written = false;
+        for file in files {
+            if file.location == meta_path() {
+                continue;
+            }
+
+            if seal_again(storage, key_pair, &file.location, recipients, done).await? {
+                written = true;
+            }
         }
 
-        if seal_again(storage, key_pair, &file.location, recipients, done).await? {
-            written += 1;
+        if !written {
+            return Ok(());
         }
     }
-
-    Ok(written)
 }
 
 /// Writes one file again for the recipients, with a key pair that has a slot in it. It reads a
