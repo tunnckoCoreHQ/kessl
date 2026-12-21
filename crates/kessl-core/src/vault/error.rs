@@ -51,6 +51,8 @@ pub enum Error {
     PinNeeded,
     #[error("the key protection failed: {0}")]
     Protection(io::Error),
+    #[error("the recovery key cannot be the server key")]
+    RecoveryKeyAsServerKey,
     #[error("the unsealed bytes are no server key")]
     InvalidServerKey,
     #[error("a file of the vault is not valid: {0}")]

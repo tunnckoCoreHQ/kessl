@@ -38,7 +38,7 @@ The oracle [[crates/kessl-core/tests/entries_oracle.rs]] holds these rules with 
 
 The vault reads the two recipients from `meta.age` and seals each file for both. It looks at the tag of `meta.age` before each write and each delete, so a server whose key lost its slot changes no file.
 
-A new server key from `rotate` or `recover` writes a new `meta.age`, and the server key of a server that still runs then opens it no more. That server gets `Error::NoSlot` for each write and each delete. A storage that gives no tag makes the vault read `meta.age` again each time.
+A new server key from `rotate` or `recover` writes a new `meta.age`, and the server key of a server that still runs then opens it no more. That server gets `Error::NoSlot` for each write and each delete. A read of a file that its key does not open gets `Error::NoSlot` too. A storage that gives no tag makes the vault read `meta.age` again each time.
 
 The look does not close every gap. A write that looked before the new `meta.age` and lands after the last pass of the command stays sealed to the old server key and the recovery key. So `rotate` and `recover` ask the user to stop the server first, and a second run of `recover` seals such a file again.
 
@@ -62,7 +62,9 @@ A pairing writes its file only while the storage still holds the file that it re
 A new server key takes the slot of the old one in every file, and the slot of the recovery key stays. See [[0015-a-server-gets-a-new-server-key-in-the-slot-of-the-old-one]].
 
 - The new server key is sealed before any file changes, so a short PIN or a key protection that fails leaves the vault as it was.
-- A key that opens `meta.age` is the server key or the recovery key, because a vault has no third slot. So either one may replace the server key, and no check names which one it is.
+- A key that opens `meta.age` is the server key or the recovery key, because a vault has no third slot. So either one may replace the server key, and no check names which one it is. The recovery key itself is never the new server key, because it stays offline.
 - The vault writes `meta.age` first, then writes again every file that the new key does not open, until it finds none. So a last write of the old server leaves no file behind.
 - A run that stops halfway leaves every file open to the recovery key, and `meta.age` names the new server key of that run. A second run of `recover` replaces it and finishes the work.
 - The new `server.key` goes beside the old one and takes its name, so the folder never holds half a file.
+
+The oracle [[crates/kessl-core/tests/slots_oracle.rs]] holds these rules, with runs that stop after any number of writes and a run of `recover` after each, and with a last write of the old server that lands while a run writes files.
