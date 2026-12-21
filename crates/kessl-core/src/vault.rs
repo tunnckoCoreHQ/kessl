@@ -42,3 +42,4 @@ pub use server_key::{
 };
 pub use service_keys::{Access, ServiceKey};
 pub use storage::{Storage, storage_from_url};
+pub use uses::check_secret;

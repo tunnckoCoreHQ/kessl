@@ -33,11 +33,16 @@ impl Vault<Secret> {
                 _ => return Err(Error::WrongKind),
             };
 
+            // The counter after `u64::MAX` has no value, so that counter gives no code, and the
+            // code of no counter comes twice.
+            if *counter == u64::MAX {
+                return Err(Error::InvalidSecret("the counter is at its end"));
+            }
             // A TOTP code is the HOTP code of its time step. With a period of one second,
             // the time step is the counter.
             let code = code_at(key, *digits, *algorithm, 1, *counter)?;
 
-            *counter = counter.wrapping_add(1);
+            *counter += 1;
             entry.updated = now;
             match self.put(&entry).await {
                 Err(Error::Changed) => continue,
@@ -61,7 +66,7 @@ impl Vault<Secret> {
         let Secret::Seed { seed } = entry.secret else {
             return Err(Error::WrongKind);
         };
-        if length > MAX_DERIVED_KEY_LENGTH {
+        if !(1..=MAX_DERIVED_KEY_LENGTH).contains(&length) {
             return Err(Error::InvalidLength);
         }
 
@@ -71,6 +76,27 @@ impl Vault<Secret> {
             .map_err(|_| Error::InvalidLength)?;
 
         Ok(key)
+    }
+}
+
+/// Checks that the secret of an entry can be used: a `totp` or `hotp` secret that gives a code.
+/// The server checks a secret with it when it stores the secret, so a secret that cannot give a
+/// code never reaches the storage. Every other kind passes.
+pub fn check_secret(secret: &Secret) -> Result<(), Error> {
+    match secret {
+        Secret::Totp {
+            key,
+            digits,
+            period,
+            algorithm,
+        } => code_at(key, *digits, *algorithm, *period, 0).map(drop),
+        Secret::Hotp {
+            key,
+            digits,
+            algorithm,
+            ..
+        } => code_at(key, *digits, *algorithm, 1, 0).map(drop),
+        _ => Ok(()),
     }
 }
 
