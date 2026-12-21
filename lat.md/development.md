@@ -58,7 +58,9 @@ A page has no date and no change log, because the Git history is the log. Many p
 
 The branch `master` has a merge queue, and the repo has auto-merge. The author runs `gh pr merge <number> --squash` right after filing a pull request, and the queue lands it when its checks pass.
 
-The queue checks each pull request again on top of `master` and of the pull requests ahead of it, so a pull request needs no rebase before it enters. The jobs `check` and `test` are the required checks, and CI runs them for the queue through the trigger `merge_group` of [[.depot/workflows/ci.yml]].
+The queue checks each pull request again on top of `master` and of the pull requests ahead of it, so a pull request needs no rebase before it enters. The jobs `check`, `test`, `wasm`, and `lat` are required checks, and CI runs them for the queue through the trigger `merge_group` of [[.depot/workflows/ci.yml]].
+
+The label "do not merge" holds a pull request. While it is there, the required job `label` of [[.depot/workflows/hold.yml]] fails. Without it, that job is skipped, which GitHub counts as passed. A label on a pull request that is already in the queue comes too late.
 
 ## Release
 
@@ -85,14 +87,14 @@ The command `kessl ls` sorts the entries by site.
 - The text says what a user gets, in one line of the notes.
 - The job `check` fails for a changeset that leaves a crate out, and for a crate outside the fixed group or with no `publish = false`. So a pull request that adds a crate adds it to the group and to each changeset that waits.
 
-The command `sampo add` writes the file. Install it with `cargo install --locked sampo@0.26.0`.
+The command `sampo add` writes the file. Install it with `cargo install --locked sampo@0.28.0`.
 
 ### What a push to master does
 
 The workflow [[.depot/workflows/release.yml]] runs on a push to `master` only. Its job `ci` runs the checks on the pushed commit, and nothing publishes until they pass.
 
 1. A push that adds a changeset builds a nightly, such as `0.1.0-nightly.20261220.31`, and replaces the prerelease "Nightly" with it.
-2. While a changeset waits, the job `release` opens or updates the pull request "chore: release kessl" from the branch `release/master`. It removes the changesets, sets the new version, and writes the changelogs.
+2. While a changeset waits, the job `release` opens or updates the pull request "chore: release kessl" from the branch `release/master`. It removes the changesets, sets the new version, and writes the changelogs. GitHub signs its commit, because `master` takes only signed commits.
 3. A merge of that pull request makes the stable release: the tag `v<version>` and the GitHub release `kessl v<version>`. Merge it as every other pull request.
 
 A release has the archive `kessl-<arch>-unknown-linux-gnu.tar.gz` for `x86_64` and `aarch64`, and `badge.json` for the badges of the README. The tag tells that a stable release is done, so a release that fails before its tag runs again on the next push.
