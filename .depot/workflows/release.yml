@@ -1,4 +1,4 @@
-name: Release
+name: release
 
 # What a push to master ships. See the section "Release" of
 # lat.md/development.md. The queue already ran the checks on the same commit,
@@ -8,6 +8,8 @@ name: Release
 #             workspace to one that has a changelog, which only the merge of
 #             the release PR does. Else `nightly`.
 #   build     the binary for Linux x86_64 and arm64.
+#   site      production at kessl.wgw.lol for `prod`, and the preview at
+#             nightly.kessl.wgw.lol for `nightly`.
 #   publish   prod: the crates on crates.io, the tag `v<version>`, and the
 #             GitHub release. nightly: the same for the version
 #             `<version>-nightly.<UTC date>.<commit count>`, when the push adds
@@ -88,9 +90,34 @@ jobs:
           path: kessl-${{ matrix.arch }}-unknown-linux-gnu.tar.gz
           if-no-files-found: error
 
+  site:
+    name: ${{ needs.plan.outputs.channel }} site
+    needs: [plan, build]
+    runs-on: depot-ubuntu-24.04-4
+    concurrency:
+      group: site-${{ needs.plan.outputs.channel }}
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.depot/actions/setup-site
+      - uses: ./.depot/actions/build-site
+      - name: Deploy the site
+        working-directory: site
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+        run: |
+          case "$CHANNEL" in
+            prod) pnpm exec cf deploy ;;
+            nightly) pnpm exec cf previews deploy --preview-name nightly ;;
+            *) echo "::error::No channel \"$CHANNEL\"."; exit 1 ;;
+          esac
+
   publish:
     name: ${{ needs.plan.outputs.channel }} publish
-    needs: [plan, build]
+    needs: [plan, build, site]
     runs-on: depot-ubuntu-24.04-4
     concurrency:
       group: publish-${{ needs.plan.outputs.channel }}

@@ -1,0 +1,34 @@
+name: Comment on the site preview
+description: Writes the comment of the site preview on the pull request. CI keeps one such comment per pull request and edits it in place.
+
+inputs:
+  message:
+    description: The Markdown text of the comment.
+    required: true
+  create:
+    description: Whether to create the comment when the pull request has none. With `false`, a missing comment stays missing.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # The marker in the first line finds the comment again. Only a comment of
+    # a bot counts, so a person who quotes the marker does not get edited.
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        MESSAGE: ${{ inputs.message }}
+        CREATE: ${{ inputs.create }}
+      run: |
+        marker='<!-- kessl-site-preview -->'
+        ids=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+          --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$marker\"))) | .id")
+        id=${ids%%$'\n'*}
+        body="$marker"$'\n'"$MESSAGE"
+        if [ -n "$id" ]; then
+          gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" --jq .html_url
+        elif [ "$CREATE" = true ]; then
+          gh api "repos/$REPO/issues/$PR/comments" -f body="$body" --jq .html_url
+        fi

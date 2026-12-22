@@ -1,4 +1,4 @@
-name: CI
+name: ci
 
 # CI of the kessl workspace, on Depot CI. It runs for a pull request and for
 # the merge queue of master.
@@ -17,6 +17,8 @@ name: CI
 #            logic. See lat.md/webassembly.md.
 #
 # The queue tests the commit that lands, so no check runs again on master.
+# The workflow preview.yml waits for these jobs, then deploys the preview of the
+# site for a pull request that changes it.
 #
 # A pull request and the queue read only the caches of their own branch and of
 # master, and master runs no check. So the speed comes from sccache, which
@@ -108,13 +110,9 @@ jobs:
             done
           done
           exit $status
-      - uses: pnpm/action-setup@v6.1.1
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.depot/actions/setup-site
       - name: Check the knowledge base
+        working-directory: site
         run: pnpm lat
       - name: Drop the copies of the workspace crates that cargo caches by version
         run: |
