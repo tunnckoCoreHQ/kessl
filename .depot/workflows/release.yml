@@ -9,7 +9,8 @@ name: release
 #             the release PR does. Else `nightly`.
 #   build     the binary for Linux x86_64 and arm64.
 #   site      production at kessl.wgw.lol for `prod`, and the preview at
-#             nightly.kessl.wgw.lol for `nightly`.
+#             nightly.kessl.wgw.lol for `nightly`. Then it checks that the
+#             address serves the commit.
 #   publish   prod: the crates on crates.io, the tag `v<version>`, and the
 #             GitHub release. nightly: the same for the version
 #             `<version>-nightly.<UTC date>.<commit count>`, when the push adds
@@ -62,6 +63,9 @@ jobs:
           - arch: aarch64
             runner: depot-ubuntu-24.04-arm-4
     runs-on: ${{ matrix.runner }}
+    # Both machines set the same version. It is empty when the push publishes none.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,6 +76,10 @@ jobs:
           tools: sampo@0.28.0
       - if: needs.plan.outputs.channel == 'nightly' && needs.plan.outputs.publish == 'true'
         uses: ./.depot/actions/nightly-version
+      - if: needs.plan.outputs.publish == 'true'
+        name: Read the version that the push publishes
+        id: version
+        run: sed -n 's/^version = "\(.*\)"$/version=\1/p' Cargo.toml | head -n 1 | tee -a "$GITHUB_OUTPUT"
       # The binary of a release has the command `kessl server` with the
       # passkey logic and the storage with the S3 API, and the command
       # `kessl bridge`. So it links soft-fido2 and is under the AGPL 3.0 as a
@@ -97,23 +105,30 @@ jobs:
     concurrency:
       group: site-${{ needs.plan.outputs.channel }}
       cancel-in-progress: false
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.depot/actions/setup-site
       - uses: ./.depot/actions/build-site
+        with:
+          channel: ${{ needs.plan.outputs.channel }}
+          commit: ${{ github.sha }}
+          version: ${{ needs.build.outputs.version }}
       - name: Deploy the site
         working-directory: site
         env:
           CHANNEL: ${{ needs.plan.outputs.channel }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           case "$CHANNEL" in
-            prod) pnpm exec cf deploy ;;
-            nightly) pnpm exec cf previews deploy --preview-name nightly ;;
+            prod) pnpm exec cf deploy --prebuilt ;;
+            nightly) pnpm exec cf previews deploy --prebuilt --preview-name nightly ;;
             *) echo "::error::No channel \"$CHANNEL\"."; exit 1 ;;
           esac
+      - name: Check that the site serves this commit
+        env:
+          URL: ${{ needs.plan.outputs.channel == 'prod' && 'https://kessl.wgw.lol' || 'https://nightly.kessl.wgw.lol' }}
+        run: bash .depot/version.sh check "$URL" "$GITHUB_SHA"
 
   publish:
     name: ${{ needs.plan.outputs.channel }} publish
