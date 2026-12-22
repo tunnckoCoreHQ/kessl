@@ -1,6 +1,6 @@
 [git]
 default_branch = "master"
-# A release has one tag, `v<version>`, on the crate of the client.
+# A release tags each crate: `v<version>` for the CLI, and `<crate>-v<version>` for the others.
 short_tags = "kessl-cli"
 tag_unpublished = false
 
@@ -9,5 +9,5 @@ repository = "tunnckoCoreHQ/kessl"
 
 [packages]
 ignore_unpublished = true
-# Every crate takes its version from the workspace, so they are one group.
+# Every published crate takes its version from the workspace, so they are one group.
 fixed = [["cargo/kessl-cli", "cargo/kessl-core", "cargo/kessl-fido", "cargo/kessl-server"]]

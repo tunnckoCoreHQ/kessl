@@ -1286,7 +1286,7 @@ fn bad_recipe() -> impl Strategy<Value = Value> {
         }).prop_map(|(sets, length)| json!({"recipe": "characters", "length": length, "sets": sets})),
         prop_oneof![Just(0usize), 1025usize..5000].prop_map(|length| json!({"recipe": "pronounceable", "length": length})),
         (prop_oneof![Just(0usize), 1025usize..5000], "\\PC{0,3}").prop_map(|(words, separator)| json!({"recipe": "phrase", "words": words, "separator": separator})),
-        (0usize..60).prop_map(|index| (0..64).filter(|words| ![12, 15, 18, 21, 24].contains(words)).nth(index).unwrap()).prop_map(|words| json!({"recipe": "bip39", "words": words})),
+        (0usize..59).prop_map(|index| (0..64).filter(|words| ![12, 15, 18, 21, 24].contains(words)).nth(index).unwrap()).prop_map(|words| json!({"recipe": "bip39", "words": words})),
         ("[a-z?]{0,6}", "[^luds a?]|").prop_map(|(head, odd)| json!({"recipe": "mask", "mask": format!("{}?{odd}", head.replace('?', "??"))})),
         (1025usize..3000).prop_map(|places| json!({"recipe": "mask", "mask": "?d".repeat(places)})),
     ]
