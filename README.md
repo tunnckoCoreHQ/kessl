@@ -3,12 +3,12 @@
 [![depot ci](https://badgen.net/github/checks/tunnckoCoreHQ/kessl/master?label=depot%20ci&icon=https://depot.dev/favicon-dark/favicon.svg)](https://github.com/tunnckoCoreHQ/kessl/commits/master)
 [![nightly publish](https://badgen.net/github/checks/tunnckoCoreHQ/kessl/master/Release%20%2F%20nightly?label=nightly%20publish)](https://github.com/tunnckoCoreHQ/kessl/releases/tag/nightly)
 [![stable publish](https://badgen.net/github/checks/tunnckoCoreHQ/kessl/master/Release%20%2F%20release?label=stable%20publish)](https://github.com/tunnckoCoreHQ/kessl/releases/latest)
-[![stable](https://badgen.net/https/github.com/tunnckoCoreHQ/kessl/releases/latest/download/badge.json)](https://github.com/tunnckoCoreHQ/kessl/releases/latest)
+[![stable](https://badgen.net/https/github.com/tunnckoCoreHQ/kessl/releases/latest/download/badge.json)](https://crates.io/crates/kessl-cli)
 [![nightly](https://badgen.net/https/github.com/tunnckoCoreHQ/kessl/releases/download/nightly/badge.json)](https://github.com/tunnckoCoreHQ/kessl/releases/tag/nightly)
 
 A post-quantum vault for passkeys and secrets that you host yourself, in the line of [pass](https://www.passwordstore.org) and [passless](https://github.com/pando85/passless). Each entry is one [age](https://age-encryption.org) file with post-quantum encryption, in a tree of plain folders and files.
 
-**Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds and releases.**
+**Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds, releases, and publishing.**
 
 ## Highlights
 
@@ -19,10 +19,10 @@ A post-quantum vault for passkeys and secrets that you host yourself, in the lin
 
 ## Quick start
 
-On Linux, with a TPM, systemd 256 or newer, and a stable Rust toolchain. kessl is not on crates.io, so Cargo builds the branch `master`, the code of the nightly:
+On Linux, with a TPM, systemd 256 or newer, and a stable Rust toolchain. Cargo installs the last release from crates.io, and the page [Install](docs/guide/install.md#a-nightly) says how to install a nightly:
 
 ```sh
-cargo install --locked --git https://github.com/tunnckoCoreHQ/kessl kessl-cli --features server,passkey,bridge
+cargo install --locked kessl-cli --features server,passkey,bridge
 kessl server run                                # in its own terminal: asks for a new PIN, prints the recovery key once
 kessl gen | kessl add example.com/alice --username alice
 kessl show example.com/alice
@@ -32,7 +32,7 @@ kessl show example.com/alice
 
 The documentation is in [docs](docs/index.md).
 
-- [Install](docs/guide/install.md) the CLI, from a release, with Nix, or from source.
+- [Install](docs/guide/install.md) the CLI, from crates.io, from a release, with Nix, or from source.
 - Run a server [on Linux](docs/guide/server-linux.md) or [on Cloudflare Workers](docs/guide/server-workers.md).
 - [Store and read secrets](docs/guide/entries.md), and give an agent a [service key](docs/guide/service-keys.md).
 - Log in to websites with the passkeys of the vault through [the bridge](docs/guide/bridge.md).

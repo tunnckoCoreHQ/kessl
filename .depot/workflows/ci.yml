@@ -5,7 +5,7 @@ name: CI
 #
 #   check    fmt, and clippy on the workspace with no cargo feature, with
 #            every feature, and with the features server and bridge of the
-#            CLI alone.
+#            CLI alone, then a publish dry run of every crate.
 #   test     every test, with no cargo feature and with every feature. No
 #            test needs /dev/uhid or a TPM.
 #   wasm     the crate kessl-core and the library of the server compile for
@@ -68,10 +68,6 @@ jobs:
         run: |
           status=0
           metadata=$(cargo metadata --no-deps --format-version 1)
-          for crate in $(jq -r '.packages[] | select(.publish != []) | .name' <<< "$metadata"); do
-            echo "::error::The crate $crate has no \`publish = false\` in its Cargo.toml."
-            status=1
-          done
           for crate in $(jq -r '.packages[].name' <<< "$metadata"); do
             if ! grep -q "^fixed = .*\"cargo/$crate\"" .sampo/config.toml; then
               echo "::error::The crate $crate is not in the fixed group of .sampo/config.toml."
@@ -85,6 +81,11 @@ jobs:
             done
           done
           exit $status
+      - name: Drop the copies of the workspace crates that cargo caches by version
+        run: |
+          rm -rf "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-*/kessl-*
+          cargo clean --workspace
+      - run: cargo publish --workspace --dry-run
 
   test:
     runs-on: depot-ubuntu-24.04-8
