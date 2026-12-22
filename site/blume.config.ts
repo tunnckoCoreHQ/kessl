@@ -3,7 +3,7 @@ import { cloudflare } from "blume/deploy";
 
 export default defineConfig({
   title: "kessl",
-  description: "A post-quantum vault for passkeys and secrets that you host yourself.",
+  description: "kessl is a self-hosted, post-quantum vault for passkeys and secrets.",
   basePath: "/docs",
   content: {
     root: "../docs",

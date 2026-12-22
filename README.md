@@ -4,16 +4,18 @@
 [![stable](https://badgen.net/https/github.com/tunnckoCoreHQ/kessl/releases/latest/download/badge.json)](https://crates.io/crates/kessl-cli)
 [![nightly](https://badgen.net/https/github.com/tunnckoCoreHQ/kessl/releases/download/nightly/badge.json)](https://github.com/tunnckoCoreHQ/kessl/releases/tag/nightly)
 
-A post-quantum vault for passkeys and secrets that you host yourself, in the line of [pass](https://www.passwordstore.org) and [passless](https://github.com/pando85/passless). Each entry is one [age](https://age-encryption.org) file with post-quantum encryption, in a tree of plain folders and files.
+kessl is a self-hosted, post-quantum vault for passkeys and secrets. It stores entries as plain [age](https://age-encryption.org) files on your own storage and works from the CLI or as a virtual security key in your browser.
 
 **Thank you, [Depot CI](https://depot.dev/products/ci), for powering our builds, releases, and publishing.**
 
 ## Highlights
 
-- **Post-quantum passkeys with PRF, today.** Run a server and the bridge on Linux, and a website that asks for an ML-DSA-65 passkey gets one, with PRF (the extension `hmac-secret`). A website or a browser that does not ask for ML-DSA gets an EdDSA or ES256 passkey. Only these logins need the bridge.
-- **Post-quantum encryption.** Each entry is one `age` file, sealed to post-quantum recipients. A recovery key opens every file with `age` alone.
-- **A CLI for pipes and agents.** A secret comes in on the standard input and goes out on the standard output. An agent asks for a service key of its own, and you confirm it with the PIN.
-- **Self-hosted.** The CLI is a client of a server that you run: a Worker in your Cloudflare account, or a server on your Linux machine with the server key sealed to the TPM and a PIN.
+- **Post-quantum passkeys and PRF.** ML-DSA, EdDSA, and ES256 credentials all support PRF. On Linux, a bridge exposes kessl as a virtual security key for your browser, and private keys stay off the client.
+- **Post-quantum encryption.** Each entry has its own key inside a dedicated `age` file, encrypted to post-quantum recipients. kessl uses `age` directly with no custom cryptography.
+- **No lock-in.** The vault is a plain folder tree of `age` files. Your offline recovery key decrypts every file with `age` alone.
+- **Privacy.** kessl hashes vault paths before writing to storage, so a leaked copy reveals no keys, entry names, or secret types.
+- **Self-hosted.** Run kessl on Linux with its key sealed to your TPM and a PIN, or deploy it on Cloudflare Workers. Store the vault on local disk, S3, or R2.
+- **Agent access.** Approve a scoped service key with your PIN instead of giving an agent full vault access.
 
 ## Quick start
 
