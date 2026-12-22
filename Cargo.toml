@@ -10,7 +10,7 @@ members = [
 # Every crate is under the Apache License 2.0 but `kessl-fido`, which links soft-fido2 and is
 # under the AGPL 3.0. See ADR-0026.
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0-nightly.20261222.69"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/tunnckoCoreHQ/kessl"
