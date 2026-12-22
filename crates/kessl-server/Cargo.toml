@@ -24,8 +24,8 @@ passkey = ["dep:kessl-fido", "kessl-fido/passkey"]
 
 # What the library needs on every target. It builds for `wasm32-unknown-unknown`.
 [dependencies]
-kessl-core = { version = "0.0.0", path = "../kessl-core" }
-kessl-fido = { version = "0.0.0", path = "../kessl-fido", optional = true }
+kessl-core = { version = "=0.1.0-nightly.20261222.65", path = "../kessl-core" }
+kessl-fido = { version = "=0.1.0-nightly.20261222.65", path = "../kessl-fido", optional = true }
 
 axum = { version = "0.8", default-features = false, features = ["json", "query"] }
 futures-util = "0.3"
