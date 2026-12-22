@@ -15,6 +15,7 @@ clients/<client id>.json             # a paired client, in plain JSON
 
 - Every file has two slots: one for the server key and one for the recovery key. The file `meta.age` names the recipient of each. See [[0001-one-encrypted-file-for-each-entry-with-slots]] and [[0027-a-vault-has-one-server]].
 - The site hash is a keyed HMAC of the site, so the storage shows no site name. Its key is in `meta.age`.
+- A new entry of every kind has an id of 32 bytes, because that is the length of the credential id of a passkey that the vault makes. So the file name of a new entry shows no kind. An entry with an id of 16 bytes, from before this rule, keeps it, and its file name shows that it is no such passkey. The files have no padding, so the size of a file still hints at the kind.
 - An entry counts only at the path that its own site and id give. So whoever can write to the storage cannot move a file into the folder of another site.
 - A delete removes the file of the entry. The vault keeps no mark of it, because no other storage of the vault exists to bring the file back.
 - The files of the clients are in the storage and plain, because a Worker has no folder of its own, and a locked server holds no key and still needs its clients. See [[0020-every-client-pairs-with-its-server]].

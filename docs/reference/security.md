@@ -36,7 +36,9 @@ The storage holds one file for each service key, `service-keys/<id>.age`, and th
 
 ## What a copy of the storage shows
 
-A copy of the storage shows how many sites, entries, and service keys the vault has and had, the id of each entry, and the size of each file. The id of a passkey is its credential id. It shows no site name, no entry name, no kind, and no secret.
+A copy of the storage shows how many sites, entries, and service keys the vault has and had, the id of each entry, and the size of each file. It shows no site name, no entry name, and no secret.
+
+No file names the kind of its entry, but a copy can hint at it. The size of a file follows the length of its entry, and a passkey is larger than a short password. A new entry of every kind has an id of 32 bytes. An older entry can have an id of 16 bytes, and then it is no passkey from a browser. The id of a passkey is its credential id, which its website knows too.
 
 The paired clients are plain JSON files in the storage: the name, the access, and the hash of the client token of each client. So whoever can write to the storage, such as the holder of the keys of an S3 bucket, can add a client. That client gets what its access gives while the server is unlocked.
 

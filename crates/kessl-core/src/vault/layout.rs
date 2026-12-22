@@ -41,10 +41,12 @@ pub struct Entry<S = Secret> {
 }
 
 impl<S> Entry<S> {
-    /// Makes an entry with a random id. `now` is the seconds since the Unix epoch.
+    // @lat: [[storage#The layout]]
+    /// Makes an entry with a random id, as long as the credential id of a passkey. `now` is the
+    /// seconds since the Unix epoch.
     pub fn new(site: &str, name: &str, secret: S, now: u64) -> Self {
         Self {
-            id: random_hex::<16>(),
+            id: random_hex::<32>(),
             site: site.to_owned(),
             name: name.to_owned(),
             created: now,

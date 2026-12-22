@@ -42,7 +42,7 @@ fn a_new_entry_has_a_random_id_and_the_time_of_its_maker() {
         .id
         .bytes()
         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    assert_eq!(entry.id.len(), 32);
+    assert_eq!(entry.id.len(), 64);
     assert!(is_lowercase_hex);
     assert_ne!(entry.id, other.id);
     assert_eq!((entry.created, entry.updated), (NOW, NOW));
@@ -220,6 +220,49 @@ async fn an_id_of_any_length_is_taken_so_a_passkey_can_use_its_credential_id() {
         let got = vault.get("example.com", credential_id).await.unwrap();
 
         assert_eq!(got, entry);
+    }
+}
+
+/// kessl gave each entry but a passkey an id of 16 bytes before every new id got 32.
+#[tokio::test]
+async fn an_entry_with_an_old_id_of_16_bytes_keeps_it_and_keeps_working() {
+    let folder = TempDir::new().unwrap();
+    let old_id = "00112233445566778899aabbccddeeff";
+
+    for storage in storages(&folder) {
+        let server_key = KeyPair::generate();
+        let meta = json!({
+            "version": 1,
+            "site_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+            "recipients": meta_recipients(&server_key, &KeyPair::generate()),
+        });
+        let old_path = format!("vault/dfe19801778cf28adc36ff6ee17020a3/{old_id}.age");
+        let old_file = json!({
+            "version": 1,
+            "id": old_id,
+            "site": "example.com",
+            "name": "alice",
+            "created": NOW,
+            "updated": NOW,
+            "secret": { "kind": "password", "username": "alice", "password": "correct horse" }
+        });
+        write_with_age(&storage, "vault/meta.age", &server_key, &meta).await;
+        write_with_age(&storage, &old_path, &server_key, &old_file).await;
+        let vault: Vault = Vault::open(storage.clone(), &server_key).await.unwrap();
+
+        let mut entry = vault.get("example.com", old_id).await.unwrap();
+        entry.name = "alice at work".to_owned();
+        vault.put(&entry).await.unwrap();
+
+        assert_eq!(entry.id, old_id);
+        assert_eq!(vault.list_all().await.unwrap(), [entry]);
+        assert_eq!(
+            sorted_paths(&storage).await,
+            [old_path.as_str(), "vault/meta.age"]
+        );
+
+        vault.delete("example.com", old_id).await.unwrap();
+        assert_eq!(vault.list_all().await.unwrap(), []);
     }
 }
 
