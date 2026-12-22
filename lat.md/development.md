@@ -45,7 +45,7 @@ The pages of `lat.md/` follow the lat.md format, and `pnpm lat` runs `lat-core c
 
 ### Documents for users
 
-The folder `docs/` is the docs site: [[docs/index.md]], the guide in `docs/guide/`, the reference in `docs/reference/`, and the skill in `docs/skills/`. People read it first, and agents read its raw markdown.
+The folder `docs/` is the content of the docs site, which `site/` builds: [[docs/index.md]], the guide in `docs/guide/`, the reference in `docs/reference/`, and the skill in `docs/skills/`. People read it first, and agents read its raw markdown.
 
 - One page covers one task or one thing, and it stays short. A page starts with frontmatter that has a `description`.
 - A page names only what a user types or sees: commands, flags, settings, routes, files, and output. It names no function of the code.

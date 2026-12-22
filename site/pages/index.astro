@@ -1,0 +1,78 @@
+---
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+
+const { config } = data;
+
+const repository = "https://github.com/tunnckoCoreHQ/kessl";
+const installCommand = "cargo install --locked kessl-cli --features server,passkey,bridge";
+const title = "kessl";
+const description = "A post-quantum vault for passkeys and secrets that you host yourself.";
+---
+
+<PageLayout
+  site={{ title: config.title, description }}
+  logo={config.logo}
+  banner={config.banner}
+  analytics={config.analytics}
+  navigation={data.navigation}
+  favicon={config.favicon}
+  fontCssVars={data.fontCssVars}
+  themeMode={config.theme.mode}
+  searchEnabled={config.search.enabled}
+  siteUrl={config.site}
+  ogEnabled={config.og.enabled}
+  page={{ title, description }}
+>
+  <section class="landing">
+    <h1>{title}</h1>
+    <p>{description}</p>
+    <pre tabindex="0"><code>{installCommand}</code></pre>
+    <nav aria-label="Start">
+      <a href="/docs">Docs</a>
+      <a href={repository}>GitHub</a>
+    </nav>
+  </section>
+</PageLayout>
+
+<style>
+  .landing {
+    display: grid;
+    gap: 1.5rem;
+    width: min(100% - 2rem, 48rem);
+    margin-inline: auto;
+    padding-block: clamp(4rem, 15vh, 10rem);
+  }
+
+  h1 {
+    font-size: 3rem;
+    font-weight: 700;
+    line-height: 1.1;
+  }
+
+  p {
+    color: var(--blume-muted-foreground);
+    font-size: 1.125rem;
+  }
+
+  pre {
+    min-width: 0;
+    padding: 1rem;
+    overflow-x: auto;
+    border: 1px solid var(--blume-border);
+    border-radius: 0.5rem;
+    background: var(--blume-code-background);
+    font-size: 0.875rem;
+  }
+
+  nav {
+    display: flex;
+    gap: 1.5rem;
+  }
+
+  a {
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+</style>

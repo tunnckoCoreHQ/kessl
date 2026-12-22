@@ -21,23 +21,27 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 cargo test --all-features
 cargo publish --workspace --dry-run
-pnpm install
-pnpm lat
 ```
 
-The command `pnpm lat` runs `lat-core check` on `lat.md/`. It needs Node and pnpm.
+A change to `lat.md`, `docs`, or `site` also runs these commands inside the `site` folder. They need Node and pnpm. The command `pnpm lat` runs `lat-core check` on `lat.md/`.
+
+```sh
+pnpm install
+pnpm lat
+pnpm build
+```
 
 ## Rules of this repo
 
 - Wrap existing crates. kessl has no cryptography of its own.
 - Every kind of entry is equal. A new kind adds a variant and its use, and it changes no storage code and no other kind.
 - `cargo test` passes on a machine with no `/dev/uhid` and no TPM. A test that needs one of them has `#[ignore]` and says what it needs.
-- The folder `docs` holds the documents for users and their agents: the guide in `docs/guide`, the reference in `docs/reference`, and the skill in `docs/skills`. A change to a command, a flag, a setting, a route, or an output line updates them in the same commit.
+- The folder `docs` holds the documents for users and their agents: the guide in `docs/guide`, the reference in `docs/reference`, and the skill in `docs/skills`. The folder `site` publishes them at `/docs`, next to the landing page. A change to a command, a flag, a setting, a route, or an output line updates them in the same commit.
 - The folder `lat.md` is the knowledge base of this repo, in the format of lat.md. A change to the behavior, the architecture, or a decision updates it in the same commit. The section "Conventions" of `lat.md/development.md` gives the format of `lat.md/` and of `docs/`.
 - The long reason behind code lives in a section of `lat.md/`, and the code links to it with a one-line comment `// @lat: [[page#Section]]`.
 - The pages of `lat.md/` and `docs/` carry no date and no change log: the Git history is the log. Many pull requests are open at once, and a line that every pull request adds makes every other one conflict.
 - A pull request that changes what a user gets adds a changeset: one file in `.sampo/changesets/` that names every crate. The section "Release" of `lat.md/development.md` gives the format and says how a release happens.
-- The branch `master` has a merge queue, and the repo has auto-merge. Run `gh pr merge --squash` right after you file a pull request: it enters the queue by itself when its checks pass, and the queue lands it. Never bypass the queue. Never merge the release pull request from `release/master`, because its merge publishes to crates.io. CI approves it, and only the user merges it.
+- The branch `master` has a merge queue, and the repo has auto-merge. Run `gh pr merge --squash` right after you file a pull request: it enters the queue by itself when its checks pass, and the queue lands it. Never bypass the queue. Never merge the release pull request from `release/master`, because its merge publishes to crates.io and deploys the site. CI approves it, and only the user merges it.
 
 <!-- BEGIN orckales (template 1) -->
 

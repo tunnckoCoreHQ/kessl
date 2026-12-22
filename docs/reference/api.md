@@ -1,5 +1,5 @@
 ---
-description: The HTTP API of the server: where it answers, the tokens, every route, and every error code.
+description: "The HTTP API of the server: where it answers, the tokens, every route, and every error code."
 ---
 
 # HTTP API
