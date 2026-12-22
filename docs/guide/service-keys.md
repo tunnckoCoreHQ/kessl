@@ -42,4 +42,4 @@ kessl service-key rm ci
 
 These two commands need an unlocked server, as a command for an entry does. A lock does not stop a service key, and its removal does. A new server key stops every service key too. With a copy of the storage, a service key gives the server key, whatever its access, as the page [Security](../reference/security.md) says.
 
-The file [docs/skills/kessl/SKILL.md](../skills/kessl/SKILL.md) is a skill that teaches an agent to ask for its own key and to keep each secret in a pipe.
+The file [docs/skills/kessl/SKILL.md](https://github.com/tunnckoCoreHQ/kessl/blob/master/docs/skills/kessl/SKILL.md) is a skill that teaches an agent to ask for its own key and to keep each secret in a pipe.

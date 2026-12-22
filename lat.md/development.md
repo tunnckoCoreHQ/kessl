@@ -45,7 +45,7 @@ The pages of `lat.md/` follow the lat.md format, and `pnpm lat` runs `lat-core c
 
 ### Documents for users
 
-The folder `docs/` is the docs site: [[docs/index.md]], the guide in `docs/guide/`, the reference in `docs/reference/`, and the skill in `docs/skills/`. People read it first, and agents read its raw markdown.
+The folder `docs/` is the content of the docs site, which `site/` builds: [[docs/index.md]], the guide in `docs/guide/`, the reference in `docs/reference/`, and the skill in `docs/skills/`. People read it first, and agents read its raw markdown.
 
 - One page covers one task or one thing, and it stays short. A page starts with frontmatter that has a `description`.
 - A page names only what a user types or sees: commands, flags, settings, routes, files, and output. It names no function of the code.
@@ -60,7 +60,7 @@ A page has no date and no change log, because the Git history is the log. Many p
 
 The branch `master` has a merge queue, and the repo has auto-merge. The author runs `gh pr merge <number> --squash` right after filing a pull request, and the queue lands it when its checks pass.
 
-The queue checks each pull request again on top of `master` and of the pull requests ahead of it, so a pull request needs no rebase before it enters. The jobs `check`, `test`, and `wasm` are required checks, and CI runs them for the queue through the trigger `merge_group` of [[.depot/workflows/ci.yml]]. No check runs again on `master`: the queue tested the same commit.
+The queue checks each pull request again on top of `master` and of the pull requests ahead of it, so a pull request needs no rebase before it enters. The jobs `check`, `test`, and `wasm` are required checks, and CI runs them for the queue through the trigger `merge_group` of [[.depot/workflows/ci.yml]]. No check runs again on `master`: the queue tested the same commit. Depot CI names each check `<workflow> / <job>`, such as `ci / check`, so a new name of a workflow or a job changes the names in the branch rules too.
 
 The commit on `master` is the commit of the queue, so it lists the jobs of the queue next to the jobs of [[.depot/workflows/release.yml]].
 
@@ -71,6 +71,14 @@ The label "do not merge" holds a pull request. While it is there, the required j
 The job `scope` of [[.depot/workflows/ci.yml]] finds the release PR, on the PR and in the queue. The other jobs then skip, and GitHub counts a skipped required job as passed.
 
 The release PR is the one that the bot `depot-code-access[bot]` opened from the branch `release/master` of this repo. The job asks GitHub for the author, because the event of the queue has only the number of the PR. A PR of anybody else with the same title or branch name runs every job. The jobs also run when `scope` fails.
+
+### The preview of the site
+
+A pull request that changes `docs` or `site` gets the preview `pr-<number>.kessl.wgw.lol` from [[.depot/workflows/preview.yml]]. One job deploys it, updates it on each push, and deletes it when the pull request closes.
+
+- Any other pull request does not list the job, and neither does a release PR. A job of `ci` would show there as skipped, so the preview is a workflow of its own. It is not required.
+- `needs` cannot name a job of another workflow. So the first step waits until each check in its list passed, and it fails when one did not. A new job of [[.depot/workflows/ci.yml]] joins that list.
+- The delete checks out the default branch, because the branch of a closed pull request can be gone. A pull request that closes before its checks passed has no preview, and the job passes.
 
 ### The cache of the checks
 
@@ -107,16 +115,28 @@ The command `sampo add` writes the file. Install it with `cargo install --locked
 
 ### What a push to master does
 
-The workflow [[.depot/workflows/release.yml]] ships either a nightly or a release. Its jobs are `plan`, `build`, and `publish`, and each waits for the one before it. So a commit that does not build ships nothing.
+The workflow [[.depot/workflows/release.yml]] ships either a nightly or a release. Its jobs are `plan`, `build`, `site`, and `publish`, and each waits for the one before it. So a commit that does not build ships nothing.
 
 The script [[.depot/plan.sh]] picks the channel. The push is `prod` when it sets the version of the workspace to one that has a changelog, which only the merge of the release PR does. Else it is `nightly`. A trigger cannot tell the two apart, and a skipped job shows on the commit. So both channels run the same jobs, named `nightly publish` or `prod publish`, and the steps differ.
 
-1. A push that adds a changeset publishes a nightly: every crate on crates.io with a version such as `0.1.0-nightly.20261220.31`, the tag `v<version>`, and the prerelease "Nightly", which it replaces. Each crate of a nightly needs the exact version of the others.
+1. A nightly deploys the site to `nightly.kessl.wgw.lol`. A push that adds a changeset also publishes every crate on crates.io with a version such as `0.1.0-nightly.20261220.31`, the tag `v<version>`, and the prerelease "Nightly", which it replaces. Each crate of a nightly needs the exact version of the others.
 2. While a changeset waits, the job `publish` then opens or updates the pull request "chore: release kessl" from the branch `release/master`. It removes the changesets, sets the new version, and writes the changelogs. GitHub signs its commit, because `master` takes only signed commits. The job approves that commit as `olstenlarck`.
-3. A merge of that pull request makes the release: the crates on crates.io, the tags, and the GitHub release `kessl v<version>`. The user starts it with "Merge when ready". No job does, because a version on crates.io stays there for good.
+3. A merge of that pull request makes the release: the site at `kessl.wgw.lol`, the crates on crates.io, the tags, and the GitHub release `kessl v<version>`. The user starts it with "Merge when ready". No job does, because a version on crates.io stays there for good.
 
 When a job of a release fails, retry it with `depot ci retry`. The next push does not finish the release, because it is a nightly.
 
 A release has the archive `kessl-<arch>-unknown-linux-gnu.tar.gz` for `x86_64` and `aarch64`, the `.crate` file of each crate, and `badge.json` for the badges of the README.
 
-The job `publish` reads two secrets of Depot CI: `CARGO_REGISTRY_TOKEN` for crates.io, and `OLSTENLARCK_HQ_PAT` for the approval. Both apply to the branch `master` only, so no pull request reads them. The job `check` runs `cargo publish --workspace --dry-run`, so a crate that crates.io would refuse for its manifest or its files fails before it lands.
+### The site
+
+The folder `site/` builds the landing page and the docs with Blume into the Worker `kessl-site`. The domain `kessl.wgw.lol` changes only with a release, and a merge to `master` goes to `nightly.kessl.wgw.lol`, a preview that nothing deletes.
+
+The jobs that deploy read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the secrets of Depot CI for this repo. A pull request from a fork gets no secret, so its job builds the site and deploys nothing.
+
+A preview uses the domains that are on the Worker, and only `cf deploy` changes them. The Worker holds `kessl.wgw.lol` for previews alone until the first release runs `cf deploy` with [[site/cloudflare.config.ts]], which turns production on.
+
+### The secrets of a release
+
+The job `publish` reads two secrets of Depot CI: `CARGO_REGISTRY_TOKEN` for crates.io, and `OLSTENLARCK_HQ_PAT` for the approval.
+
+Both apply to the branch `master` only, so no pull request reads them. The job `check` runs `cargo publish --workspace --dry-run`, so a crate that crates.io would refuse for its manifest or its files fails before it lands.

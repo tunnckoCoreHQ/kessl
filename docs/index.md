@@ -1,18 +1,23 @@
 ---
-description: A post-quantum vault for passkeys and secrets that you host yourself.
+description: kessl is a self-hosted, post-quantum vault for passkeys and secrets.
 sidebar:
   label: Introduction
 ---
 
 # kessl
 
-kessl is a post-quantum vault for passkeys and secrets, in the line of [pass](https://www.passwordstore.org) and [passless](https://github.com/pando85/passless). You host it yourself. Each entry is one [age](https://age-encryption.org) file with post-quantum encryption, in a tree of plain folders and files, on a disk or in a storage with the S3 API.
+kessl is a self-hosted, post-quantum vault for passkeys and secrets. It stores entries as plain [age](https://age-encryption.org) files on your own storage and works from the CLI or as a virtual security key in your browser.
 
 An entry is a note, an API key, a password, a TOTP or HOTP key, a passkey, or a seed for derived keys. The [kinds](reference/kinds.md) page gives what the server does with each one.
 
-## Post-quantum passkeys
+## Highlights
 
-kessl logs in to websites with post-quantum passkeys today. Run a server and [the bridge](guide/bridge.md) on Linux, and a website that asks for an ML-DSA-65 passkey gets one, with PRF (the extension `hmac-secret`). A website or a browser that does not ask for ML-DSA gets an EdDSA or ES256 passkey. Only these logins need the bridge, and every other part of kessl works without it.
+- **Post-quantum passkeys and PRF.** ML-DSA, EdDSA, and ES256 credentials all support PRF. On Linux, a bridge exposes kessl as a virtual security key for your browser, and private keys stay off the client.
+- **Post-quantum encryption.** Each entry has its own key inside a dedicated `age` file, encrypted to post-quantum recipients. kessl uses `age` directly with no custom cryptography.
+- **No lock-in.** The vault is a plain folder tree of `age` files. Your offline recovery key decrypts every file with `age` alone.
+- **Privacy.** kessl hashes vault paths before writing to storage, so a leaked copy reveals no keys, entry names, or secret types.
+- **Self-hosted.** Run kessl on Linux with its key sealed to your TPM and a PIN, or deploy it on Cloudflare Workers. Store the vault on local disk, S3, or R2.
+- **Agent access.** Approve a scoped service key with your PIN instead of giving an agent full vault access.
 
 ## The parts
 
