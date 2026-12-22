@@ -25,6 +25,8 @@ The server seals the server key before it writes `vault/meta.age`, so a key prot
 
 The module [[crates/kessl-core/src/vault/server_key.rs]] holds both forms and the check of a new PIN. The commands of `kessl server` and the server seal and open the server key with it, and the Worker opens its secret with it through the server. It tells the two forms apart by the unsealed bytes, because a PIN file is an `age` file, and the server asks it only whether the server key has a PIN. The server unseals once for an unlock, for its prompt, and for a new service key, and it tries each PIN of the prompt on those bytes, so the key protection runs once. The `Error` of `kessl-server` keeps its variants for the PIN, because the router matches on them. See [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client#The sealed server key]].
 
+A seal picks the work factor of `scrypt` for about one second on its machine. An open takes any file up to a fixed limit, because the default of `age` measures the machine again: a machine that is busy at that moment then refuses the file of its own server key.
+
 ### The clock
 
 The library reads no clock, because the system clock of Rust panics on `wasm32-unknown-unknown`. Every time comes from the host, also the time of each CTAP request and the creation time of a new passkey.

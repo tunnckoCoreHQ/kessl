@@ -16,6 +16,8 @@ The tests of the CLI run the real server through `kessl server`, with a `systemd
 
 A test that runs a server gives it a runtime folder in a temp folder with a short path, because the path of a Unix socket must be shorter than 108 bytes.
 
+The profile `test` in [[Cargo.toml]] optimizes the dependencies, because the tests spend their time in cryptography. The crates of the workspace stay a debug build. A test that depends on the speed of `scrypt` then sees the speed of a release.
+
 ### Tests that need a real machine
 
 Four tests have `#[ignore]`, and each one says what it needs. Run one with `cargo test --all-features -- --ignored <name>`.
@@ -58,9 +60,23 @@ A page has no date and no change log, because the Git history is the log. Many p
 
 The branch `master` has a merge queue, and the repo has auto-merge. The author runs `gh pr merge <number> --squash` right after filing a pull request, and the queue lands it when its checks pass.
 
-The queue checks each pull request again on top of `master` and of the pull requests ahead of it, so a pull request needs no rebase before it enters. The jobs `check`, `test`, `wasm`, and `lat` are required checks, and CI runs them for the queue through the trigger `merge_group` of [[.depot/workflows/ci.yml]].
+The queue checks each pull request again on top of `master` and of the pull requests ahead of it, so a pull request needs no rebase before it enters. The jobs `check`, `test`, and `wasm` are required checks, and CI runs them for the queue through the trigger `merge_group` of [[.depot/workflows/ci.yml]]. No check runs again on `master`: the queue tested the same commit.
+
+The commit on `master` is the commit of the queue, so it lists the jobs of the queue next to the jobs of [[.depot/workflows/release.yml]].
 
 The label "do not merge" holds a pull request. While it is there, the required job `label` of [[.depot/workflows/hold.yml]] fails. Without it, that job is skipped, which GitHub counts as passed. A label on a pull request that is already in the queue comes too late.
+
+### The release PR runs no checks
+
+The job `scope` of [[.depot/workflows/ci.yml]] finds the release PR, on the PR and in the queue. The other jobs then skip, and GitHub counts a skipped required job as passed.
+
+The release PR is the one that the bot `depot-code-access[bot]` opened from the branch `release/master` of this repo. The job asks GitHub for the author, because the event of the queue has only the number of the PR. A PR of anybody else with the same title or branch name runs every job. The jobs also run when `scope` fails.
+
+### The cache of the checks
+
+A PR and the queue read only the caches of their own branch and of `master`, and `master` runs no check.
+
+So the speed does not come from a cache of `master`. sccache keeps every compiled crate in Depot Cache for all branches, and the cargo tools are downloaded as binaries. The action [[.depot/actions/setup/action.yml]] pins sccache, because v0.22.0 cannot read from Depot Cache. A new version is good when the job log shows cache hits.
 
 ## Release
 
@@ -91,12 +107,16 @@ The command `sampo add` writes the file. Install it with `cargo install --locked
 
 ### What a push to master does
 
-The workflow [[.depot/workflows/release.yml]] runs on a push to `master` only. Its job `ci` runs the checks on the pushed commit, and nothing publishes until they pass.
+The workflow [[.depot/workflows/release.yml]] ships either a nightly or a release. Its jobs are `plan`, `build`, and `publish`, and each waits for the one before it. So a commit that does not build ships nothing.
 
-1. A push that adds a changeset builds a nightly, such as `0.1.0-nightly.20261220.31`, publishes every crate with that version to crates.io, tags it `v<version>`, and replaces the prerelease "Nightly" with it. Each crate of a nightly needs the exact version of the others.
-2. While a changeset waits, the job `release` opens or updates the pull request "chore: release kessl" from the branch `release/master`. It removes the changesets, sets the new version, and writes the changelogs. GitHub signs its commit, because `master` takes only signed commits.
-3. A merge of that pull request makes the stable release: the crates on crates.io, the tags, and the GitHub release `kessl v<version>`. Only the user merges it, because a version on crates.io stays there for good.
+The script [[.depot/plan.sh]] picks the channel. The push is `prod` when it sets the version of the workspace to one that has a changelog, which only the merge of the release PR does. Else it is `nightly`. A trigger cannot tell the two apart, and a skipped job shows on the commit. So both channels run the same jobs, named `nightly publish` or `prod publish`, and the steps differ.
 
-A release has the archive `kessl-<arch>-unknown-linux-gnu.tar.gz` for `x86_64` and `aarch64`, the `.crate` file of each crate, and `badge.json` for the badges of the README. The tag `v<version>` tells that a stable release is done, so a release that fails before its tag runs again on the next push.
+1. A push that adds a changeset publishes a nightly: every crate on crates.io with a version such as `0.1.0-nightly.20261220.31`, the tag `v<version>`, and the prerelease "Nightly", which it replaces. Each crate of a nightly needs the exact version of the others.
+2. While a changeset waits, the job `publish` then opens or updates the pull request "chore: release kessl" from the branch `release/master`. It removes the changesets, sets the new version, and writes the changelogs. GitHub signs its commit, because `master` takes only signed commits. The job approves that commit as `olstenlarck`.
+3. A merge of that pull request makes the release: the crates on crates.io, the tags, and the GitHub release `kessl v<version>`. The user starts it with "Merge when ready". No job does, because a version on crates.io stays there for good.
 
-Both jobs that publish read the secret `CARGO_REGISTRY_TOKEN` of Depot CI. Its variant `kessl` applies to this repo and to the branch `master` only, so no pull request reads it. The job `check` runs `cargo publish --workspace --dry-run`, so a crate that crates.io would refuse for its manifest or its files fails before it lands.
+When a job of a release fails, retry it with `depot ci retry`. The next push does not finish the release, because it is a nightly.
+
+A release has the archive `kessl-<arch>-unknown-linux-gnu.tar.gz` for `x86_64` and `aarch64`, the `.crate` file of each crate, and `badge.json` for the badges of the README.
+
+The job `publish` reads two secrets of Depot CI: `CARGO_REGISTRY_TOKEN` for crates.io, and `OLSTENLARCK_HQ_PAT` for the approval. Both apply to the branch `master` only, so no pull request reads them. The job `check` runs `cargo publish --workspace --dry-run`, so a crate that crates.io would refuse for its manifest or its files fails before it lands.

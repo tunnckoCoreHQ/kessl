@@ -1,0 +1,35 @@
+name: Update the release PR
+description: Opens or updates the release PR from the changesets that wait, and approves it as the other account. Needs a clean checkout of master with the full history.
+
+inputs:
+  approver-token:
+    description: The token of the account that approves the pull request.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # Sampo makes the release branch again from master on every run, with
+    # one commit. GitHub creates that commit and signs it, because `master`
+    # takes only signed commits.
+    - id: sampo
+      name: Open or update the release PR
+      uses: bruits/sampo/crates/sampo-github-action@cargo-sampo-github-action-v0.25.0
+      with:
+        pr-branch: release/master
+        pr-title: "chore: release kessl"
+        commit-via-api: true
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+    # The branch rules want an approval from another account than the one that
+    # pushed. The approval names the commit, so it never covers a later push.
+    # The job does not merge: the user clicks "Merge when ready".
+    - if: steps.sampo.outputs.released == 'true'
+      name: Approve the release PR
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        APPROVER_TOKEN: ${{ inputs.approver-token }}
+      run: |
+        read -r pr head < <(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=master&head=${GITHUB_REPOSITORY_OWNER}:release/master" --jq '.[0] | "\(.number) \(.head.sha)"')
+        GH_TOKEN=$APPROVER_TOKEN gh api "repos/$GITHUB_REPOSITORY/pulls/$pr/reviews" -f event=APPROVE -f commit_id="$head" --jq '"\(.user.login) \(.state) \(.html_url)"'

@@ -37,7 +37,7 @@ The command `pnpm lat` runs `lat-core check` on `lat.md/`. It needs Node and pnp
 - The long reason behind code lives in a section of `lat.md/`, and the code links to it with a one-line comment `// @lat: [[page#Section]]`.
 - The pages of `lat.md/` and `docs/` carry no date and no change log: the Git history is the log. Many pull requests are open at once, and a line that every pull request adds makes every other one conflict.
 - A pull request that changes what a user gets adds a changeset: one file in `.sampo/changesets/` that names every crate. The section "Release" of `lat.md/development.md` gives the format and says how a release happens.
-- The branch `master` has a merge queue, and the repo has auto-merge. Run `gh pr merge --squash` right after you file a pull request: it enters the queue by itself when its checks pass, and the queue lands it. Never bypass the queue. Never approve or merge the release pull request from `release/master`, because its merge publishes to crates.io. Only the user does.
+- The branch `master` has a merge queue, and the repo has auto-merge. Run `gh pr merge --squash` right after you file a pull request: it enters the queue by itself when its checks pass, and the queue lands it. Never bypass the queue. Never merge the release pull request from `release/master`, because its merge publishes to crates.io. CI approves it, and only the user merges it.
 
 <!-- BEGIN orckales (template 1) -->
 

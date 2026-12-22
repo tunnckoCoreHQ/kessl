@@ -14,3 +14,8 @@ version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/tunnckoCoreHQ/kessl"
+
+# The tests spend their time in the cryptography of the dependencies, which is over ten times as
+# slow without optimization. The crates of the workspace keep the debug build.
+[profile.test.package."*"]
+opt-level = 3
