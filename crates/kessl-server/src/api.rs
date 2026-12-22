@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::{
     DefaultBodyLimit, Extension, FromRequest, FromRequestParts, Path, Query, Request, State,
 };
@@ -14,7 +14,6 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::{Json, Router};
-use futures_util::StreamExt;
 use kessl_core::api::{
     Derivation, DerivedKey, ErrorBody, ErrorCode, Generated, ListedEntry, MadeServiceKey,
     NewClient, NewEntry, NewServiceKey, NextCode, Pair, Replacement, ShownEntry, Status, Unlock,
@@ -328,14 +327,7 @@ async fn lock_if_idle(State(server): State<Server>, request: Request, next: Next
 /// first closes the connection, and a client that still sends its body then sees a broken
 /// connection in place of the answer.
 async fn read_to_its_end(request: Request) {
-    let mut body = request.into_body().into_data_stream();
-    let mut length = 0;
-    while let Some(Ok(part)) = body.next().await {
-        length += part.len();
-        if length > BODY_LIMIT {
-            return;
-        }
-    }
+    let _ = to_bytes(request.into_body(), BODY_LIMIT).await;
 }
 
 // @lat: [[server#The bearer of a request]]
