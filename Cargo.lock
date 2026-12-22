@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "kessl-cli"
-version = "0.0.0"
+version = "0.1.0-nightly.20261222.67"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "kessl-core"
-version = "0.0.0"
+version = "0.1.0-nightly.20261222.67"
 dependencies = [
  "age",
  "async-trait",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "kessl-fido"
-version = "0.0.0"
+version = "0.1.0-nightly.20261222.67"
 dependencies = [
  "aws-lc-rs",
  "kessl-core",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "kessl-server"
-version = "0.0.0"
+version = "0.1.0-nightly.20261222.67"
 dependencies = [
  "age",
  "async-trait",

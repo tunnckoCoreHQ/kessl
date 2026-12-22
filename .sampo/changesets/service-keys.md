@@ -1,8 +1,0 @@
----
-cargo/kessl-cli: minor
-cargo/kessl-core: minor
-cargo/kessl-fido: minor
-cargo/kessl-server: minor
----
-
-A service key lets an agent use the vault while the server is locked: `kessl service-key add`, `ls`, and `rm`, and the variable `KESSL_SERVICE_KEY`.
