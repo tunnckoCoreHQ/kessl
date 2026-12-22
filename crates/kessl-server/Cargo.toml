@@ -5,7 +5,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+readme = "../../README.md"
+keywords = ["passkey", "password", "vault", "server", "cloudflare"]
+categories = ["authentication", "web-programming::http-server"]
 
 # On `wasm32-unknown-unknown`, the library holds the Worker, and `worker-build` makes it from the
 # `cdylib`. On every other target, the library holds the pieces of a Linux machine, and the
@@ -22,8 +24,8 @@ passkey = ["dep:kessl-fido", "kessl-fido/passkey"]
 
 # What the library needs on every target. It builds for `wasm32-unknown-unknown`.
 [dependencies]
-kessl-core = { path = "../kessl-core" }
-kessl-fido = { path = "../kessl-fido", optional = true }
+kessl-core = { version = "0.0.0", path = "../kessl-core" }
+kessl-fido = { version = "0.0.0", path = "../kessl-fido", optional = true }
 
 axum = { version = "0.8", default-features = false, features = ["json", "query"] }
 futures-util = "0.3"

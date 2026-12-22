@@ -1,5 +1,5 @@
 name: Set the nightly version
-description: Runs `sampo release`, then sets `<planned version>-nightly.<UTC date>.<commit count>` in the manifest of the workspace and in Cargo.lock. Needs sampo and a checkout with the full history.
+description: Runs `sampo release`, then sets `<planned version>-nightly.<UTC date>.<commit count>` in the manifests and in Cargo.lock. Needs sampo and a checkout with the full history.
 
 outputs:
   version:
@@ -22,5 +22,6 @@ runs:
         day=$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y%m%d)
         version="$planned-nightly.$day.$(git rev-list --count HEAD)"
         sed -i "0,/^version = \"[^\"]*\"$/s//version = \"$version\"/" Cargo.toml
+        sed -i -E "s/^(kessl-[a-z]+ = \{ version = )\"[^\"]*\"/\1\"=$version\"/" crates/*/Cargo.toml
         cargo update --workspace
         echo "version=$version" | tee -a "$GITHUB_OUTPUT"
