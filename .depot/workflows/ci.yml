@@ -1,35 +1,33 @@
 name: CI
 
 # CI of the kessl workspace, on Depot CI. It runs for a pull request and for
-# the merge queue.
+# the merge queue of master.
 #
+#   scope    finds the release PR, which runs none of the jobs below. GitHub
+#            counts a skipped required job as passed.
 #   check    fmt, and clippy on the workspace with no cargo feature, with
 #            every feature, and with the features server and bridge of the
-#            CLI alone, then a publish dry run of every crate.
+#            CLI alone, the check of lat.md, then a publish dry run of every
+#            crate.
 #   test     every test, with no cargo feature and with every feature. No
 #            test needs /dev/uhid or a TPM.
 #   wasm     the crate kessl-core and the library of the server compile for
 #            WebAssembly. On that target, the library of the server holds the
 #            Worker, and clippy checks it, with and without the passkey
 #            logic. See lat.md/webassembly.md.
-#   lat      the knowledge base in lat.md: every wiki link, every `@lat:`
-#            comment in the code, and every section, with `lat-core check`.
 #
-# The workflow release.yml calls this one on a push to master, so a release
-# waits for these four jobs on its own commit.
+# The queue tests the commit that lands, so no check runs again on master.
 #
-# Four caches keep the jobs fast. sccache keeps every compiled crate in
-# Depot Cache, shared by all jobs and branches. rust-cache keeps the registry
-# and the dependencies in `target`, saved by runs outside pull requests. The
-# tools have a cache keyed by their versions. The pnpm store of the job lat
-# has a cache keyed by the lockfile.
+# A pull request and the queue read only the caches of their own branch and of
+# master, and master runs no check. So the speed comes from sccache, which
+# keeps every compiled crate in Depot Cache for all jobs and branches.
+# rust-cache keeps the registry and `target` between the pushes of one pull
+# request.
 
 on:
   pull_request:
-  # The merge queue of `master`: each group of pull requests is checked before it lands.
+  # The merge queue of master checks each group before it lands.
   merge_group:
-  # release.yml calls this workflow before it publishes.
-  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -43,7 +41,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The release PR is the one that the bot of Depot opened from the branch
+  # `release/master` of this repo. A title or a branch name alone does not
+  # count. The queue names only the number of the pull request, and the author
+  # of its commit is the person who queued it, so the job asks GitHub.
+  scope:
+    runs-on: depot-ubuntu-24.04
+    permissions:
+      pull-requests: read
+    outputs:
+      release: ${{ steps.pr.outputs.release }}
+    steps:
+      - id: pr
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          if [ -z "$PR" ]; then
+            PR=$(sed -E 's|^refs/heads/gh-readonly-queue/master/pr-([0-9]+)-[0-9a-f]+$|\1|' <<< "$QUEUE_REF")
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '"release=\(
+            .user.login == "depot-code-access[bot]"
+            and .head.ref == "release/master"
+            and .head.repo.full_name == .base.repo.full_name)"' | tee -a "$GITHUB_OUTPUT"
+
+  # A job below also runs when the job scope fails, because a skipped job
+  # passes.
   check:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.release != 'true' }}
     runs-on: depot-ubuntu-24.04-4
     steps:
       - uses: actions/checkout@v7
@@ -80,6 +108,14 @@ jobs:
             done
           done
           exit $status
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check the knowledge base
+        run: pnpm lat
       - name: Drop the copies of the workspace crates that cargo caches by version
         run: |
           rm -rf "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-*/kessl-*
@@ -87,6 +123,8 @@ jobs:
       - run: cargo publish --workspace --dry-run
 
   test:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.release != 'true' }}
     runs-on: depot-ubuntu-24.04-8
     steps:
       - uses: actions/checkout@v7
@@ -99,6 +137,8 @@ jobs:
       - run: cargo test --all-features
 
   wasm:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.release != 'true' }}
     runs-on: depot-ubuntu-24.04-4
     steps:
       - uses: actions/checkout@v7
@@ -113,15 +153,3 @@ jobs:
       # passkey logic.
       - run: cargo clippy -p kessl-server --lib --target wasm32-unknown-unknown -- -D warnings
       - run: cargo clippy -p kessl-server --lib --target wasm32-unknown-unknown --features passkey -- -D warnings
-
-  lat:
-    runs-on: depot-ubuntu-24.04-4
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6.1.1
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lat

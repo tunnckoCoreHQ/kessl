@@ -8,6 +8,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use common::{Client, PIN, Plain, TestHost, is_hex};
+use kessl_core::client::Address;
 use kessl_core::vault::{ClientAccess, Entry, KeyPair, Secret, UnsealedServerKey, Vault};
 use kessl_server::{Error, KeyProtection, Server, Via};
 use serde_json::{Value, json};
@@ -1351,4 +1352,32 @@ async fn a_text_that_is_no_recovery_key_of_the_vault_recovers_nothing() {
         Err(Error::Vault(kessl_core::vault::Error::NoSlot))
     ));
     assert_eq!(machine.run().await.get("/v1/entries").await.1, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_request_gets_its_answer_when_its_body_comes_late() {
+    let machine = Machine::init().await;
+    let (server, _) = machine.server(None);
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("socket");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let router = server.router(Via::Socket);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    // A body of this size does not fit in the socket, so the client still sends it when the
+    // server has checked the token.
+    let status = tokio::task::spawn_blocking(move || {
+        let address = Address::Socket(socket);
+        let agent = address.client_agent(Duration::from_secs(20));
+        let answer = agent
+            .post(address.url("/v1/entries"))
+            .header("Authorization", "Bearer unknown")
+            .send(vec![b' '; 1024 * 1024]);
+
+        answer.map(|answer| answer.status().as_u16())
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(status.unwrap(), 401);
 }

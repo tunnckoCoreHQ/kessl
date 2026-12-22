@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::{
     DefaultBodyLimit, Extension, FromRequest, FromRequestParts, Path, Query, Request, State,
 };
@@ -323,6 +323,13 @@ async fn lock_if_idle(State(server): State<Server>, request: Request, next: Next
     next.run(request).await
 }
 
+/// Reads the rest of a request that no handler reads, up to [`BODY_LIMIT`]. A server that answers
+/// first closes the connection, and a client that still sends its body then sees a broken
+/// connection in place of the answer.
+async fn read_to_its_end(request: Request) {
+    let _ = to_bytes(request.into_body(), BODY_LIMIT).await;
+}
+
 // @lat: [[server#The bearer of a request]]
 /// Lets a request through when it sent a client token or a service key that is good for its
 /// route, as the route table names it. The route of the pairing reads no token, because a new
@@ -358,6 +365,7 @@ async fn require_token(
         Ok(bearer) => bearer,
         // Nothing has shown yet who asks, so the answer quotes no error of the storage.
         Err(_) => {
+            read_to_its_end(request).await;
             return ApiError::new(
                 ErrorCode::Internal,
                 "the server cannot check the client token or the service key",
@@ -367,6 +375,7 @@ async fn require_token(
     };
 
     let Some(bearer) = bearer.filter(|bearer| needs.allow(bearer)) else {
+        read_to_its_end(request).await;
         return ApiError::new(
             ErrorCode::Unauthorized,
             "the request has no token that is good for it",
@@ -374,6 +383,7 @@ async fn require_token(
         .into_response();
     };
     if row.is_none() {
+        read_to_its_end(request).await;
         return check.no_route(&path).into_response();
     }
 

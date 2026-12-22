@@ -25,6 +25,8 @@ The server seals the server key before it writes `vault/meta.age`, so a key prot
 
 The module [[crates/kessl-core/src/vault/server_key.rs]] holds both forms and the check of a new PIN. The commands of `kessl server` and the server seal and open the server key with it, and the Worker opens its secret with it through the server. It tells the two forms apart by the unsealed bytes, because a PIN file is an `age` file, and the server asks it only whether the server key has a PIN. The server unseals once for an unlock, for its prompt, and for a new service key, and it tries each PIN of the prompt on those bytes, so the key protection runs once. The `Error` of `kessl-server` keeps its variants for the PIN, because the router matches on them. See [[0023-one-core-crate-holds-the-vault-the-settings-and-the-client#The sealed server key]].
 
+A seal picks the work factor of `scrypt` for about one second on its machine. An open takes any file up to a fixed limit, because the default of `age` measures the machine again: a machine that is busy at that moment then refuses the file of its own server key.
+
 ### The clock
 
 The library reads no clock, because the system clock of Rust panics on `wasm32-unknown-unknown`. Every time comes from the host, also the time of each CTAP request and the creation time of a new passkey.
@@ -87,6 +89,8 @@ One table in [[crates/kessl-server/src/api.rs#routes]] names each route with its
 Each path is written once. A row that names no access is for a client with the access `full` and for no service key, so a new route is closed to every other bearer until its row says otherwise. A request that no route takes gets the same default: only a client with the access `full` sees `404` or `405`, and every other bearer gets `401`. The test [[crates/kessl-server/tests/api.rs#each_route_lets_through_only_the_bearers_that_it_names]] runs every route against every kind of bearer.
 
 The token check alone decides which row takes a request, and it answers every request that no row takes, so the router of `axum` sees only the requests of its rows. That router has rules of its own: it takes an empty segment in the middle of a path, and it answers `HEAD` with the handler of `GET`. A `{site}` or `{id}` of a row takes only a segment that is not empty, and no row takes `HEAD`. The oracle [[crates/kessl-server/tests/route_access_oracle.rs]] holds these rules over generated methods, paths, and bearers.
+
+The token check reads the body of a request before it refuses it, up to the longest body that the server takes. A server that answers first closes the connection, and a client that still sends its body then reports that no server answers.
 
 The route of one entry takes its site as one segment of the path, `/v1/entries/{site}/{id}`. So `POST /v1/entries` refuses a new entry with an empty site with `bad_request`, as the CLI refuses a name with no site.
 

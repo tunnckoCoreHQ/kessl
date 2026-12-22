@@ -13,6 +13,11 @@ use crate::vault::{Error, KeyPair};
 /// The characters that a PIN has at least.
 pub(crate) const MIN_PIN_LENGTH: usize = 4;
 
+/// The largest work factor of `scrypt` that an open takes, as the power of two. Such a file needs
+/// 4 GiB of memory, and a seal on a fast machine stays well below it.
+// @lat: [[server#The host gives the machine#The key protection]]
+const MAX_WORK_FACTOR: u8 = 22;
+
 /// The first bytes of every `age` file.
 const AGE_FILE_START: &[u8] = b"age-encryption.org/";
 
@@ -106,7 +111,8 @@ impl KeyPair {
     /// Reads a server key that a PIN encrypted: the file that [`seal_server_key`] gives the key
     /// protection, an `age` file for the `scrypt` recipient of `age`.
     pub fn from_pin_file(file: &[u8], pin: &str) -> Result<Self, Error> {
-        let identity = age::scrypt::Identity::new(SecretString::from(pin.to_owned()));
+        let mut identity = age::scrypt::Identity::new(SecretString::from(pin.to_owned()));
+        identity.set_max_work_factor(MAX_WORK_FACTOR);
         let text = age::decrypt(&identity, file).map_err(|error| match error {
             age::DecryptError::DecryptionFailed => Error::WrongPin,
             other => Error::Decrypt(other),
