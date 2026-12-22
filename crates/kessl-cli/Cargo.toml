@@ -26,8 +26,8 @@ passkey = ["server", "kessl-server/passkey"]
 bridge = ["dep:kessl-fido", "kessl-fido/bridge"]
 
 [dependencies]
-kessl-core = { version = "0.0.0", path = "../kessl-core" }
-kessl-server = { version = "0.0.0", path = "../kessl-server", optional = true }
+kessl-core = { version = "=0.1.0-nightly.20261222.68", path = "../kessl-core" }
+kessl-server = { version = "=0.1.0-nightly.20261222.68", path = "../kessl-server", optional = true }
 
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
@@ -41,7 +41,7 @@ ureq = "3.6"
 zeroize = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-kessl-fido = { version = "0.0.0", path = "../kessl-fido", optional = true }
+kessl-fido = { version = "=0.1.0-nightly.20261222.68", path = "../kessl-fido", optional = true }
 
 [dev-dependencies]
 aws-lc-rs = "1.20"
