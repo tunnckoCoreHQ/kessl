@@ -340,7 +340,7 @@ fn every_kind_goes_through_add_ls_show_set_and_rm() {
 
         let id = home.value_with(&with_kind("add"), first);
         let id = id.trim_end();
-        assert_eq!(id.len(), 32, "{kind}: {id}");
+        assert_eq!(id.len(), 64, "{kind}: {id}");
         let listed = home.value(&["ls", "example.com"]);
         assert!(
             listed.contains(&format!("{entry}\t{kind}\t{id}\n")),

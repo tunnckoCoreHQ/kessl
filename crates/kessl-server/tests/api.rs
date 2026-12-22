@@ -689,7 +689,7 @@ async fn every_kind_goes_through_every_route_for_an_entry() {
         let (status, made) = client.post("/v1/entries", body).await;
         assert_eq!(status, StatusCode::CREATED, "{kind}: {made}");
         let id = made["id"].as_str().unwrap().to_owned();
-        assert!(is_hex(&id, 32), "{kind}: {id}");
+        assert!(is_hex(&id, 64), "{kind}: {id}");
         assert_eq!(made["site"], "example.com", "{kind}");
         assert_eq!(made["name"], "alice", "{kind}");
         assert_eq!(made["kind"], kind);
