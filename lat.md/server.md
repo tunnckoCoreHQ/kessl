@@ -90,6 +90,8 @@ Each path is written once. A row that names no access is for a client with the a
 
 The token check alone decides which row takes a request, and it answers every request that no row takes, so the router of `axum` sees only the requests of its rows. That router has rules of its own: it takes an empty segment in the middle of a path, and it answers `HEAD` with the handler of `GET`. A `{site}` or `{id}` of a row takes only a segment that is not empty, and no row takes `HEAD`. The oracle [[crates/kessl-server/tests/route_access_oracle.rs]] holds these rules over generated methods, paths, and bearers.
 
+The token check reads the body of a request before it refuses it, up to the longest body that the server takes. A server that answers first closes the connection, and a client that still sends its body then reports that no server answers.
+
 The route of one entry takes its site as one segment of the path, `/v1/entries/{site}/{id}`. So `POST /v1/entries` refuses a new entry with an empty site with `bad_request`, as the CLI refuses a name with no site.
 
 ## On a Linux machine
