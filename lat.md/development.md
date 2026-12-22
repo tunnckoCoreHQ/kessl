@@ -85,7 +85,7 @@ The command `kessl ls` sorts the entries by site.
 
 - The changeset names every crate with one level: `patch` for a fix, `minor` for a new feature, and `major` for a change that breaks a user. The notes of a release come from the changelog of `kessl-cli`, which gets only the lines of the changesets that name it.
 - The text says what a user gets, in one line of the notes.
-- The job `check` fails for a changeset that leaves a crate out, and for a crate outside the fixed group. So a pull request that adds a crate adds it to the group and to each changeset that waits.
+- The job `check` fails for a changeset that leaves a published crate out, and for one outside the fixed group. So a pull request that adds a crate adds it to the group and to each changeset that waits.
 
 The command `sampo add` writes the file. Install it with `cargo install --locked sampo@0.28.0`.
 

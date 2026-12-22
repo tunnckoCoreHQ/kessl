@@ -1,26 +1,23 @@
 name: Release
 
-# The release of kessl, on Depot CI. It runs on a push to master only, so a
-# pull request and the merge queue show none of its jobs. See the section
-# "Release" of lat.md/development.md.
+# The release, on a push to master only, so a pull request and the merge queue
+# show none of these jobs. See the section "Release" of lat.md/development.md.
 #
-#   ci        calls ci.yml: check, test, wasm, and lat on the pushed commit.
-#   plan      finds what the push publishes: the stable release when the
-#             version of the workspace has a changelog and no tag, else a
-#             nightly when the push adds a changeset, else nothing.
-#   binaries  only when the push publishes: `kessl` with every cargo
-#             feature, so it runs the server and the bridge, for Linux x86_64
-#             and Linux arm64, each built on its own architecture.
-#   release   for a stable release, Sampo publishes the crates to crates.io,
-#             tags `v<version>`, and creates the GitHub release with the
-#             binaries and the `.crate` files. While a changeset waits, Sampo
-#             opens or updates the release PR.
-#   nightly   publishes the version of the release PR as
+#   ci        the checks of ci.yml on the pushed commit.
+#   plan      what the push publishes: `stable` when the version of the
+#             workspace has a changelog and no tag, `nightly` when the push
+#             adds a changeset, else `none`.
+#   binaries  the binary for Linux x86_64 and arm64, when the push publishes.
+#   release   for `stable`, publishes the crates to crates.io, tags
+#             `v<version>`, and creates the GitHub release. While a changeset
+#             waits, opens or updates the release PR.
+#   nightly   publishes the version of the release PR to crates.io as
 #             `<version>-nightly.<UTC date>.<commit count>`, tags it, and
 #             replaces the GitHub prerelease on the tag `nightly`.
 #
 # The jobs release and nightly wait for ci, so a commit that fails a check
-# publishes nothing.
+# publishes nothing. The Depot CI secret CARGO_REGISTRY_TOKEN of this repo is
+# the access to crates.io.
 
 on:
   push:
@@ -46,14 +43,18 @@ jobs:
         with:
           fetch-depth: 0
       # A merged release PR leaves a version with a changelog and no tag. The
-      # tag tells that the release is done, so a release that failed runs
-      # again on the next push.
+      # tag tells that the release is done, so a release that failed before
+      # its tag runs again on the next push.
       - name: Find what the push publishes
         id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          base='${{ github.event.before }}'
+          base=$BEFORE
           git cat-file -e "$base^{commit}" 2> /dev/null || base=HEAD~1
-          added=$(git diff --name-only --diff-filter=A "$base" HEAD -- .sampo/changesets)
+          # The first commit of a repo has no parent, so it counts from an empty tree.
+          git cat-file -e "$base^{commit}" 2> /dev/null || base=$(git hash-object -t tree /dev/null)
+          added=$(git diff --name-only --diff-filter=A "$base" HEAD -- '.sampo/changesets/*.md')
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 
           channel=none
@@ -135,8 +136,9 @@ jobs:
           path: ${{ runner.temp }}/assets
           merge-multiple: true
       - if: needs.plan.outputs.channel == 'stable'
-        name: Package the crates
-        run: cargo package --workspace --no-verify
+        uses: ./.depot/actions/pack-crates
+        with:
+          path: ${{ runner.temp }}/assets
       # The command is `publish`, because a changeset can land before the
       # release PR does, and then Sampo by itself only updates the release PR.
       - if: needs.plan.outputs.channel == 'stable'
@@ -146,12 +148,7 @@ jobs:
           command: publish
           cargo-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           create-github-release: kessl-cli
-          release-assets: |
-            ${{ runner.temp }}/assets/*
-            target/package/kessl-core-{{version}}.crate
-            target/package/kessl-fido-{{version}}.crate
-            target/package/kessl-server-{{version}}.crate
-            target/package/kessl-cli-{{version}}.crate
+          release-assets: ${{ runner.temp }}/assets/*
         env:
           GITHUB_TOKEN: ${{ github.token }}
       # Sampo has no input for the title of a GitHub release. The asset
@@ -202,11 +199,10 @@ jobs:
           pattern: kessl-*
           path: ${{ runner.temp }}/assets
           merge-multiple: true
-      # The tags `v<version>` and `nightly` point to a commit that holds the
-      # nightly version and its changelog. That commit is on no branch.
-      - name: Publish the nightly
+      # The tags of a nightly are on a commit that holds its version and its
+      # changelog. That commit is on no branch.
+      - name: Commit the nightly version
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           git config user.name "github-actions[bot]"
@@ -214,8 +210,14 @@ jobs:
           git add -A
           git commit -q -m "chore: nightly $VERSION"
           git tag "v$VERSION"
-
-          cargo package --workspace --no-verify
+      - uses: ./.depot/actions/pack-crates
+        with:
+          path: ${{ runner.temp }}/assets
+      - name: Publish the nightly
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
           cargo publish --workspace
           git push origin "v$VERSION"
       - name: Replace the nightly release
@@ -224,11 +226,12 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
-          download="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/nightly"
           {
             printf 'Version `%s`, from the commit [`%s`](%s).\n\n' "$VERSION" "${GITHUB_SHA::7}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
-            printf 'Install the CLI with the server, passkeys, and the bridge:\n\n```sh\ncargo install --locked kessl-cli --version %s --features server,passkey,bridge\n```\n\n' "$VERSION"
-            printf 'Or put the binary in `~/.local/bin`:\n\n```sh\ncurl -fsSL "%s/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \\\n  | tar -xz -C ~/.local/bin kessl\n```\n\n' "$download"
+            printf 'Put the binary in `~/.local/bin`:\n\n```sh\ncurl -fsSL "%s/kessl-$(uname -m)-unknown-linux-gnu.tar.gz" \\\n  | tar -xz -C ~/.local/bin kessl\n```\n\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/nightly"
+            if ls "$RUNNER_TEMP"/assets/*.crate > /dev/null 2>&1; then
+              printf 'Install the CLI with the server, passkeys, and the bridge:\n\n```sh\ncargo install --locked kessl-cli --version %s --features server,passkey,bridge\n```\n\n' "$VERSION"
+            fi
             printf '## Changes\n\n'
             awk '/^## /{n++; next} n==1 && (seen || NF) {seen = 1; print}' crates/kessl-cli/CHANGELOG.md
           } > "$notes"
@@ -242,8 +245,4 @@ jobs:
           git push --force origin refs/tags/nightly
           gh release create nightly --prerelease --verify-tag --title "Nightly" --notes-file "$notes" \
             "$RUNNER_TEMP"/assets/* \
-            "$RUNNER_TEMP/badge.json" \
-            "target/package/kessl-core-$VERSION.crate" \
-            "target/package/kessl-fido-$VERSION.crate" \
-            "target/package/kessl-server-$VERSION.crate" \
-            "target/package/kessl-cli-$VERSION.crate"
+            "$RUNNER_TEMP/badge.json"
