@@ -1,6 +1,6 @@
 [git]
 default_branch = "master"
-# A release has one tag, `v<version>`, on the crate of the client.
+# A release tags each crate: `v<version>` for the CLI, and `<crate>-v<version>` for the others.
 short_tags = "kessl-cli"
 tag_unpublished = false
 
